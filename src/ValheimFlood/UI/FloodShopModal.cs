@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimFlood.Audio;
+using ValheimFlood.Config;
 using ValheimFlood.Core;
 using ValheimFlood.Match;
 
@@ -10,8 +12,9 @@ namespace ValheimFlood.UI
 {
     /// <summary>
     /// [N] Haldor Gold Shop IMGUI modal (guarded by !GUIManager.IsHeadless()).
-    /// Displays personal/team Gold balance, category filter (All/Weapons/Siege/Utility),
-    /// 1-click purchase buttons via FloodRpcBus.SendShopPurchaseRequest, and a raft piece cost legend.
+    /// Displays personal/team Gold balance, 1-click Starter Raft Blueprints during Build Phase,
+    /// category filter (All/Weapons/Siege/Utility), 1-click purchase buttons via
+    /// FloodRpcBus.SendShopPurchaseRequest, spatial-free UI sound cues, and a raft piece cost legend.
     /// </summary>
     public static class FloodShopModal
     {
@@ -22,6 +25,15 @@ namespace ValheimFlood.UI
             Siege = 2,
             Utility = 3
         }
+
+        // Cached static GUILayoutOption arrays for near-zero per-frame GC
+        private static readonly GUILayoutOption[] OptNone = Array.Empty<GUILayoutOption>();
+        private static readonly GUILayoutOption[] OptCloseButton = { GUILayout.Width(104f), GUILayout.Height(28f) };
+        private static readonly GUILayoutOption[] OptTabButton = { GUILayout.Height(28f) };
+        private static readonly GUILayoutOption[] OptBuyButton = { GUILayout.Width(132f), GUILayout.Height(36f) };
+        private static readonly GUILayoutOption[] OptStarterBuildButton = { GUILayout.Width(116f), GUILayout.Height(34f) };
+        private static readonly GUILayoutOption[] OptStarterReplaceButton = { GUILayout.Width(82f), GUILayout.Height(34f) };
+        private static readonly GUILayoutOption[] OptScrollExpand = { GUILayout.ExpandHeight(true) };
 
         private static bool _isOpen;
         private static bool _isBlockingInput;
@@ -35,15 +47,18 @@ namespace ValheimFlood.UI
         private static bool _stylesReady;
         private static Texture2D _bgTex;
         private static Texture2D _cardTex;
+        private static Texture2D _blueprintCardTex;
         private static Texture2D _btnNormalTex;
         private static Texture2D _btnHoverTex;
         private static Texture2D _btnActiveTex;
         private static Texture2D _btnBuyTex;
+        private static Texture2D _btnReplaceTex;
         private static Texture2D _btnOwnedTex;
         private static Texture2D _btnDisabledTex;
 
         private static GUIStyle _windowStyle;
         private static GUIStyle _cardStyle;
+        private static GUIStyle _blueprintCardStyle;
         private static GUIStyle _titleStyle;
         private static GUIStyle _goldStyle;
         private static GUIStyle _bodyStyle;
@@ -51,6 +66,7 @@ namespace ValheimFlood.UI
         private static GUIStyle _tabStyle;
         private static GUIStyle _tabActiveStyle;
         private static GUIStyle _buyButtonStyle;
+        private static GUIStyle _replaceButtonStyle;
         private static GUIStyle _ownedButtonStyle;
         private static GUIStyle _disabledButtonStyle;
         private static GUIStyle _closeButtonStyle;
@@ -108,10 +124,12 @@ namespace ValheimFlood.UI
             Close();
             DestroyTex(ref _bgTex);
             DestroyTex(ref _cardTex);
+            DestroyTex(ref _blueprintCardTex);
             DestroyTex(ref _btnNormalTex);
             DestroyTex(ref _btnHoverTex);
             DestroyTex(ref _btnActiveTex);
             DestroyTex(ref _btnBuyTex);
+            DestroyTex(ref _btnReplaceTex);
             DestroyTex(ref _btnOwnedTex);
             DestroyTex(ref _btnDisabledTex);
             _stylesReady = false;
@@ -126,19 +144,20 @@ namespace ValheimFlood.UI
 
             EnsureStyles();
 
-            float width = Mathf.Min(780f, Screen.width - 48f);
-            float height = Mathf.Min(600f, Screen.height - 48f);
+            float width = Mathf.Min(800f, Screen.width - 48f);
+            float height = Mathf.Min(620f, Screen.height - 48f);
             float x = (Screen.width - width) * 0.5f;
             float y = (Screen.height - height) * 0.5f;
 
             GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
 
             // Header
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("<color=#FFD466><b>HALDOR'S FLOOD &amp; NAVAL SHOP</b></color>  <size=12><color=#C8C2B0>[N]</color></size>", _titleStyle);
+            GUILayout.BeginHorizontal(OptNone);
+            GUILayout.Label("<color=#FFD466><b>HALDOR'S FLOOD &amp; NAVAL SHOP</b></color>  <size=12><color=#C8C2B0>[N]</color></size>", _titleStyle, OptNone);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Close [Esc]", _closeButtonStyle, GUILayout.Width(104f), GUILayout.Height(28f)))
+            if (GUILayout.Button("Close [Esc]", _closeButtonStyle, OptCloseButton))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 Close();
             }
             GUILayout.EndHorizontal();
@@ -146,29 +165,32 @@ namespace ValheimFlood.UI
             GUILayout.Space(6f);
 
             // Gold balance strip
-            GUILayout.BeginHorizontal(_cardStyle);
+            GUILayout.BeginHorizontal(_cardStyle, OptNone);
             GUILayout.Label(
                 $"<color=#FFE066><b>Personal Gold:</b> {FloodStateMachine.LocalPersonalGold}g</color>",
-                _goldStyle);
+                _goldStyle,
+                OptNone);
 
             if (FloodStateMachine.CurrentMode == FloodGameMode.TeamFlood)
             {
                 GUILayout.Space(20f);
                 GUILayout.Label(
                     $"<color=#66D9FF><b>Team Treasury:</b> {FloodStateMachine.LocalTeamGold}g</color>",
-                    _goldStyle);
+                    _goldStyle,
+                    OptNone);
             }
 
             GUILayout.FlexibleSpace();
             GUILayout.Label(
                 $"<color=#B8C4CC>Mode: <b>{FloodStateMachine.CurrentMode}</b>  |  Phase: <b>{FloodStateMachine.CurrentPhase}</b></color>",
-                _subStyle);
+                _subStyle,
+                OptNone);
             GUILayout.EndHorizontal();
 
             GUILayout.Space(6f);
 
             // Category filter tabs
-            GUILayout.BeginHorizontal();
+            GUILayout.BeginHorizontal(OptNone);
             DrawCategoryButton("All", ShopCategoryFilter.All);
             DrawCategoryButton("Weapons", ShopCategoryFilter.Weapon);
             DrawCategoryButton("Siege", ShopCategoryFilter.Siege);
@@ -179,21 +201,34 @@ namespace ValheimFlood.UI
             {
                 GUILayout.Space(4f);
                 string hex = _feedbackOk ? "#72FF8C" : "#FF6E5E";
-                GUILayout.Label($"<color={hex}><b>{_feedbackText}</b></color>", _bodyStyle);
+                GUILayout.Label($"<color={hex}><b>{_feedbackText}</b></color>", _bodyStyle, OptNone);
             }
 
             GUILayout.Space(6f);
 
-            _scrollPos = GUILayout.BeginScrollView(_scrollPos, GUILayout.ExpandHeight(true));
+            _scrollPos = GUILayout.BeginScrollView(_scrollPos, OptScrollExpand);
 
             if (!FloodStateMachine.IsMatchActive)
             {
-                GUILayout.BeginVertical(_cardStyle);
+                GUILayout.BeginVertical(_cardStyle, OptNone);
                 GUILayout.Label(
                     "<color=#FFA94D><b>Match is currently dormant.</b></color> Start a Flood or Drakkar match via <b>[F7]</b> Host Menu or <b>/flood start</b> to earn and spend Haldor Gold.",
-                    _bodyStyle);
+                    _bodyStyle,
+                    OptNone);
                 GUILayout.EndVertical();
                 GUILayout.Space(6f);
+            }
+
+            // Starter Raft Blueprints (1-click dry-dock spawn during Build Phase)
+            bool showStarterBlueprints =
+                FloodStateMachine.CurrentPhase == FloodPhase.Build &&
+                FloodStateMachine.CurrentMode != FloodGameMode.DrakkarWars &&
+                (FloodBalanceConfig.Current == null || FloodBalanceConfig.Current.EnableStarterRaftBlueprints);
+
+            if (showStarterBlueprints)
+            {
+                DrawStarterRaftBlueprintsSection();
+                GUILayout.Space(8f);
             }
 
             List<ShopItemSpec> modeItems = FloodCatalog.GetShopItemsForMode(FloodStateMachine.CurrentMode);
@@ -214,8 +249,8 @@ namespace ValheimFlood.UI
 
             if (drawnCount == 0)
             {
-                GUILayout.BeginVertical(_cardStyle);
-                GUILayout.Label("<color=#C8C2B0>No items available in this category for the current game mode.</color>", _bodyStyle);
+                GUILayout.BeginVertical(_cardStyle, OptNone);
+                GUILayout.Label("<color=#C8C2B0>No items available in this category for the current game mode.</color>", _bodyStyle, OptNone);
                 GUILayout.EndVertical();
             }
 
@@ -223,7 +258,7 @@ namespace ValheimFlood.UI
             if (FloodStateMachine.CurrentMode != FloodGameMode.DrakkarWars)
             {
                 GUILayout.Space(10f);
-                GUILayout.Label("<color=#FFD466><b>RAFT BUILD PIECE CATALOG (Place with Hammer during Build Phase)</b></color>", _bodyStyle);
+                GUILayout.Label("<color=#FFD466><b>RAFT BUILD PIECE CATALOG (Place with Hammer during Build Phase)</b></color>", _bodyStyle, OptNone);
                 GUILayout.Space(4f);
 
                 IReadOnlyList<RaftPieceSpec> raftPieces = FloodCatalog.AllRaftPieces;
@@ -232,10 +267,11 @@ namespace ValheimFlood.UI
                     RaftPieceSpec p = raftPieces[i];
                     string hullTag = p.IsHullFoundation ? "<color=#66E68A>HULL</color>" : "<color=#A8B0B8>DECK</color>";
                     string capTag = p.TeamCap > 0 ? $"  <color=#FFBE55>(Max {p.TeamCap}/team)</color>" : string.Empty;
-                    GUILayout.BeginHorizontal(_cardStyle);
+                    GUILayout.BeginHorizontal(_cardStyle, OptNone);
                     GUILayout.Label(
                         $"<b>{p.DisplayName}</b>  [{hullTag}]  <color=#FFE066>{p.CostGold}g</color>  |  HP: {p.MaxHp:F0}  |  Buoyancy: +{p.BuoyancyScore:F1}  |  Weight: {p.WeightScore:F1}{capTag}",
-                        _subStyle);
+                        _subStyle,
+                        OptNone);
                     GUILayout.EndHorizontal();
                 }
             }
@@ -245,17 +281,98 @@ namespace ValheimFlood.UI
             GUILayout.Space(4f);
             GUILayout.Label(
                 "<color=#9EA8B2>Weapons unlock for the full match. Consumables grant instant charges/items. Press [N] or [Esc] to close.</color>",
-                _subStyle);
+                _subStyle,
+                OptNone);
 
             GUILayout.EndArea();
+        }
+
+        private static void DrawStarterRaftBlueprintsSection()
+        {
+            GUILayout.Label(
+                "<color=#FFD466><b>STARTER RAFT BLUEPRINTS (1-Click Build in Your Dry-Dock Bay)</b></color>",
+                _bodyStyle,
+                OptNone);
+            GUILayout.Space(4f);
+
+            int spendableGold = FloodStateMachine.CurrentMode == FloodGameMode.TeamFlood
+                ? FloodStateMachine.LocalTeamGold + FloodStateMachine.LocalPersonalGold
+                : FloodStateMachine.LocalPersonalGold;
+            int currentRound = Math.Max(1, FloodStateMachine.CurrentRound);
+
+            IReadOnlyList<StarterRaftTemplate> templates = StarterRaftCatalog.ShopTemplates;
+            for (int i = 0; i < templates.Count; i++)
+            {
+                StarterRaftTemplate tpl = templates[i];
+                if (tpl == null)
+                {
+                    continue;
+                }
+
+                bool roundLocked = currentRound < tpl.MinRound;
+                bool canAfford = spendableGold >= tpl.CostGold;
+                int pieceCount = tpl.Pieces != null ? tpl.Pieces.Count : 0;
+                string roundTag = tpl.MinRound > 1 ? $"  <color=#FFBE55>[Round {tpl.MinRound}+]</color>" : string.Empty;
+
+                GUILayout.BeginHorizontal(_blueprintCardStyle, OptNone);
+
+                GUILayout.BeginVertical(OptNone);
+                GUILayout.Label(
+                    $"<b>{tpl.DisplayName}</b>  <color=#FFE066>{tpl.CostGold}g</color>{roundTag}  <size=11><color=#8CE8B0>({pieceCount} pieces)</color></size>",
+                    _bodyStyle,
+                    OptNone);
+                GUILayout.Label($"<color=#C0CCD8>{tpl.Description}</color>", _subStyle, OptNone);
+                GUILayout.EndVertical();
+
+                GUILayout.FlexibleSpace();
+
+                if (roundLocked)
+                {
+                    if (GUILayout.Button($"ROUND {tpl.MinRound}+", _disabledButtonStyle, OptStarterBuildButton))
+                    {
+                        FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                        SetFeedback($"'{tpl.DisplayName}' unlocks on Round {tpl.MinRound}.", false);
+                    }
+                }
+                else if (!canAfford)
+                {
+                    if (GUILayout.Button($"NEED {tpl.CostGold}g", _disabledButtonStyle, OptStarterBuildButton))
+                    {
+                        FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                        SetFeedback($"Need {tpl.CostGold}g to build '{tpl.DisplayName}' (have {spendableGold}g).", false);
+                    }
+                }
+                else
+                {
+                    if (GUILayout.Button($"BUILD ({tpl.CostGold}g)", _buyButtonStyle, OptStarterBuildButton))
+                    {
+                        FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
+                        FloodStateMachine.RequestStarterRaftClient(tpl.Id, clearExisting: false);
+                        SetFeedback($"Requested starter raft '{tpl.DisplayName}'...", true);
+                    }
+
+                    GUILayout.Space(4f);
+
+                    if (GUILayout.Button("REPLACE", _replaceButtonStyle, OptStarterReplaceButton))
+                    {
+                        FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
+                        FloodStateMachine.RequestStarterRaftClient(tpl.Id, clearExisting: true);
+                        SetFeedback($"Replacing bay with '{tpl.DisplayName}'...", true);
+                    }
+                }
+
+                GUILayout.EndHorizontal();
+                GUILayout.Space(3f);
+            }
         }
 
         private static void DrawCategoryButton(string label, ShopCategoryFilter filter)
         {
             GUIStyle style = _selectedCategory == filter ? _tabActiveStyle : _tabStyle;
-            if (GUILayout.Button(label, style, GUILayout.Height(28f)))
+            if (GUILayout.Button(label, style, OptTabButton))
             {
                 _selectedCategory = filter;
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
             }
         }
 
@@ -285,40 +402,53 @@ namespace ValheimFlood.UI
             bool canAfford = FloodStateMachine.LocalPersonalGold >= item.CostGold;
             bool matchActive = FloodStateMachine.IsMatchActive;
 
-            GUILayout.BeginHorizontal(_cardStyle);
+            GUILayout.BeginHorizontal(_cardStyle, OptNone);
 
-            GUILayout.BeginVertical();
+            GUILayout.BeginVertical(OptNone);
             string typeTag = item.IsConsumable ? "<color=#66D9FF>Consumable</color>" : "<color=#FFD466>Match Unlock</color>";
-            GUILayout.Label($"<b>{item.DisplayName}</b>  <size=11>[{item.Category} • {typeTag}]</size>", _bodyStyle);
+            GUILayout.Label($"<b>{item.DisplayName}</b>  <size=11>[{item.Category} • {typeTag}]</size>", _bodyStyle, OptNone);
 
             string ammoDetail = !string.IsNullOrEmpty(item.AmmoPrefab) && item.AmmoCount > 0
                 ? $"Includes {item.AmmoCount}x {item.AmmoPrefab}"
                 : (item.IsConsumable && item.AmmoCount > 0 ? $"Grants +{item.AmmoCount} charge(s)" : $"Prefab: {item.PrefabName}");
-            GUILayout.Label($"<color=#B4BDC6>{ammoDetail}</color>", _subStyle);
+            GUILayout.Label($"<color=#B4BDC6>{ammoDetail}</color>", _subStyle, OptNone);
             GUILayout.EndVertical();
 
             GUILayout.FlexibleSpace();
 
             if (owned)
             {
-                GUILayout.Button("OWNED", _ownedButtonStyle, GUILayout.Width(132f), GUILayout.Height(36f));
+                if (GUILayout.Button("OWNED", _ownedButtonStyle, OptBuyButton))
+                {
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                    SetFeedback($"'{item.DisplayName}' is already unlocked for this match.", true);
+                }
             }
             else if (!matchActive)
             {
-                GUILayout.Button($"{item.CostGold}g", _disabledButtonStyle, GUILayout.Width(132f), GUILayout.Height(36f));
+                if (GUILayout.Button($"{item.CostGold}g", _disabledButtonStyle, OptBuyButton))
+                {
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                    SetFeedback("Start a match via [F7] to purchase items.", false);
+                }
             }
             else if (canAfford)
             {
                 string buyLabel = item.CostGold <= 0 ? "CLAIM FREE" : $"BUY ({item.CostGold}g)";
-                if (GUILayout.Button(buyLabel, _buyButtonStyle, GUILayout.Width(132f), GUILayout.Height(36f)))
+                if (GUILayout.Button(buyLabel, _buyButtonStyle, OptBuyButton))
                 {
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
                     FloodRpcBus.SendShopPurchaseRequest(item.ItemId);
                     SetFeedback($"Requested '{item.DisplayName}'...", true);
                 }
             }
             else
             {
-                GUILayout.Button($"NEED {item.CostGold}g", _disabledButtonStyle, GUILayout.Width(132f), GUILayout.Height(36f));
+                if (GUILayout.Button($"NEED {item.CostGold}g", _disabledButtonStyle, OptBuyButton))
+                {
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                    SetFeedback($"Not enough Gold for '{item.DisplayName}' (need {item.CostGold}g).", false);
+                }
             }
 
             GUILayout.EndHorizontal();
@@ -347,10 +477,12 @@ namespace ValheimFlood.UI
 
             _bgTex = MakeTex(new Color(0.07f, 0.09f, 0.12f, 0.95f));
             _cardTex = MakeTex(new Color(0.12f, 0.15f, 0.19f, 0.88f));
+            _blueprintCardTex = MakeTex(new Color(0.11f, 0.18f, 0.22f, 0.92f));
             _btnNormalTex = MakeTex(new Color(0.18f, 0.22f, 0.27f, 0.95f));
             _btnHoverTex = MakeTex(new Color(0.25f, 0.30f, 0.36f, 0.98f));
             _btnActiveTex = MakeTex(new Color(0.55f, 0.40f, 0.12f, 0.96f));
             _btnBuyTex = MakeTex(new Color(0.16f, 0.48f, 0.24f, 0.96f));
+            _btnReplaceTex = MakeTex(new Color(0.54f, 0.34f, 0.12f, 0.96f));
             _btnOwnedTex = MakeTex(new Color(0.14f, 0.30f, 0.34f, 0.90f));
             _btnDisabledTex = MakeTex(new Color(0.20f, 0.20f, 0.22f, 0.82f));
 
@@ -365,6 +497,13 @@ namespace ValheimFlood.UI
                 padding = new RectOffset(10, 10, 7, 7),
                 margin = new RectOffset(2, 2, 2, 2),
                 normal = { background = _cardTex }
+            };
+
+            _blueprintCardStyle = new GUIStyle(GUI.skin.box)
+            {
+                padding = new RectOffset(10, 10, 7, 7),
+                margin = new RectOffset(2, 2, 2, 2),
+                normal = { background = _blueprintCardTex }
             };
 
             _titleStyle = new GUIStyle(GUI.skin.label)
@@ -418,6 +557,14 @@ namespace ValheimFlood.UI
                 fontSize = 12,
                 fontStyle = FontStyle.Bold,
                 normal = { background = _btnBuyTex, textColor = Color.white },
+                hover = { background = _btnActiveTex, textColor = Color.white }
+            };
+
+            _replaceButtonStyle = new GUIStyle(GUI.skin.button)
+            {
+                fontSize = 11,
+                fontStyle = FontStyle.Bold,
+                normal = { background = _btnReplaceTex, textColor = Color.white },
                 hover = { background = _btnActiveTex, textColor = Color.white }
             };
 

@@ -13,22 +13,35 @@ using ValheimFlood.Match;
 namespace ValheimFlood.UI
 {
     /// <summary>
-    /// IMGUI match HUD overlay + [O] Scoreboard + EnemyHud.UpdateHuds Harmony patch.
+    /// IMGUI match HUD overlay + [O] Scoreboard + Remote Phase Banners + MatchOver Podium Superlatives
+    /// + EnemyHud.UpdateHuds Harmony patch.
     /// Completely dormant when FloodStateMachine.IsMatchActive is false and strictly guarded
     /// behind !GUIManager.IsHeadless() so dedicated Linux servers allocate zero GUI resources.
+    /// Uses dirty-checked cached strings and static GUILayoutOption arrays for near-zero per-frame GC.
     /// </summary>
     [HarmonyPatch]
     public static class FloodHudOverlay
     {
+        private const int MaxPodiumAwards = 5;
+
+        // Cached static GUILayoutOption instances for near-zero-GC IMGUI calls
+        private static readonly GUILayoutOption[] OptLabelAuto = Array.Empty<GUILayoutOption>();
+        private static readonly GUILayoutOption[] OptWidth200 = { GUILayout.Width(200f) };
+        private static readonly GUILayoutOption[] OptWidth160 = { GUILayout.Width(160f) };
+        private static readonly GUILayoutOption[] OptHeight24 = { GUILayout.Height(24f) };
+
         private static bool _initialized;
         private static bool _scoreboardOpen;
 
         private static string _toastMessage = string.Empty;
+        private static string _cachedToastFormatted = string.Empty;
         private static float _toastUntilTime;
 
         // Cached IMGUI textures & styles
         private static bool _stylesReady;
         private static Texture2D _panelBgTex;
+        private static Texture2D _bannerBgTex;
+        private static Texture2D _podiumCardTex;
         private static Texture2D _barBgTex;
         private static Texture2D _barWaterTex;
         private static Texture2D _barGreenTex;
@@ -37,12 +50,98 @@ namespace ValheimFlood.UI
         private static Texture2D _vignetteTex;
 
         private static GUIStyle _panelStyle;
+        private static GUIStyle _bannerStyle;
+        private static GUIStyle _podiumCardStyle;
         private static GUIStyle _topTitleStyle;
+        private static GUIStyle _bannerTitleStyle;
+        private static GUIStyle _bannerSubStyle;
+        private static GUIStyle _podiumTitleStyle;
+        private static GUIStyle _podiumChampStyle;
         private static GUIStyle _labelStyle;
         private static GUIStyle _subLabelStyle;
         private static GUIStyle _centerWarnStyle;
         private static GUIStyle _tableHeaderStyle;
         private static GUIStyle _tableCellStyle;
+
+        // FL-5 Dirty-checked string cache: Top Phase / Timer / Water / Ready bar
+        private static FloodGameMode _lastTopMode = (FloodGameMode)(-1);
+        private static int _lastTopRound = -1;
+        private static int _lastTopMaxRounds = -1;
+        private static FloodPhase _lastTopPhase = (FloodPhase)(-1);
+        private static int _lastTimerWholeSec = -1;
+        private static string _cachedTopHeader = string.Empty;
+
+        private static string _lastArenaLabel;
+        private static int _lastLocalTeamId = -1;
+        private static string _cachedArenaSubLine = string.Empty;
+
+        private static int _lastWaterDeci = int.MinValue;
+        private static int _lastFloodTargetDeci = int.MinValue;
+        private static string _cachedWaterLevelLine = string.Empty;
+
+        private static int _lastReadyCount = -1;
+        private static int _lastLivingHumanCount = -1;
+        private static string _cachedReadyLine = string.Empty;
+
+        // FL-5 Dirty-checked string cache: Raft Buoyancy Panel
+        private static int _lastBuoyPieces = -1;
+        private static int _lastBuoyHulls = -1;
+        private static int _lastBuoyComponents = -1;
+        private static int _lastBuoyDeci = int.MinValue;
+        private static int _lastWeightDeci = int.MinValue;
+        private static int _lastNetDeci = int.MinValue;
+        private static int _lastBuoyPct = -1;
+        private static bool _lastBuoyAfloat;
+        private static bool _buoyCacheValid;
+        private static string _cachedBuoyStatusLine = string.Empty;
+        private static string _cachedBuoyStatsLine = string.Empty;
+        private static string _cachedBuoyPctLine = string.Empty;
+
+        // FL-5 Dirty-checked string cache: Drakkar Fleet Panel (Red = 0, Blue = 1)
+        private static readonly int[] LastShipHull = { int.MinValue, int.MinValue };
+        private static readonly int[] LastShipHullMax = { int.MinValue, int.MinValue };
+        private static readonly int[] LastShipMast = { int.MinValue, int.MinValue };
+        private static readonly int[] LastShipRudderPct = { int.MinValue, int.MinValue };
+        private static readonly bool[] LastShipKeg = { true, true };
+        private static readonly bool[] ShipCacheValid = { false, false };
+        private static readonly string[] CachedShipHeader = { string.Empty, string.Empty };
+        private static readonly string[] CachedShipSub = { string.Empty, string.Empty };
+
+        // FL-5 Dirty-checked string cache: Utility Bar
+        private static KeyCode _lastUtilKey = KeyCode.None;
+        private static FloodGameMode _lastUtilMode = (FloodGameMode)(-1);
+        private static int _lastUtilCdDeci = int.MinValue;
+        private static int _lastUtilBasaltCharges = -1;
+        private static string _cachedUtilLine = string.Empty;
+
+        private static int _lastRepairPct = -1;
+        private static string _cachedRepairLine = string.Empty;
+
+        // FL-5 Dirty-checked string cache: Gold Card
+        private static FloodGameMode _lastGoldMode = (FloodGameMode)(-1);
+        private static int _lastPersonalGold = int.MinValue;
+        private static int _lastTeamGold = int.MinValue;
+        private static string _cachedGoldLine = string.Empty;
+
+        // FL-5 Dirty-checked string cache: Scoreboard Header
+        private static FloodGameMode _lastSbMode = (FloodGameMode)(-1);
+        private static int _lastSbRound = -1;
+        private static int _lastSbMaxRounds = -1;
+        private static string _cachedSbHeader = string.Empty;
+
+        // FL-5 Dirty-checked cache: Remote Phase Banner
+        private static FloodPhaseBannerData _lastBannerRef;
+        private static string _cachedBannerTitle = string.Empty;
+        private static string _cachedBannerSubtitle = string.Empty;
+        private static Color _cachedBannerAccent = new Color(1.0f, 0.84f, 0.30f, 1f);
+
+        // FL-5 Dirty-checked cache: MatchOver Podium Superlatives
+        private static FloodMatchAwardsData _lastAwardsRef;
+        private static string _cachedPodiumChampionLine = string.Empty;
+        private static int _cachedPodiumCount;
+        private static readonly string[] CachedPodiumTitles = new string[MaxPodiumAwards];
+        private static readonly string[] CachedPodiumWinners = new string[MaxPodiumAwards];
+        private static readonly string[] CachedPodiumMetrics = new string[MaxPodiumAwards];
 
         public static bool IsScoreboardOpen => _scoreboardOpen;
 
@@ -60,7 +159,12 @@ namespace ValheimFlood.UI
         {
             _initialized = false;
             _scoreboardOpen = false;
+            _toastMessage = string.Empty;
+            _cachedToastFormatted = string.Empty;
+            ResetStringCaches();
             DestroyTex(ref _panelBgTex);
+            DestroyTex(ref _bannerBgTex);
+            DestroyTex(ref _podiumCardTex);
             DestroyTex(ref _barBgTex);
             DestroyTex(ref _barWaterTex);
             DestroyTex(ref _barGreenTex);
@@ -88,6 +192,7 @@ namespace ValheimFlood.UI
             }
 
             _toastMessage = message;
+            _cachedToastFormatted = "<color=#FFE080><b>" + message + "</b></color>";
             _toastUntilTime = Time.unscaledTime + Mathf.Max(0.5f, durationSec);
         }
 
@@ -119,7 +224,7 @@ namespace ValheimFlood.UI
                 DrawSubmergedVignette();
             }
 
-            // 2. Top Phase / Timer / WaterY Bar
+            // 2. Top Phase / Timer / WaterY / Ready Bar
             DrawTopPhaseAndWaterBar();
 
             // 3. Tactical Status Panel (Raft Buoyancy in Flood, or 4-Zone Drakkar Fleet Panel in Drakkar Wars)
@@ -143,11 +248,26 @@ namespace ValheimFlood.UI
             {
                 float toastW = 540f;
                 float toastX = (Screen.width - toastW) * 0.5f;
-                GUI.Box(new Rect(toastX, 92f, toastW, 34f), GUIContent.none, _panelStyle);
-                GUI.Label(new Rect(toastX + 8f, 98f, toastW - 16f, 24f), $"<color=#FFE080><b>{_toastMessage}</b></color>", _centerWarnStyle);
+                float toastY = FloodStateMachine.CurrentPhase == FloodPhase.Build ? 116f : 94f;
+                GUI.Box(new Rect(toastX, toastY, toastW, 34f), GUIContent.none, _panelStyle);
+                GUI.Label(new Rect(toastX + 8f, toastY + 6f, toastW - 16f, 24f), _cachedToastFormatted, _centerWarnStyle);
             }
 
-            // 7. [O] Scoreboard Overlay
+            // 7. 3.5s Remote Phase Banner (with fade-out)
+            if (FloodStateMachine.ActivePhaseBanner != null && FloodStateMachine.ActivePhaseBannerRemainingSec > 0f)
+            {
+                DrawRemotePhaseBanner(FloodStateMachine.ActivePhaseBanner, FloodStateMachine.ActivePhaseBannerRemainingSec);
+            }
+
+            // 8. MatchOver Podium Superlatives Card
+            if (FloodStateMachine.CurrentPhase == FloodPhase.MatchOver &&
+                FloodStateMachine.LatestMatchAwards != null &&
+                !_scoreboardOpen)
+            {
+                DrawMatchOverPodium(FloodStateMachine.LatestMatchAwards);
+            }
+
+            // 9. [O] Scoreboard Overlay
             if (_scoreboardOpen)
             {
                 DrawScoreboardOverlay();
@@ -155,34 +275,68 @@ namespace ValheimFlood.UI
         }
 
         // -----------------------------------------------------------------
-        // HUD Sections
+        // HUD Sections (FL-5 Dirty-Checked Zero-GC String Caching)
         // -----------------------------------------------------------------
 
         private static void DrawTopPhaseAndWaterBar()
         {
-            float w = 470f;
-            float h = FloodStateMachine.CurrentMode == FloodGameMode.DrakkarWars ? 58f : 76f;
+            FloodGameMode mode = FloodStateMachine.CurrentMode;
+            FloodPhase phase = FloodStateMachine.CurrentPhase;
+            bool isBuild = phase == FloodPhase.Build;
+            bool isDrakkar = mode == FloodGameMode.DrakkarWars;
+
+            float w = 490f;
+            float h = isDrakkar ? 58f : 76f;
+            if (isBuild)
+            {
+                h += 22f;
+            }
+
             float x = (Screen.width - w) * 0.5f;
             float y = 12f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
 
-            int mins = Mathf.FloorToInt(FloodStateMachine.PhaseRemainingSec / 60f);
-            int secs = Mathf.FloorToInt(FloodStateMachine.PhaseRemainingSec % 60f);
-            string timer = $"{mins:00}:{secs:00}";
+            int round = FloodStateMachine.CurrentRound;
+            int maxRounds = Math.Max(1, FloodStateMachine.MaxRounds);
+            int wholeSec = Mathf.Max(0, Mathf.FloorToInt(FloodStateMachine.PhaseRemainingSec));
 
-            string header =
-                $"<color=#FFD466><b>{FloodStateMachine.CurrentMode}</b></color>  |  " +
-                $"Round {FloodStateMachine.CurrentRound}/{Math.Max(1, FloodStateMachine.MaxRounds)}  |  " +
-                $"<color=#8AE6FF><b>{FloodStateMachine.CurrentPhase}</b></color>  —  <b>{timer}</b>";
+            if (mode != _lastTopMode ||
+                round != _lastTopRound ||
+                maxRounds != _lastTopMaxRounds ||
+                phase != _lastTopPhase ||
+                wholeSec != _lastTimerWholeSec)
+            {
+                _lastTopMode = mode;
+                _lastTopRound = round;
+                _lastTopMaxRounds = maxRounds;
+                _lastTopPhase = phase;
+                _lastTimerWholeSec = wholeSec;
 
-            GUI.Label(new Rect(x + 10f, y + 6f, w - 20f, 24f), header, _topTitleStyle);
-            GUI.Label(
-                new Rect(x + 10f, y + 30f, w - 20f, 20f),
-                $"<color=#C6CFD8>Arena / Fleet: <b>{FloodStateMachine.ActiveArenaOrShipLabel}</b>  |  Team #{Math.Max(1, FloodStateMachine.LocalTeamId)}</color>",
-                _subLabelStyle);
+                int mins = wholeSec / 60;
+                int secs = wholeSec % 60;
+                _cachedTopHeader =
+                    $"<color=#FFD466><b>{mode}</b></color>  |  " +
+                    $"Round {round}/{maxRounds}  |  " +
+                    $"<color=#8AE6FF><b>{phase}</b></color>  —  <b>{mins:00}:{secs:00}</b>";
+            }
 
-            if (FloodStateMachine.CurrentMode != FloodGameMode.DrakkarWars)
+            GUI.Label(new Rect(x + 10f, y + 6f, w - 20f, 24f), _cachedTopHeader, _topTitleStyle);
+
+            string arenaLabel = FloodStateMachine.ActiveArenaOrShipLabel ?? string.Empty;
+            int teamId = Math.Max(1, FloodStateMachine.LocalTeamId);
+            if (!string.Equals(arenaLabel, _lastArenaLabel, StringComparison.Ordinal) || teamId != _lastLocalTeamId)
+            {
+                _lastArenaLabel = arenaLabel;
+                _lastLocalTeamId = teamId;
+                _cachedArenaSubLine =
+                    $"<color=#C6CFD8>Arena / Fleet: <b>{arenaLabel}</b>  |  Team #{teamId}</color>";
+            }
+
+            GUI.Label(new Rect(x + 10f, y + 30f, w - 20f, 20f), _cachedArenaSubLine, _subLabelStyle);
+
+            float nextY = y + 52f;
+            if (!isDrakkar)
             {
                 float dryY = FloodBasinManager.DryWaterWorldY;
                 float floodY = FloodBasinManager.FloodTargetWorldY;
@@ -190,19 +344,46 @@ namespace ValheimFlood.UI
                 float span = Mathf.Max(0.1f, floodY - dryY);
                 float fill = Mathf.Clamp01((currentY - dryY) / span);
 
-                Rect barRect = new Rect(x + 12f, y + 52f, w - 24f, 16f);
+                int currentDeci = Mathf.RoundToInt(currentY * 10f);
+                int floodDeci = Mathf.RoundToInt(floodY * 10f);
+                if (currentDeci != _lastWaterDeci || floodDeci != _lastFloodTargetDeci)
+                {
+                    _lastWaterDeci = currentDeci;
+                    _lastFloodTargetDeci = floodDeci;
+                    _cachedWaterLevelLine =
+                        $"<b>Water Level: {currentDeci * 0.1f:F1}m</b>  (Target: {floodDeci * 0.1f:F1}m)";
+                }
+
+                Rect barRect = new Rect(x + 12f, nextY, w - 24f, 16f);
                 DrawProgressBar(barRect, fill, _barWaterTex);
                 GUI.Label(
                     new Rect(barRect.x + 6f, barRect.y - 1f, barRect.width - 12f, 18f),
-                    $"<b>Water Level: {currentY:F1}m</b>  (Target: {floodY:F1}m)",
+                    _cachedWaterLevelLine,
                     _subLabelStyle);
+
+                nextY += 20f;
+            }
+
+            if (isBuild)
+            {
+                int ready = Math.Max(0, FloodStateMachine.LocalReadyCount);
+                int living = Math.Max(0, FloodStateMachine.LocalLivingHumanCount);
+                if (ready != _lastReadyCount || living != _lastLivingHumanCount)
+                {
+                    _lastReadyCount = ready;
+                    _lastLivingHumanCount = living;
+                    _cachedReadyLine =
+                        $"<color=#9CFFAE><b>Ready: {ready}/{living}</b></color> <color=#C6CFD8>(/flood ready to skip Build)</color>";
+                }
+
+                GUI.Label(new Rect(x + 10f, nextY, w - 20f, 20f), _cachedReadyLine, _centerWarnStyle);
             }
         }
 
         private static void DrawRaftBuoyancyPanel()
         {
-            float w = 270f;
-            float h = 114f;
+            float w = 276f;
+            float h = 116f;
             float x = 16f;
             float y = 16f;
 
@@ -214,7 +395,7 @@ namespace ValheimFlood.UI
             {
                 GUI.Label(
                     new Rect(x + 10f, y + 34f, w - 20f, 64f),
-                    "<color=#FFA94D><b>No raft pieces placed yet!</b></color>\nEquip Hammer and build Pine Decks / Corewood Pontoons inside your bay.",
+                    "<color=#FFA94D><b>No raft pieces placed yet!</b></color>\nEquip Hammer and build Pine Decks / Corewood Pontoons inside your bay, or open <b>[N]</b> for Starter Rafts.",
                     _subLabelStyle);
                 return;
             }
@@ -223,20 +404,50 @@ namespace ValheimFlood.UI
                 ? Mathf.Clamp01(s.TotalBuoyancy / (s.TotalBuoyancy + s.TotalWeight))
                 : 0.5f;
 
+            int buoyDeci = Mathf.RoundToInt(s.TotalBuoyancy * 10f);
+            int weightDeci = Mathf.RoundToInt(s.TotalWeight * 10f);
+            int netDeci = Mathf.RoundToInt(s.NetBuoyancy * 10f);
+            int pct = Mathf.RoundToInt(ratio * 100f);
+
+            if (!_buoyCacheValid ||
+                s.PieceCount != _lastBuoyPieces ||
+                s.HullCount != _lastBuoyHulls ||
+                s.ComponentCount != _lastBuoyComponents ||
+                buoyDeci != _lastBuoyDeci ||
+                weightDeci != _lastWeightDeci ||
+                netDeci != _lastNetDeci ||
+                pct != _lastBuoyPct ||
+                s.IsAfloat != _lastBuoyAfloat)
+            {
+                _buoyCacheValid = true;
+                _lastBuoyPieces = s.PieceCount;
+                _lastBuoyHulls = s.HullCount;
+                _lastBuoyComponents = s.ComponentCount;
+                _lastBuoyDeci = buoyDeci;
+                _lastWeightDeci = weightDeci;
+                _lastNetDeci = netDeci;
+                _lastBuoyPct = pct;
+                _lastBuoyAfloat = s.IsAfloat;
+
+                string statusHex = s.IsAfloat ? "#72FF8C" : "#FF6458";
+                string statusLabel = s.IsAfloat
+                    ? "SEAWORTHY (AFLOAT)"
+                    : (s.HullCount == 0 ? "WARNING: NO HULL!" : "WARNING: WILL SINK!");
+
+                _cachedBuoyPctLine = $"<b>Buoyancy Ratio: {pct}%</b>";
+                _cachedBuoyStatusLine = $"<color={statusHex}><b>{statusLabel}</b></color>";
+                _cachedBuoyStatsLine =
+                    $"Pieces: <b>{s.PieceCount}</b>  |  Hulls: <b>{s.HullCount}</b>  |  Islands: <b>{s.ComponentCount}</b>\n" +
+                    $"Buoyancy: <b>+{buoyDeci * 0.1f:F1}</b>  |  Weight: <b>-{weightDeci * 0.1f:F1}</b>  (Net: <b>{netDeci * 0.1f:+0.0;-0.0;0.0}</b>)";
+            }
+
             Texture2D fillTex = s.IsAfloat ? _barGreenTex : _barRedTex;
-            DrawProgressBar(new Rect(x + 10f, y + 32f, w - 20f, 16f), ratio, fillTex);
+            Rect barRect = new Rect(x + 10f, y + 32f, w - 20f, 16f);
+            DrawProgressBar(barRect, ratio, fillTex);
+            GUI.Label(new Rect(barRect.x + 6f, barRect.y - 1f, barRect.width - 12f, 18f), _cachedBuoyPctLine, _subLabelStyle);
 
-            string statusHex = s.IsAfloat ? "#72FF8C" : "#FF6458";
-            string statusLabel = s.IsAfloat
-                ? "SEAWORTHY (AFLOAT)"
-                : (s.HullCount == 0 ? "WARNING: NO HULL!" : "WARNING: WILL SINK!");
-
-            GUI.Label(new Rect(x + 10f, y + 52f, w - 20f, 20f), $"<color={statusHex}><b>{statusLabel}</b></color>", _labelStyle);
-            GUI.Label(
-                new Rect(x + 10f, y + 74f, w - 20f, 34f),
-                $"Pieces: <b>{s.PieceCount}</b>  |  Hulls: <b>{s.HullCount}</b>  |  Islands: <b>{s.ComponentCount}</b>\n" +
-                $"Buoyancy: <b>+{s.TotalBuoyancy:F1}</b>  |  Weight: <b>-{s.TotalWeight:F1}</b>  (Net: <b>{s.NetBuoyancy:+0.0;-0.0;0.0}</b>)",
-                _subLabelStyle);
+            GUI.Label(new Rect(x + 10f, y + 52f, w - 20f, 20f), _cachedBuoyStatusLine, _labelStyle);
+            GUI.Label(new Rect(x + 10f, y + 74f, w - 20f, 34f), _cachedBuoyStatsLine, _subLabelStyle);
         }
 
         private static void DrawDrakkarFleetPanel()
@@ -249,97 +460,262 @@ namespace ValheimFlood.UI
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
             GUI.Label(new Rect(x + 10f, y + 8f, w - 20f, 20f), "<color=#FFD466><b>DRAKKAR FLEET INTEGRITY (4-ZONE)</b></color>", _labelStyle);
 
-            DrawSingleShipZoneBlock(new Rect(x + 10f, y + 32f, w - 20f, 66f), "RED RAVENS", "#FF6E64", DrakkarShipEngine.RedShipState);
-            DrawSingleShipZoneBlock(new Rect(x + 10f, y + 104f, w - 20f, 66f), "BLUE WOLVES", "#6EC4FF", DrakkarShipEngine.BlueShipState);
+            DrawSingleShipZoneBlock(0, new Rect(x + 10f, y + 32f, w - 20f, 66f), "RED RAVENS", "#FF6E64", DrakkarShipEngine.RedShipState);
+            DrawSingleShipZoneBlock(1, new Rect(x + 10f, y + 104f, w - 20f, 66f), "BLUE WOLVES", "#6EC4FF", DrakkarShipEngine.BlueShipState);
         }
 
-        private static void DrawSingleShipZoneBlock(Rect rect, string fleetName, string hex, ShipZoneState state)
+        private static void DrawSingleShipZoneBlock(int slot, Rect rect, string fleetName, string hex, ShipZoneState state)
         {
             if (state == null)
             {
-                GUI.Label(rect, $"<color={hex}><b>{fleetName}</b></color>: Waiting for fleet sync...", _subLabelStyle);
+                GUI.Label(rect, slot == 0
+                    ? "<color=#FF6E64><b>RED RAVENS</b></color>: Waiting for fleet sync..."
+                    : "<color=#6EC4FF><b>BLUE WOLVES</b></color>: Waiting for fleet sync...", _subLabelStyle);
                 return;
             }
 
             float hullFrac = state.HullMaxHp > 0f ? Mathf.Clamp01(state.HullHp / state.HullMaxHp) : 0f;
-            float rudderPct = state.RudderMaxHp > 0f ? (state.RudderHp / state.RudderMaxHp) * 100f : 0f;
-            string kegTag = state.PowderKegIntact ? "<color=#FFE066>KEG: INTACT</color>" : "<color=#FF5850>KEG: DETONATED</color>";
+            int hullInt = Mathf.RoundToInt(state.HullHp);
+            int hullMaxInt = Mathf.RoundToInt(state.HullMaxHp);
+            int rudderPctInt = state.RudderMaxHp > 0f ? Mathf.RoundToInt((state.RudderHp / state.RudderMaxHp) * 100f) : 0;
 
-            GUI.Label(
-                new Rect(rect.x, rect.y, rect.width, 18f),
-                $"<color={hex}><b>{fleetName}</b></color>  —  Hull: <b>{state.HullHp:F0}/{state.HullMaxHp:F0}</b>",
-                _subLabelStyle);
+            if (!ShipCacheValid[slot] ||
+                hullInt != LastShipHull[slot] ||
+                hullMaxInt != LastShipHullMax[slot] ||
+                state.MastStagesRemaining != LastShipMast[slot] ||
+                rudderPctInt != LastShipRudderPct[slot] ||
+                state.PowderKegIntact != LastShipKeg[slot])
+            {
+                ShipCacheValid[slot] = true;
+                LastShipHull[slot] = hullInt;
+                LastShipHullMax[slot] = hullMaxInt;
+                LastShipMast[slot] = state.MastStagesRemaining;
+                LastShipRudderPct[slot] = rudderPctInt;
+                LastShipKeg[slot] = state.PowderKegIntact;
+
+                string kegTag = state.PowderKegIntact
+                    ? "<color=#FFE066>KEG: INTACT</color>"
+                    : "<color=#FF5850>KEG: DETONATED</color>";
+
+                CachedShipHeader[slot] = $"<color={hex}><b>{fleetName}</b></color>  —  Hull: <b>{hullInt}/{hullMaxInt}</b>";
+                CachedShipSub[slot] = $"Mast: <b>{state.MastStagesRemaining}/2</b>  |  Rudder: <b>{rudderPctInt}%</b>  |  {kegTag}";
+            }
+
+            GUI.Label(new Rect(rect.x, rect.y, rect.width, 18f), CachedShipHeader[slot], _subLabelStyle);
 
             DrawProgressBar(
                 new Rect(rect.x, rect.y + 19f, rect.width, 14f),
                 hullFrac,
                 hullFrac > 0.35f ? _barGreenTex : _barRedTex);
 
-            GUI.Label(
-                new Rect(rect.x, rect.y + 36f, rect.width, 24f),
-                $"Mast: <b>{state.MastStagesRemaining}/2</b>  |  Rudder: <b>{rudderPct:F0}%</b>  |  {kegTag}",
-                _subLabelStyle);
+            GUI.Label(new Rect(rect.x, rect.y + 36f, rect.width, 24f), CachedShipSub[slot], _subLabelStyle);
         }
 
         private static void DrawUtilityBar()
         {
+            float repairProgress = FloodStateMachine.PlankRepairChannelProgress;
             float w = 290f;
-            float h = FloodStateMachine.PlankRepairChannelProgress > 0.001f ? 70f : 48f;
+            float h = repairProgress > 0.001f ? 70f : 48f;
             float x = (Screen.width - w) * 0.5f;
             float y = Screen.height - h - 18f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
 
-            string keyName = (FloodConfig.UtilityKey != null ? FloodConfig.UtilityKey.Value : KeyCode.P).ToString();
+            KeyCode keyCode = FloodConfig.UtilityKey != null ? FloodConfig.UtilityKey.Value : KeyCode.P;
+            FloodGameMode mode = FloodStateMachine.CurrentMode;
             float cd = FloodStateMachine.LocalUtilityCooldownRemaining;
-            string cdStr = cd > 0.05f ? $"<color=#FF8866>CD {cd:F1}s</color>" : "<color=#72FF8C>READY</color>";
+            int cdDeci = cd > 0.05f ? Mathf.RoundToInt(cd * 10f) : 0;
+            int charges = FloodStateMachine.LocalBasaltCharges;
 
-            if (FloodStateMachine.CurrentMode == FloodGameMode.DrakkarWars)
+            if (keyCode != _lastUtilKey ||
+                mode != _lastUtilMode ||
+                cdDeci != _lastUtilCdDeci ||
+                charges != _lastUtilBasaltCharges)
             {
-                GUI.Label(
-                    new Rect(x + 10f, y + 8f, w - 20f, 28f),
-                    $"<color=#FFD466><b>[{keyName}] Deck Plank Repair</b></color>  •  {cdStr}",
-                    _labelStyle);
+                _lastUtilKey = keyCode;
+                _lastUtilMode = mode;
+                _lastUtilCdDeci = cdDeci;
+                _lastUtilBasaltCharges = charges;
 
-                if (FloodStateMachine.PlankRepairChannelProgress > 0.001f)
+                string keyName = keyCode.ToString();
+                string cdStr = cdDeci > 0
+                    ? $"<color=#FF8866>CD {cdDeci * 0.1f:F1}s</color>"
+                    : "<color=#72FF8C>READY</color>";
+
+                _cachedUtilLine = mode == FloodGameMode.DrakkarWars
+                    ? $"<color=#FFD466><b>[{keyName}] Deck Plank Repair</b></color>  •  {cdStr}"
+                    : $"<color=#FFD466><b>[{keyName}] Basalt Bomb</b></color>  (x{charges})  •  {cdStr}";
+            }
+
+            if (mode == FloodGameMode.DrakkarWars)
+            {
+                GUI.Label(new Rect(x + 10f, y + 8f, w - 20f, 28f), _cachedUtilLine, _labelStyle);
+
+                if (repairProgress > 0.001f)
                 {
-                    DrawProgressBar(
-                        new Rect(x + 12f, y + 40f, w - 24f, 18f),
-                        FloodStateMachine.PlankRepairChannelProgress,
-                        _barGoldTex);
-                    GUI.Label(
-                        new Rect(x + 16f, y + 40f, w - 32f, 18f),
-                        $"<b>Repairing Planks... {FloodStateMachine.PlankRepairChannelProgress * 100f:F0}%</b>",
-                        _subLabelStyle);
+                    int repairPct = Mathf.RoundToInt(Mathf.Clamp01(repairProgress) * 100f);
+                    if (repairPct != _lastRepairPct)
+                    {
+                        _lastRepairPct = repairPct;
+                        _cachedRepairLine = $"<b>Repairing Planks... {repairPct}%</b>";
+                    }
+
+                    DrawProgressBar(new Rect(x + 12f, y + 40f, w - 24f, 18f), repairProgress, _barGoldTex);
+                    GUI.Label(new Rect(x + 16f, y + 40f, w - 32f, 18f), _cachedRepairLine, _subLabelStyle);
                 }
             }
             else
             {
-                GUI.Label(
-                    new Rect(x + 10f, y + 10f, w - 20f, 28f),
-                    $"<color=#FFD466><b>[{keyName}] Basalt Bomb</b></color>  (x{FloodStateMachine.LocalBasaltCharges})  •  {cdStr}",
-                    _labelStyle);
+                GUI.Label(new Rect(x + 10f, y + 10f, w - 20f, 28f), _cachedUtilLine, _labelStyle);
             }
         }
 
         private static void DrawGoldAndHotkeysCard()
         {
-            float w = 240f;
+            float w = 246f;
             float h = 84f;
             float x = Screen.width - w - 16f;
             float y = Screen.height - h - 18f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
 
-            string goldLine = FloodStateMachine.CurrentMode == FloodGameMode.TeamFlood
-                ? $"<color=#FFE066><b>Gold: {FloodStateMachine.LocalPersonalGold}g</b></color>  <color=#66D9FF>(Team: {FloodStateMachine.LocalTeamGold}g)</color>"
-                : $"<color=#FFE066><b>Haldor Gold: {FloodStateMachine.LocalPersonalGold}g</b></color>";
+            FloodGameMode mode = FloodStateMachine.CurrentMode;
+            int personal = FloodStateMachine.LocalPersonalGold;
+            int team = FloodStateMachine.LocalTeamGold;
 
-            GUI.Label(new Rect(x + 10f, y + 10f, w - 20f, 22f), goldLine, _labelStyle);
+            if (mode != _lastGoldMode || personal != _lastPersonalGold || team != _lastTeamGold)
+            {
+                _lastGoldMode = mode;
+                _lastPersonalGold = personal;
+                _lastTeamGold = team;
+
+                _cachedGoldLine = mode == FloodGameMode.TeamFlood
+                    ? $"<color=#FFE066><b>Gold: {personal}g</b></color>  <color=#66D9FF>(Team: {team}g)</color>"
+                    : $"<color=#FFE066><b>Haldor Gold: {personal}g</b></color>";
+            }
+
+            GUI.Label(new Rect(x + 10f, y + 10f, w - 20f, 22f), _cachedGoldLine, _labelStyle);
             GUI.Label(
                 new Rect(x + 10f, y + 36f, w - 20f, 40f),
                 "<color=#C6CFD8>[N] Haldor Shop   |   [O] Scoreboard\n[F7] Host Menu   |   [P] Utility</color>",
                 _subLabelStyle);
+        }
+
+        private static void DrawRemotePhaseBanner(FloodPhaseBannerData banner, float remainingSec)
+        {
+            if (!ReferenceEquals(banner, _lastBannerRef))
+            {
+                _lastBannerRef = banner;
+                string safeHex = string.IsNullOrWhiteSpace(banner.AccentHex) ? "#FFD700" : banner.AccentHex.Trim();
+                if (!ColorUtility.TryParseHtmlString(safeHex, out Color parsed))
+                {
+                    parsed = new Color(1.0f, 0.84f, 0.30f, 1f);
+                    safeHex = "#FFD700";
+                }
+
+                _cachedBannerAccent = parsed;
+                _cachedBannerTitle = $"<color={safeHex}><b>{banner.Title ?? string.Empty}</b></color>";
+                _cachedBannerSubtitle = $"<color=#E6EDF5>{banner.Subtitle ?? string.Empty}</color>";
+            }
+
+            float duration = banner.DurationSec > 0.25f ? banner.DurationSec : 3.5f;
+            float elapsed = Mathf.Max(0f, duration - remainingSec);
+            float fadeIn = Mathf.Clamp01(elapsed / 0.22f);
+            float fadeOut = Mathf.Clamp01(remainingSec / 0.75f);
+            float alpha = Mathf.Min(fadeIn, fadeOut);
+            if (alpha <= 0.01f)
+            {
+                return;
+            }
+
+            float w = Mathf.Min(600f, Screen.width - 48f);
+            float h = string.IsNullOrEmpty(banner.Subtitle) ? 58f : 86f;
+            float x = (Screen.width - w) * 0.5f;
+            float y = Mathf.Max(128f, Screen.height * 0.21f);
+
+            Color prevColor = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+            GUI.Box(new Rect(x, y, w, h), GUIContent.none, _bannerStyle);
+
+            Color stripe = _cachedBannerAccent;
+            stripe.a = alpha * 0.95f;
+            GUI.color = stripe;
+            GUI.DrawTexture(new Rect(x, y, w, 3f), _vignetteTex);
+            GUI.DrawTexture(new Rect(x, y + h - 3f, w, 3f), _vignetteTex);
+
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+            GUI.Label(new Rect(x + 14f, y + 12f, w - 28f, 34f), _cachedBannerTitle, _bannerTitleStyle);
+            if (!string.IsNullOrEmpty(banner.Subtitle))
+            {
+                GUI.Label(new Rect(x + 14f, y + 48f, w - 28f, 26f), _cachedBannerSubtitle, _bannerSubStyle);
+            }
+
+            GUI.color = prevColor;
+        }
+
+        private static void DrawMatchOverPodium(FloodMatchAwardsData awards)
+        {
+            if (!ReferenceEquals(awards, _lastAwardsRef))
+            {
+                _lastAwardsRef = awards;
+                string champName = string.IsNullOrWhiteSpace(awards.ChampionName) ? "Champion" : awards.ChampionName;
+                string winWord = awards.ChampionWins == 1 ? "Win" : "Wins";
+                _cachedPodiumChampionLine =
+                    $"<color=#FFE066><b>CHAMPION: {champName}</b></color>  <color=#C6CFD8>({awards.ChampionWins} Round {winWord})</color>";
+
+                int count = 0;
+                if (awards.Awards != null)
+                {
+                    int limit = Math.Min(awards.Awards.Count, MaxPodiumAwards);
+                    for (int i = 0; i < limit; i++)
+                    {
+                        FloodMatchAwardEntry entry = awards.Awards[i];
+                        if (entry == null)
+                        {
+                            continue;
+                        }
+
+                        CachedPodiumTitles[count] = "<color=#FFD466><b>" + (entry.AwardTitle ?? string.Empty) + "</b></color>";
+                        CachedPodiumWinners[count] = "<b>" + (entry.WinnerName ?? "—") + "</b>";
+                        CachedPodiumMetrics[count] = "<color=#9CE0FF>" + (entry.MetricText ?? string.Empty) + "</color>";
+                        count++;
+                    }
+                }
+
+                _cachedPodiumCount = count;
+            }
+
+            float w = Mathf.Min(640f, Screen.width - 48f);
+            float h = 122f + (_cachedPodiumCount * 36f);
+            float x = (Screen.width - w) * 0.5f;
+            float y = Mathf.Max(128f, (Screen.height - h) * 0.46f);
+
+            GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
+
+            Color prev = GUI.color;
+            GUI.color = new Color(1.0f, 0.82f, 0.28f, 0.95f);
+            GUI.DrawTexture(new Rect(x, y, w, 3f), _vignetteTex);
+            GUI.DrawTexture(new Rect(x, y + h - 3f, w, 3f), _vignetteTex);
+            GUI.color = prev;
+
+            GUILayout.BeginArea(new Rect(x + 14f, y + 10f, w - 28f, h - 20f));
+            GUILayout.Label("<color=#FFD466><b>VALHEIM FLOOD — MATCH PODIUM &amp; SUPERLATIVES</b></color>", _podiumTitleStyle, OptLabelAuto);
+            GUILayout.Space(4f);
+            GUILayout.Label(_cachedPodiumChampionLine, _podiumChampStyle, OptLabelAuto);
+            GUILayout.Space(8f);
+
+            for (int i = 0; i < _cachedPodiumCount; i++)
+            {
+                GUILayout.BeginHorizontal(_podiumCardStyle, OptHeight24);
+                GUILayout.Label(CachedPodiumTitles[i], _tableCellStyle, OptWidth200);
+                GUILayout.Label(CachedPodiumWinners[i], _tableCellStyle, OptWidth160);
+                GUILayout.FlexibleSpace();
+                GUILayout.Label(CachedPodiumMetrics[i], _tableCellStyle, OptLabelAuto);
+                GUILayout.EndHorizontal();
+                GUILayout.Space(3f);
+            }
+
+            GUILayout.EndArea();
         }
 
         private static void DrawSubmergedVignette()
@@ -374,10 +750,19 @@ namespace ValheimFlood.UI
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
 
-            GUI.Label(
-                new Rect(x + 14f, y + 10f, w - 28f, 26f),
-                $"<color=#FFD466><b>VALHEIM FLOOD SCOREBOARD [O]</b></color>  —  {FloodStateMachine.CurrentMode} (Round {FloodStateMachine.CurrentRound}/{Math.Max(1, FloodStateMachine.MaxRounds)})",
-                _topTitleStyle);
+            FloodGameMode mode = FloodStateMachine.CurrentMode;
+            int round = FloodStateMachine.CurrentRound;
+            int maxRounds = Math.Max(1, FloodStateMachine.MaxRounds);
+            if (mode != _lastSbMode || round != _lastSbRound || maxRounds != _lastSbMaxRounds)
+            {
+                _lastSbMode = mode;
+                _lastSbRound = round;
+                _lastSbMaxRounds = maxRounds;
+                _cachedSbHeader =
+                    $"<color=#FFD466><b>VALHEIM FLOOD SCOREBOARD [O]</b></color>  —  {mode} (Round {round}/{maxRounds})";
+            }
+
+            GUI.Label(new Rect(x + 14f, y + 10f, w - 28f, 26f), _cachedSbHeader, _topTitleStyle);
 
             float rowY = y + 46f;
             GUI.Label(new Rect(x + 14f, rowY, 210f, 22f), "<b>Viking</b>", _tableHeaderStyle);
@@ -399,15 +784,12 @@ namespace ValheimFlood.UI
             for (int i = 0; i < maxRows; i++)
             {
                 ScoreboardRow r = rows[i];
-                string stateHex = r.IsAlive ? "#72FF8C" : "#FF7066";
-                string stateText = r.IsAlive ? "Afloat" : "Sunk";
-
                 GUI.Label(new Rect(x + 14f, rowY, 210f, 22f), r.DisplayName, _tableCellStyle);
                 GUI.Label(new Rect(x + 228f, rowY, 70f, 22f), $"#{r.TeamId}", _tableCellStyle);
                 GUI.Label(new Rect(x + 302f, rowY, 90f, 22f), $"<color=#FFE066>{r.Gold}g</color>", _tableCellStyle);
                 GUI.Label(new Rect(x + 396f, rowY, 100f, 22f), $"{r.DamageDealt:F0}", _tableCellStyle);
                 GUI.Label(new Rect(x + 500f, rowY, 70f, 22f), r.RoundsWon.ToString(), _tableCellStyle);
-                GUI.Label(new Rect(x + 574f, rowY, 90f, 22f), $"<color={stateHex}>{stateText}</color>", _tableCellStyle);
+                GUI.Label(new Rect(x + 574f, rowY, 90f, 22f), r.IsAlive ? "<color=#72FF8C>Afloat</color>" : "<color=#FF7066>Sunk</color>", _tableCellStyle);
                 rowY += 24f;
             }
         }
@@ -420,6 +802,78 @@ namespace ValheimFlood.UI
             {
                 GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width * clamped, rect.height), fillTex);
             }
+        }
+
+        private static void ResetStringCaches()
+        {
+            _lastTopMode = (FloodGameMode)(-1);
+            _lastTopRound = -1;
+            _lastTopMaxRounds = -1;
+            _lastTopPhase = (FloodPhase)(-1);
+            _lastTimerWholeSec = -1;
+            _cachedTopHeader = string.Empty;
+
+            _lastArenaLabel = null;
+            _lastLocalTeamId = -1;
+            _cachedArenaSubLine = string.Empty;
+
+            _lastWaterDeci = int.MinValue;
+            _lastFloodTargetDeci = int.MinValue;
+            _cachedWaterLevelLine = string.Empty;
+
+            _lastReadyCount = -1;
+            _lastLivingHumanCount = -1;
+            _cachedReadyLine = string.Empty;
+
+            _buoyCacheValid = false;
+            _lastBuoyPieces = -1;
+            _lastBuoyHulls = -1;
+            _lastBuoyComponents = -1;
+            _lastBuoyDeci = int.MinValue;
+            _lastWeightDeci = int.MinValue;
+            _lastNetDeci = int.MinValue;
+            _lastBuoyPct = -1;
+            _cachedBuoyStatusLine = string.Empty;
+            _cachedBuoyStatsLine = string.Empty;
+            _cachedBuoyPctLine = string.Empty;
+
+            for (int i = 0; i < 2; i++)
+            {
+                ShipCacheValid[i] = false;
+                LastShipHull[i] = int.MinValue;
+                LastShipHullMax[i] = int.MinValue;
+                LastShipMast[i] = int.MinValue;
+                LastShipRudderPct[i] = int.MinValue;
+                CachedShipHeader[i] = string.Empty;
+                CachedShipSub[i] = string.Empty;
+            }
+
+            _lastUtilKey = KeyCode.None;
+            _lastUtilMode = (FloodGameMode)(-1);
+            _lastUtilCdDeci = int.MinValue;
+            _lastUtilBasaltCharges = -1;
+            _cachedUtilLine = string.Empty;
+
+            _lastRepairPct = -1;
+            _cachedRepairLine = string.Empty;
+
+            _lastGoldMode = (FloodGameMode)(-1);
+            _lastPersonalGold = int.MinValue;
+            _lastTeamGold = int.MinValue;
+            _cachedGoldLine = string.Empty;
+
+            _lastSbMode = (FloodGameMode)(-1);
+            _lastSbRound = -1;
+            _lastSbMaxRounds = -1;
+            _cachedSbHeader = string.Empty;
+
+            _lastBannerRef = null;
+            _cachedBannerTitle = string.Empty;
+            _cachedBannerSubtitle = string.Empty;
+
+            _lastAwardsRef = null;
+            _cachedPodiumChampionLine = string.Empty;
+            _cachedPodiumCount = 0;
         }
 
         // -----------------------------------------------------------------
@@ -501,6 +955,8 @@ namespace ValheimFlood.UI
             }
 
             _panelBgTex = MakeTex(new Color(0.05f, 0.08f, 0.12f, 0.86f));
+            _bannerBgTex = MakeTex(new Color(0.04f, 0.07f, 0.11f, 0.92f));
+            _podiumCardTex = MakeTex(new Color(0.11f, 0.15f, 0.21f, 0.88f));
             _barBgTex = MakeTex(new Color(0.14f, 0.17f, 0.22f, 0.92f));
             _barWaterTex = MakeTex(new Color(0.14f, 0.56f, 0.84f, 0.95f));
             _barGreenTex = MakeTex(new Color(0.20f, 0.74f, 0.38f, 0.95f));
@@ -513,9 +969,54 @@ namespace ValheimFlood.UI
                 normal = { background = _panelBgTex }
             };
 
+            _bannerStyle = new GUIStyle(GUI.skin.box)
+            {
+                normal = { background = _bannerBgTex }
+            };
+
+            _podiumCardStyle = new GUIStyle(GUI.skin.box)
+            {
+                padding = new RectOffset(10, 10, 4, 4),
+                normal = { background = _podiumCardTex }
+            };
+
             _topTitleStyle = new GUIStyle(GUI.skin.label)
             {
                 fontSize = 14,
+                alignment = TextAnchor.MiddleCenter,
+                richText = true,
+                normal = { textColor = Color.white }
+            };
+
+            _bannerTitleStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 22,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                richText = true,
+                normal = { textColor = Color.white }
+            };
+
+            _bannerSubStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 13,
+                alignment = TextAnchor.MiddleCenter,
+                richText = true,
+                normal = { textColor = new Color(0.90f, 0.93f, 0.97f, 1f) }
+            };
+
+            _podiumTitleStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 17,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                richText = true,
+                normal = { textColor = Color.white }
+            };
+
+            _podiumChampStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 15,
                 alignment = TextAnchor.MiddleCenter,
                 richText = true,
                 normal = { textColor = Color.white }

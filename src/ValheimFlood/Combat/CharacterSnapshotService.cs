@@ -20,6 +20,7 @@ namespace ValheimFlood.Combat
     public static class CharacterSnapshotService
     {
         private const float SkyArenaFallbackAltitudeY = 5400f;
+        private static readonly long MaxRecoverySnapshotAgeTicks = TimeSpan.FromHours(24).Ticks;
 
         public struct SavedStatusEffect
         {
@@ -38,7 +39,8 @@ namespace ValheimFlood.Combat
 
         public sealed class PlayerSnapshot
         {
-            public long WorldUid;
+            public long SavedUtcTicks { get; set; }
+            public long WorldUid { get; set; }
             public long PlayerId;
             public string PlayerName = string.Empty;
             public Vector3 Position;
@@ -49,7 +51,12 @@ namespace ValheimFlood.Combat
             public float MaxStamina;
             public float Eitr;
             public float MaxEitr;
-            public bool PvpEnabled;
+            public bool WasPvpEnabled { get; set; }
+            public bool PvpEnabled
+            {
+                get => WasPvpEnabled;
+                set => WasPvpEnabled = value;
+            }
             public bool PublicRefPosition;
             public byte[] InventoryData;
             public List<Vector2i> EquippedGridPositions = new List<Vector2i>();
@@ -80,6 +87,7 @@ namespace ValheimFlood.Combat
 
             var snap = new PlayerSnapshot
             {
+                SavedUtcTicks = DateTime.UtcNow.Ticks,
                 WorldUid = ZNet.instance != null ? ZNet.instance.GetWorldUID() : 0L,
                 PlayerId = player.GetPlayerID(),
                 PlayerName = player.GetPlayerName() ?? string.Empty,
@@ -91,7 +99,7 @@ namespace ValheimFlood.Combat
                 MaxStamina = player.GetMaxStamina(),
                 Eitr = player.GetEitr(),
                 MaxEitr = player.GetMaxEitr(),
-                PvpEnabled = player.IsPVPEnabled(),
+                WasPvpEnabled = player.IsPVPEnabled(),
                 PublicRefPosition = publicRefPos
             };
 
@@ -216,6 +224,11 @@ namespace ValheimFlood.Combat
 
         public static void RestoreLocalSnapshot(Player player, bool saveAfterRestore = false)
         {
+            if (player != null)
+            {
+                player.m_noPlacementCost = false;
+            }
+
             if (player == null || _localSnapshot == null)
             {
                 SuppressProfileSave = false;
@@ -271,15 +284,38 @@ namespace ValheimFlood.Combat
                 if (File.Exists(cachePath))
                 {
                     string raw = File.ReadAllText(cachePath);
-                    if (TryDeserializeRecoverySnapshotFromJson(raw, out PlayerSnapshot recovered) &&
-                        recovered.PlayerId == player.GetPlayerID() &&
-                        (recovered.WorldUid == 0L || recovered.WorldUid == currentWorldUid))
+                    if (TryDeserializeRecoverySnapshotFromJson(raw, out PlayerSnapshot recovered))
                     {
-                        RestoreSnapshotOntoPlayer(player, recovered);
-                        TryDeleteRecoveryCacheFile(cachePath);
-                        Jotunn.Logger.LogInfo(
-                            $"[ValheimFlood.CharacterSnapshotService] Recovered crash snapshot at {recovered.Position}.");
-                        return;
+                        bool isStale = IsSnapshotStale(recovered.SavedUtcTicks, DateTime.UtcNow.Ticks);
+                        if (isStale)
+                        {
+                            TryArchiveOrDeleteStaleSnapshotFile(cachePath);
+                            Jotunn.Logger.LogWarning(
+                                $"[ValheimFlood.CharacterSnapshotService] Ignored and archived stale (>24h) crash snapshot '{cachePath}' to protect survival gear.");
+                        }
+                        else if (recovered.PlayerId == player.GetPlayerID())
+                        {
+                            bool worldMatches =
+                                currentWorldUid == 0L ||
+                                recovered.WorldUid == 0L ||
+                                recovered.WorldUid == currentWorldUid;
+
+                            if (worldMatches)
+                            {
+                                RestoreSnapshotOntoPlayer(player, recovered);
+                                TryDeleteRecoveryCacheFile(cachePath);
+                                Jotunn.Logger.LogInfo(
+                                    $"[ValheimFlood.CharacterSnapshotService] Recovered crash snapshot at {recovered.Position}.");
+                                return;
+                            }
+
+                            Jotunn.Logger.LogWarning(
+                                $"[ValheimFlood.CharacterSnapshotService] Skipped crash snapshot for WorldUid={recovered.WorldUid} (current WorldUid={currentWorldUid}).");
+                        }
+                    }
+                    else
+                    {
+                        TryArchiveOrDeleteStaleSnapshotFile(cachePath);
                     }
                 }
             }
@@ -381,7 +417,8 @@ namespace ValheimFlood.Combat
 
             FloodBuildAndShopService.StripTemporaryMatchItems(player);
 
-            player.SetPVP(snap.PvpEnabled);
+            player.m_noPlacementCost = false;
+            player.SetPVP(snap.WasPvpEnabled);
 
             if (ZNet.instance != null)
             {
@@ -724,7 +761,8 @@ namespace ValheimFlood.Combat
 
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "{{\"worldUid\":{0},\"playerId\":{1},\"playerName\":\"{2}\",\"x\":{3:F3},\"y\":{4:F3},\"z\":{5:F3},\"qx\":{6:F5},\"qy\":{7:F5},\"qz\":{8:F5},\"qw\":{9:F5},\"hp\":{10:F2},\"maxHp\":{11:F2},\"stam\":{12:F2},\"maxStam\":{13:F2},\"eitr\":{14:F2},\"maxEitr\":{15:F2},\"pvp\":{16},\"publicRefPos\":{17},\"foodsCsv\":\"{18}\",\"inventoryBase64\":\"{19}\"}}",
+                "{{\"savedUtcTicks\":{0},\"worldUid\":{1},\"playerId\":{2},\"playerName\":\"{3}\",\"x\":{4:F3},\"y\":{5:F3},\"z\":{6:F3},\"qx\":{7:F5},\"qy\":{8:F5},\"qz\":{9:F5},\"qw\":{10:F5},\"hp\":{11:F2},\"maxHp\":{12:F2},\"stam\":{13:F2},\"maxStam\":{14:F2},\"eitr\":{15:F2},\"maxEitr\":{16:F2},\"wasPvpEnabled\":{17},\"pvp\":{17},\"publicRefPos\":{18},\"foodsCsv\":\"{19}\",\"inventoryBase64\":\"{20}\"}}",
+                snap.SavedUtcTicks,
                 snap.WorldUid,
                 snap.PlayerId,
                 escapedName,
@@ -741,10 +779,15 @@ namespace ValheimFlood.Combat
                 snap.MaxStamina,
                 snap.Eitr,
                 snap.MaxEitr,
-                snap.PvpEnabled ? "true" : "false",
+                snap.WasPvpEnabled ? "true" : "false",
                 snap.PublicRefPosition ? "true" : "false",
                 foodSb.ToString(),
                 invBase64);
+        }
+
+        internal static bool IsSnapshotStale(long savedUtcTicks, long nowUtcTicks)
+        {
+            return savedUtcTicks > 0L && (nowUtcTicks - savedUtcTicks) > MaxRecoverySnapshotAgeTicks;
         }
 
         internal static bool TryDeserializeRecoverySnapshotFromJson(string json, out PlayerSnapshot snap)
@@ -763,6 +806,7 @@ namespace ValheimFlood.Combat
                 return false;
             }
 
+            TryExtractJsonLong(json, "savedUtcTicks", out long savedUtcTicks);
             TryExtractJsonLong(json, "worldUid", out long worldUid);
             TryExtractJsonString(json, "playerName", out string rawName);
             TryExtractJsonFloat(json, "qx", out float qx);
@@ -785,7 +829,12 @@ namespace ValheimFlood.Combat
             TryExtractJsonFloat(json, "maxStam", out float maxStam);
             TryExtractJsonFloat(json, "eitr", out float eitr);
             TryExtractJsonFloat(json, "maxEitr", out float maxEitr);
-            TryExtractJsonBool(json, "pvp", out bool pvp);
+            bool wasPvpEnabled;
+            if (!TryExtractJsonBool(json, "wasPvpEnabled", out wasPvpEnabled))
+            {
+                TryExtractJsonBool(json, "pvp", out wasPvpEnabled);
+            }
+
             TryExtractJsonBool(json, "publicRefPos", out bool publicRefPos);
 
             byte[] inventoryData = null;
@@ -834,6 +883,7 @@ namespace ValheimFlood.Combat
 
             snap = new PlayerSnapshot
             {
+                SavedUtcTicks = savedUtcTicks,
                 WorldUid = worldUid,
                 PlayerId = playerId,
                 PlayerName = UnescapeJsonString(rawName ?? string.Empty),
@@ -845,13 +895,36 @@ namespace ValheimFlood.Combat
                 MaxStamina = maxStam,
                 Eitr = eitr,
                 MaxEitr = maxEitr,
-                PvpEnabled = pvp,
+                WasPvpEnabled = wasPvpEnabled,
                 PublicRefPosition = publicRefPos,
                 Foods = foods,
                 InventoryData = inventoryData
             };
 
             return true;
+        }
+
+        private static void TryArchiveOrDeleteStaleSnapshotFile(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                {
+                    return;
+                }
+
+                string archivedPath = path + ".stale";
+                if (File.Exists(archivedPath))
+                {
+                    File.Delete(archivedPath);
+                }
+
+                File.Move(path, archivedPath);
+            }
+            catch (Exception)
+            {
+                TryDeleteRecoveryCacheFile(path);
+            }
         }
 
         private static void TryWriteRecoveryCache(PlayerSnapshot snap)

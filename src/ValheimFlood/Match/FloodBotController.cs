@@ -4,37 +4,112 @@ using System.Collections.Generic;
 using Jotunn.Managers;
 using UnityEngine;
 using ValheimFlood.Arena;
+using ValheimFlood.Combat;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
+using ValheimFlood.UI;
+using ValheimFlood.Visuals;
 
 namespace ValheimFlood.Match
 {
     /// <summary>
-    /// Server-authoritative PracticeDockyard &amp; solo Drakkar practice AI rival raft/crew controller.
-    /// Spawns real destructible WearNTear rival rafts registered in RaftStructuralGraph plus
-    /// zero-ZDO procedural Viking crew visuals that fire arcing arrows/bombs at the player's raft/ship.
+    /// Server-authoritative AI 2.0 controller for ValheimFlood v1.1.0:
+    /// - Multi-mode slot-filling AI Jarls across ClassicFlood, TeamFlood, and PracticeDockyard
+    ///   registered in FloodEconomyEngine so they appear live on [O] Scoreboard.
+    /// - 4-tier cross-round raft &amp; weapon/armor progression with non-persistent ZDOs.
+    /// - Cut-vertex vulnerability targeting via RaftTargetSelector.
+    /// - Connected-component-anchored movement + [P] BombLava survival clutches.
+    /// - 3-Role Drakkar AI Warship Crew (Helmsman, Broadside Gunner, Bosun) using DrakkarCrewTactics.
+    /// - 10 Hz zero-GC VF_BotSync broadcast driving client VikingVisualCloneFactory proxies.
     /// </summary>
     public static class FloodBotController
     {
+        public const byte RoleRaftJarl = 0;
+        public const byte RoleDrakkarHelmsman = 1;
+        public const byte RoleDrakkarGunner = 2;
+        public const byte RoleDrakkarBosun = 3;
+
+        private const float BotSyncIntervalSec = 0.10f; // 10 Hz
+        private const float DefaultBotMaxHp = 120f;
+        private const float BoarderDetectRadiusMeters = 12f;
+        private const float BasaltSearchRadiusMeters = 14f;
+        private const float SubmergeHeadOffsetMeters = 0.65f;
+
+        private sealed class BotProgression
+        {
+            public int Tier = 1; // 1..4
+        }
+
         private sealed class BotAgent
         {
+            public int BotId;
             public int Index;
             public int TeamId;
+            public byte Role;
+            public int Tier = 1;
+            public string PeerId = string.Empty;
             public string DisplayName = string.Empty;
-            public Vector3 CenterPos;
+            public Vector3 Pos;
+            public Vector3 TargetPos;
+            public float YawDeg;
+            public float Speed;
+            public float Hp = DefaultBotMaxHp;
+            public float MaxHp = DefaultBotMaxHp;
             public bool IsAlive = true;
             public bool IsDrakkarBot;
+
+            // Flood survival state
+            public bool InWater;
+            public bool IsSwimming;
+            public float SwimElapsed;
+            public int BasaltCharges = 1;
+            public bool OnBasaltPad;
+            public Vector3 BasaltPadPos;
+            public float BasaltPadRemaining;
+
+            // Action flags / timers
             public float FireTimer;
-            public float AnimPhase;
-            public float RecoilTimer;
-            public GameObject CrewVisualRoot;
-            public Transform BowArmPivot;
-            public readonly List<ZDOID> SpawnedPieceZdos = new List<ZDOID>(16);
+            public float FiringVisualTimer;
+            public float BombThrowVisualTimer;
+            public float RepairChannelRemaining;
+            public float RepairCooldown;
+            public float CatapultReloadTimer;
+            public float BosunPatrolPhase;
+
+            // Drakkar crew local anchor offset
+            public Vector3 ShipLocalOffset;
+
+            // Cached Valheim 1.0 VisEquipment int hashes
+            public int WeaponHash;
+            public int ChestHash;
+            public int LegHash;
+            public int HelmetHash;
+            public int CapeHash;
+            public int ShieldHash;
+            public int HairHash;
+            public int BeardHash;
+
+            public readonly List<ZDOID> SpawnedPieceZdos = new List<ZDOID>(24);
+        }
+
+        private sealed class ClientBotVisualState
+        {
+            public int BotId;
+            public int TeamId;
+            public byte Role;
+            public string DisplayName = string.Empty;
+            public Vector3 TargetPos;
+            public float YawDeg;
+            public float Speed;
+            public byte ActionFlags;
+            public bool IsAlive = true;
+            public VikingVisualCloneFactory.VikingVisualProxy Proxy;
         }
 
         private sealed class ActiveArcShot
         {
             public int SourceTeamId;
+            public string SourcePeerId = string.Empty;
             public Vector3 StartPos;
             public Vector3 TargetPos;
             public float ArcHeight;
@@ -42,6 +117,7 @@ namespace ValheimFlood.Match
             public float Elapsed;
             public float Damage;
             public bool IsDrakkarShot;
+            public bool IsExplosive;
             public GameObject VisualObj;
         }
 
@@ -63,47 +139,133 @@ namespace ValheimFlood.Match
             }
         }
 
-        // Bays 1, 2, 3 are used for AI rival rafts; Bay 0 (-22, -22) is reserved for the human player.
-        private static readonly float[] RivalBaySignX = { 1f, -1f, 1f };
-        private static readonly float[] RivalBaySignZ = { -1f, 1f, 1f };
-
-        private static readonly string[] BotNames =
+        private static readonly string[] JarlNames =
         {
-            "Rival Jarl Skall",
-            "Rival Jarl Astrid",
-            "Rival Jarl Bjorn"
+            "Jarl Skall",
+            "Jarl Astrid",
+            "Jarl Bjorn"
         };
 
-        private static readonly Color[] BotCloakColors =
+        private static readonly string[] BotHairPrefabs = { "Hair1", "Hair2", "Hair3", "Hair4", "Hair5" };
+        private static readonly string[] BotBeardPrefabs = { "Beard1", "Beard2", "Beard3", "Beard4", "Beard5", "Beard6" };
+
+        // Tier 1 (10 pieces): Pine Raft — 4 wood_floor + 2 wood_logwall + 4 wood_wall (Net +12.0)
+        private static readonly RaftTemplatePiece[] Tier1PineRaft =
         {
-            new Color(0.85f, 0.24f, 0.20f, 1f),
-            new Color(0.24f, 0.56f, 0.90f, 1f),
-            new Color(0.90f, 0.68f, 0.18f, 1f)
+            new RaftTemplatePiece("wood_floor",   -1f,  0.0f, -1f,   0f),
+            new RaftTemplatePiece("wood_floor",    1f,  0.0f, -1f,   0f),
+            new RaftTemplatePiece("wood_floor",   -1f,  0.0f,  1f,   0f),
+            new RaftTemplatePiece("wood_floor",    1f,  0.0f,  1f,   0f),
+            new RaftTemplatePiece("wood_logwall", -2.1f, -0.1f, 0f,  90f),
+            new RaftTemplatePiece("wood_logwall",  2.1f, -0.1f, 0f,  90f),
+            new RaftTemplatePiece("wood_wall",     0f,  0.6f, -2.0f,  0f),
+            new RaftTemplatePiece("wood_wall",     0f,  0.6f,  2.0f, 180f),
+            new RaftTemplatePiece("wood_wall",    -2.0f, 0.6f,  0f,  90f),
+            new RaftTemplatePiece("wood_wall",     2.0f, 0.6f,  0f,  90f)
         };
 
-        // Sturdy 10-piece Viking raft: 4 pine deck foundations + 2 corewood pontoons + 4 bulwark walls.
-        // Net buoyancy = (4*3.0 + 2*4.5 + 4*0.5) - (4*1.0 + 2*1.5 + 4*1.0) = 23.0 - 11.0 = +12.0 (floats cleanly,
-        // and collapses dramatically when hull decks/pontoons are destroyed!).
-        private static readonly RaftTemplatePiece[] RivalRaftTemplate =
+        // Tier 2 (14 pieces): Corewood Catamaran — 6 wood_floor + 4 wood_logwall + 2 wood_wall + 2 wood_beam (Net +24.0)
+        private static readonly RaftTemplatePiece[] Tier2CorewoodCatamaran =
         {
-            new RaftTemplatePiece("wood_floor", -1f, 0f, -1f, 0f),
-            new RaftTemplatePiece("wood_floor",  1f, 0f, -1f, 0f),
-            new RaftTemplatePiece("wood_floor", -1f, 0f,  1f, 0f),
-            new RaftTemplatePiece("wood_floor",  1f, 0f,  1f, 0f),
-            new RaftTemplatePiece("wood_logwall", -2.1f, -0.2f, 0f, 90f),
-            new RaftTemplatePiece("wood_logwall",  2.1f, -0.2f, 0f, 90f),
-            new RaftTemplatePiece("wood_wall",  0f, 0.1f, -2.0f, 0f),
-            new RaftTemplatePiece("wood_wall",  0f, 0.1f,  2.0f, 180f),
-            new RaftTemplatePiece("darkwood_wall", -2.0f, 0.6f, 0f, 90f),
-            new RaftTemplatePiece("darkwood_wall",  2.0f, 0.6f, 0f, 90f)
+            new RaftTemplatePiece("wood_floor",   -2f,  0.0f, -1f,   0f),
+            new RaftTemplatePiece("wood_floor",    0f,  0.0f, -1f,   0f),
+            new RaftTemplatePiece("wood_floor",    2f,  0.0f, -1f,   0f),
+            new RaftTemplatePiece("wood_floor",   -2f,  0.0f,  1f,   0f),
+            new RaftTemplatePiece("wood_floor",    0f,  0.0f,  1f,   0f),
+            new RaftTemplatePiece("wood_floor",    2f,  0.0f,  1f,   0f),
+            new RaftTemplatePiece("wood_logwall", -3.0f, -0.1f, 0f,  90f),
+            new RaftTemplatePiece("wood_logwall",  3.0f, -0.1f, 0f,  90f),
+            new RaftTemplatePiece("wood_logwall",  0f,  -0.1f, -2.0f, 0f),
+            new RaftTemplatePiece("wood_logwall",  0f,  -0.1f,  2.0f, 0f),
+            new RaftTemplatePiece("wood_wall",    -1f,  0.8f, -2.0f,  0f),
+            new RaftTemplatePiece("wood_wall",     1f,  0.8f,  2.0f, 180f),
+            new RaftTemplatePiece("wood_beam",    -1f,  0.2f,  0f,    0f),
+            new RaftTemplatePiece("wood_beam",     1f,  0.2f,  0f,    0f)
         };
 
-        private static readonly List<BotAgent> ActiveBots = new List<BotAgent>(3);
-        private static readonly List<ActiveArcShot> ActiveShots = new List<ActiveArcShot>(16);
+        // Tier 3 (18 pieces): Darkwood Bulwark Fortress — 6 wood_floor + 4 wood_logwall + 6 darkwood_wall + 2 wood_beam (Net +22.0)
+        private static readonly RaftTemplatePiece[] Tier3DarkwoodFortress =
+        {
+            new RaftTemplatePiece("wood_floor",    -2f,  0.0f, -1f,   0f),
+            new RaftTemplatePiece("wood_floor",     0f,  0.0f, -1f,   0f),
+            new RaftTemplatePiece("wood_floor",     2f,  0.0f, -1f,   0f),
+            new RaftTemplatePiece("wood_floor",    -2f,  0.0f,  1f,   0f),
+            new RaftTemplatePiece("wood_floor",     0f,  0.0f,  1f,   0f),
+            new RaftTemplatePiece("wood_floor",     2f,  0.0f,  1f,   0f),
+            new RaftTemplatePiece("wood_logwall",  -3.0f, -0.1f, 0f,  90f),
+            new RaftTemplatePiece("wood_logwall",   3.0f, -0.1f, 0f,  90f),
+            new RaftTemplatePiece("wood_logwall",   0f,  -0.1f, -2.0f, 0f),
+            new RaftTemplatePiece("wood_logwall",   0f,  -0.1f,  2.0f, 0f),
+            new RaftTemplatePiece("darkwood_wall", -2f,  0.8f, -2.0f,  0f),
+            new RaftTemplatePiece("darkwood_wall",  0f,  0.8f, -2.0f,  0f),
+            new RaftTemplatePiece("darkwood_wall",  2f,  0.8f, -2.0f,  0f),
+            new RaftTemplatePiece("darkwood_wall", -2f,  0.8f,  2.0f, 180f),
+            new RaftTemplatePiece("darkwood_wall",  0f,  0.8f,  2.0f, 180f),
+            new RaftTemplatePiece("darkwood_wall",  2f,  0.8f,  2.0f, 180f),
+            new RaftTemplatePiece("wood_beam",     -1f,  0.2f,  0f,    0f),
+            new RaftTemplatePiece("wood_beam",      1f,  0.2f,  0f,    0f)
+        };
+
+        // Tier 4 (22 pieces): Turret & Shield Bastion (Net +9.0)
+        private static readonly RaftTemplatePiece[] Tier4TurretBastion =
+        {
+            new RaftTemplatePiece("wood_floor",            -2f,  0.0f, -2f,   0f),
+            new RaftTemplatePiece("wood_floor",             0f,  0.0f, -2f,   0f),
+            new RaftTemplatePiece("wood_floor",             2f,  0.0f, -2f,   0f),
+            new RaftTemplatePiece("wood_floor",            -2f,  0.0f,  2f,   0f),
+            new RaftTemplatePiece("wood_floor",             0f,  0.0f,  2f,   0f),
+            new RaftTemplatePiece("wood_floor",             2f,  0.0f,  2f,   0f),
+            new RaftTemplatePiece("blackmarble_floor",     -1f,  0.0f,  0f,   0f),
+            new RaftTemplatePiece("blackmarble_floor",      1f,  0.0f,  0f,   0f),
+            new RaftTemplatePiece("wood_logwall",          -3.0f, -0.1f, 0f,  90f),
+            new RaftTemplatePiece("wood_logwall",           3.0f, -0.1f, 0f,  90f),
+            new RaftTemplatePiece("wood_logwall",           0f,  -0.1f, -3.0f, 0f),
+            new RaftTemplatePiece("wood_logwall",           0f,  -0.1f,  3.0f, 0f),
+            new RaftTemplatePiece("darkwood_wall",         -2f,  0.8f, -3.0f,  0f),
+            new RaftTemplatePiece("darkwood_wall",          0f,  0.8f, -3.0f,  0f),
+            new RaftTemplatePiece("darkwood_wall",          2f,  0.8f, -3.0f,  0f),
+            new RaftTemplatePiece("darkwood_wall",         -2f,  0.8f,  3.0f, 180f),
+            new RaftTemplatePiece("darkwood_wall",          0f,  0.8f,  3.0f, 180f),
+            new RaftTemplatePiece("darkwood_wall",          2f,  0.8f,  3.0f, 180f),
+            new RaftTemplatePiece("wood_beam",             -1f,  0.2f, -1f,    0f),
+            new RaftTemplatePiece("wood_beam",              1f,  0.2f,  1f,    0f),
+            new RaftTemplatePiece("piece_shieldgenerator", -1f,  0.3f,  0f,    0f),
+            new RaftTemplatePiece("piece_turret",           1f,  0.3f,  0f,    0f)
+        };
+
+        private static readonly Dictionary<string, BotProgression> ProgressionByPeer =
+            new Dictionary<string, BotProgression>(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly List<BotAgent> ActiveBots = new List<BotAgent>(6);
+        private static readonly List<ActiveArcShot> ActiveShots = new List<ActiveArcShot>(24);
         private static readonly List<Material> CreatedMaterials = new List<Material>(8);
 
+        // Pre-allocated zero-GC scratch collections (NEVER use Queue<T>!)
+        private static readonly List<FloodBotSyncEntry> SyncPool = new List<FloodBotSyncEntry>(12);
+        private static readonly List<FloodBotSyncEntry> SyncScratch = new List<FloodBotSyncEntry>(12);
+        private static readonly List<int> BfsScratch = new List<int>(64);
+        private static readonly List<int> CompScratch = new List<int>(64);
+        private static readonly List<int> BestCompScratch = new List<int>(64);
+        private static readonly List<bool> VisitedScratch = new List<bool>(64);
+        private static readonly List<int> StaleClientBotIds = new List<int>(12);
+        private static readonly HashSet<int> SeenClientBotIds = new HashSet<int>();
+
+        private static readonly Dictionary<int, ClientBotVisualState> ClientBots =
+            new Dictionary<int, ClientBotVisualState>(12);
+
         private static RaftStructuralGraph _trackedGraph;
+        private static FloodEconomyEngine _trackedEconomy;
+        private static Vector3 _trackedOceanCenter;
+        private static Vector3 _prevEnemyShipPos;
+        private static bool _hasPrevEnemyShipPos;
+        private static Vector3 _enemyShipVelocity;
+        private static float _botSyncAccum;
         private static Material _shotMaterial;
+
+        /// <summary>
+        /// Server callback invoked when a bot's arcing shot hits an enemy raft piece: (botPeerId, pieceId, damage).
+        /// </summary>
+        public static Action<string, int, float> OnBotDealtRaftDamageServer;
 
         public static bool HasActiveBots => ActiveBots.Count > 0;
 
@@ -138,12 +300,42 @@ namespace ValheimFlood.Match
             return teams;
         }
 
+        public static void ResetMatchProgression()
+        {
+            ProgressionByPeer.Clear();
+        }
+
         /// <summary>
-        /// Spawns 1-3 destructible AI Rival Rafts in unused dry-dock bays using real WearNTear pieces
-        /// tagged with FloodZdoKeys (vf_round_piece, vf_raft_piece, vf_owner_team = 100 + idx, vf_piece_id)
-        /// and registered in the server's RaftStructuralGraph.
+        /// Backward-compatible PracticeDockyard overload.
         /// </summary>
         public static void SpawnAiRivalRaftsServer(int botCount, RaftStructuralGraph graph, FloodBalanceData balance)
+        {
+            SpawnAiRivalRaftsServer(
+                botCount,
+                FloodGameMode.PracticeDockyard,
+                1,
+                graph,
+                null,
+                balance,
+                null,
+                new[] { 1 });
+        }
+
+        /// <summary>
+        /// Multi-mode slot-filling AI Jarl spawner for ClassicFlood, TeamFlood, and PracticeDockyard.
+        /// Fills unoccupied dry-dock bays 1..4 up to <paramref name="botCount"/>, registers bots in
+        /// <see cref="FloodEconomyEngine"/> (<c>isBot: true</c>), upgrades across 4 raft/weapon tiers
+        /// using earned gold, and records non-persistent ZDOs in <paramref name="raftZdoMap"/>.
+        /// </summary>
+        public static void SpawnAiRivalRaftsServer(
+            int botCount,
+            FloodGameMode mode,
+            int currentRound,
+            RaftStructuralGraph graph,
+            FloodEconomyEngine economy,
+            FloodBalanceData balance,
+            Dictionary<int, ZDOID> raftZdoMap,
+            ICollection<int> occupiedHumanBays)
         {
             if (ZNet.instance == null || !ZNet.instance.IsServer())
             {
@@ -152,40 +344,75 @@ namespace ValheimFlood.Match
 
             ClearBotsServer();
             _trackedGraph = graph;
+            _trackedEconomy = economy;
 
-            int clampedCount = Mathf.Clamp(botCount, 1, 3);
-            float centerX = FloodConfig.BasinCenterX != null ? FloodConfig.BasinCenterX.Value : FloodConstants.BasinCenterX;
-            float floorY = FloodConfig.BasinFloorY != null ? FloodConfig.BasinFloorY.Value : FloodConstants.BasinFloorY;
-            float centerZ = FloodConfig.BasinCenterZ != null ? FloodConfig.BasinCenterZ.Value : FloodConstants.BasinCenterZ;
-            float deckY = floorY + (FloodConstants.BuildDeckY - FloodConstants.BasinFloorY);
-            float bayOffset = BasinBlueprintParser.BuildBayOffsetMeters;
+            int desiredBots = mode == FloodGameMode.PracticeDockyard
+                ? Mathf.Clamp(botCount > 0 ? botCount : 2, 1, 3)
+                : Mathf.Clamp(botCount, 0, 3);
+
+            if (desiredBots <= 0)
+            {
+                return;
+            }
+
+            var freeBays = new List<int>(4);
+            for (int bay = 1; bay <= 4; bay++)
+            {
+                if (occupiedHumanBays == null || !occupiedHumanBays.Contains(bay))
+                {
+                    freeBays.Add(bay);
+                }
+            }
+
+            int spawnCount = Math.Min(desiredBots, freeBays.Count);
+            if (spawnCount <= 0)
+            {
+                return;
+            }
+
             float baseFireInterval = balance != null ? Mathf.Max(0.5f, balance.BotFireIntervalSec) : 3.2f;
-
             ZNetScene netScene = ZNetScene.instance;
 
-            for (int idx = 0; idx < clampedCount; idx++)
+            for (int idx = 0; idx < spawnCount; idx++)
             {
-                int teamId = 100 + idx;
-                Vector3 bayCenter = new Vector3(
-                    centerX + (RivalBaySignX[idx] * bayOffset),
-                    deckY,
-                    centerZ + (RivalBaySignZ[idx] * bayOffset));
+                int baySlot = freeBays[idx];
+                int teamId = baySlot;
+                string peerId = $"bot_jarl_{idx + 1}";
+                string displayName = JarlNames[idx % JarlNames.Length];
+
+                PlayerMatchState econState = economy != null
+                    ? economy.RegisterPlayer(peerId, displayName, teamId, isBot: true)
+                    : null;
+
+                int tier = ResolveAndPurchaseNextBotTier(peerId, econState, currentRound);
+                RaftTemplatePiece[] template = GetRaftTemplateForTier(tier);
+                Vector3 bayCenter = FloodBasinManager.GetBuildBayCenter(baySlot);
 
                 var agent = new BotAgent
                 {
+                    BotId = idx + 1,
                     Index = idx,
                     TeamId = teamId,
-                    DisplayName = BotNames[idx % BotNames.Length],
-                    CenterPos = bayCenter,
+                    Role = RoleRaftJarl,
+                    Tier = tier,
+                    PeerId = peerId,
+                    DisplayName = displayName,
+                    Pos = bayCenter + new Vector3(0f, 0.35f, 0f),
+                    TargetPos = bayCenter + new Vector3(0f, 0.35f, 0f),
+                    YawDeg = ComputeYawToward(bayCenter, FloodBasinManager.BasinOrigin),
+                    Hp = DefaultBotMaxHp,
+                    MaxHp = DefaultBotMaxHp,
                     IsAlive = true,
                     IsDrakkarBot = false,
-                    FireTimer = baseFireInterval * (0.7f + (0.35f * idx)),
-                    AnimPhase = idx * 1.7f
+                    BasaltCharges = 1,
+                    FireTimer = baseFireInterval * (0.65f + (0.30f * idx))
                 };
 
-                for (int p = 0; p < RivalRaftTemplate.Length; p++)
+                AssignJarlEquipmentHashes(agent, tier, idx, teamId);
+
+                for (int p = 0; p < template.Length; p++)
                 {
-                    RaftTemplatePiece tpl = RivalRaftTemplate[p];
+                    RaftTemplatePiece tpl = template[p];
                     Vector3 piecePos = bayCenter + new Vector3(tpl.LocalX, tpl.LocalY, tpl.LocalZ);
                     Quaternion pieceRot = Quaternion.Euler(0f, tpl.YawDeg, 0f);
 
@@ -215,6 +442,8 @@ namespace ValheimFlood.Match
                     if (wnt != null)
                     {
                         wnt.m_noSupportWear = true;
+                        wnt.m_noRoofWear = true;
+                        wnt.m_support = 100f;
                         if (spec != null && spec.MaxHp > 0f)
                         {
                             wnt.m_health = spec.MaxHp;
@@ -227,78 +456,65 @@ namespace ValheimFlood.Match
                         ZDO zdo = znv.GetZDO();
                         if (zdo != null)
                         {
+                            zdo.Persistent = false;
                             zdo.Set(FloodZdoKeys.RoundPiece, true);
                             zdo.Set(FloodZdoKeys.RaftPiece, true);
                             zdo.Set(FloodZdoKeys.OwnerTeam, teamId);
                             zdo.Set(FloodZdoKeys.PieceId, pieceId);
+
+                            if (string.Equals(tpl.PrefabName, "piece_shieldgenerator", StringComparison.OrdinalIgnoreCase))
+                            {
+                                zdo.Set(ZDOVars.s_fuel, 10f);
+                                ShieldGenerator sg = spawned.GetComponent<ShieldGenerator>();
+                                if (sg != null)
+                                {
+                                    sg.SetFuel(10f);
+                                }
+                            }
+                            else if (string.Equals(tpl.PrefabName, "piece_turret", StringComparison.OrdinalIgnoreCase))
+                            {
+                                zdo.Set(ZDOVars.s_ammo, 20);
+                                zdo.Set(ZDOVars.s_ammoType, "TurretBolt");
+                                Turret turret = spawned.GetComponent<Turret>();
+                                if (turret != null)
+                                {
+                                    turret.m_targetPlayers = false;
+                                    turret.m_targetEnemies = false;
+                                }
+                            }
+
                             agent.SpawnedPieceZdos.Add(zdo.m_uid);
+                            if (raftZdoMap != null)
+                            {
+                                raftZdoMap[pieceId] = zdo.m_uid;
+                            }
                         }
                     }
-                }
-
-                if (!GUIManager.IsHeadless())
-                {
-                    agent.CrewVisualRoot = CreateZeroZdoVikingCrewVisual(
-                        agent.DisplayName,
-                        bayCenter + new Vector3(0f, 0.35f, 0f),
-                        BotCloakColors[idx % BotCloakColors.Length],
-                        out Transform bowArmPivot);
-                    agent.BowArmPivot = bowArmPivot;
                 }
 
                 ActiveBots.Add(agent);
             }
 
-            Jotunn.Logger.LogInfo($"[ValheimFlood] Spawned {ActiveBots.Count} AI rival raft(s) for practice.");
+            BroadcastBotSyncNowServer();
+            Jotunn.Logger.LogInfo($"[ValheimFlood] Spawned {ActiveBots.Count} AI Jarl(s) in {mode} (Round {currentRound}).");
         }
 
         /// <summary>
-        /// Spawns a solo Drakkar practice AI gunner anchored to an opposing enemy warship position.
+        /// Backward-compatible Drakkar solo practice entry point — spawns the full 3-role Drakkar AI Warship Crew.
         /// </summary>
         public static void SpawnDrakkarPracticeBotServer(Vector3 enemyShipPos, int enemyTeamId, FloodBalanceData balance)
         {
-            if (ZNet.instance == null || !ZNet.instance.IsServer())
-            {
-                return;
-            }
-
-            ClearBotsServer();
-
-            float baseFireInterval = balance != null ? Mathf.Max(0.5f, balance.BotFireIntervalSec) : 3.2f;
-            var agent = new BotAgent
-            {
-                Index = 0,
-                TeamId = enemyTeamId,
-                DisplayName = "AI Blue Wolves Gunner",
-                CenterPos = enemyShipPos + new Vector3(0f, 2.2f, 0f),
-                IsAlive = true,
-                IsDrakkarBot = true,
-                FireTimer = baseFireInterval,
-                AnimPhase = 0f
-            };
-
-            if (!GUIManager.IsHeadless())
-            {
-                agent.CrewVisualRoot = CreateZeroZdoVikingCrewVisual(
-                    agent.DisplayName,
-                    agent.CenterPos,
-                    BotCloakColors[1],
-                    out Transform bowArmPivot);
-                agent.BowArmPivot = bowArmPivot;
-            }
-
-            ActiveBots.Add(agent);
+            SpawnDrakkarCrewServer(enemyTeamId, enemyShipPos, Vector3.zero, null, balance);
         }
 
         /// <summary>
-        /// Ticks active AI rival bots on the server: tracks surviving raft integrity, animates zero-ZDO
-        /// Viking crew visuals, and fires arcing arrows/bombs at enemy rafts or ships every BotFireIntervalSec.
+        /// Spawns a 3-Role Drakkar AI Warship Crew (Helmsman, Broadside Gunner, Bosun) on <paramref name="aiTeamId"/>.
         /// </summary>
-        public static void TickServer(
-            float dt,
-            FloodPhase phase,
-            FloodGameMode mode,
-            Vector3 playerTargetPos,
+        public static void SpawnDrakkarCrewServer(
+            int aiTeamId,
+            Vector3 fallbackShipPos,
+            Vector3 oceanCenter,
+            FloodEconomyEngine economy,
             FloodBalanceData balance)
         {
             if (ZNet.instance == null || !ZNet.instance.IsServer())
@@ -306,7 +522,82 @@ namespace ValheimFlood.Match
                 return;
             }
 
-            if (dt <= 0f)
+            ClearBotsServer();
+            _trackedEconomy = economy;
+            _trackedOceanCenter = oceanCenter;
+            _hasPrevEnemyShipPos = false;
+            _enemyShipVelocity = Vector3.zero;
+
+            float baseFireInterval = balance != null ? Mathf.Max(0.5f, balance.BotFireIntervalSec) : 3.2f;
+            bool isKarve = (aiTeamId == 1 ? DrakkarShipEngine.RedShipState : DrakkarShipEngine.BlueShipState)?.ShipClass == FloodShipClass.Karve;
+
+            Vector3 shipPos = fallbackShipPos;
+            Vector3 shipFwd = Vector3.forward;
+            if (DrakkarShipEngine.TryGetShipTransform(aiTeamId, out Vector3 livePos, out Vector3 liveFwd))
+            {
+                shipPos = livePos;
+                shipFwd = liveFwd;
+            }
+
+            string fleetTag = aiTeamId == 1 ? "Ravens" : "Wolves";
+
+            // Role 1: Helmsman (stern rudder)
+            Vector3 helmOffset = isKarve ? new Vector3(0f, 1.25f, -2.7f) : new Vector3(0f, 1.65f, -5.2f);
+            AddDrakkarCrewMember(
+                botId: 1,
+                index: 0,
+                teamId: aiTeamId,
+                role: RoleDrakkarHelmsman,
+                peerId: $"bot_drakkar_helm_{aiTeamId}",
+                displayName: $"{fleetTag} Helmsman",
+                shipPos: shipPos,
+                shipFwd: shipFwd,
+                localOffset: helmOffset,
+                fireInterval: baseFireInterval * 1.4f,
+                economy: economy);
+
+            // Role 2: Broadside Gunner (midship catapult)
+            Vector3 gunnerOffset = isKarve ? new Vector3(1.0f, 1.15f, 0.7f) : new Vector3(1.9f, 1.55f, 2.0f);
+            AddDrakkarCrewMember(
+                botId: 2,
+                index: 1,
+                teamId: aiTeamId,
+                role: RoleDrakkarGunner,
+                peerId: $"bot_drakkar_gunner_{aiTeamId}",
+                displayName: $"{fleetTag} Gunner",
+                shipPos: shipPos,
+                shipFwd: shipFwd,
+                localOffset: gunnerOffset,
+                fireInterval: baseFireInterval,
+                economy: economy);
+
+            // Role 3: Bosun (patrolling above PowderKeg, fighting boarders, channeling [P] repair)
+            Vector3 bosunOffset = isKarve ? new Vector3(0f, 1.15f, -1.6f) : new Vector3(0f, 1.50f, -3.5f);
+            AddDrakkarCrewMember(
+                botId: 3,
+                index: 2,
+                teamId: aiTeamId,
+                role: RoleDrakkarBosun,
+                peerId: $"bot_drakkar_bosun_{aiTeamId}",
+                displayName: $"{fleetTag} Bosun",
+                shipPos: shipPos,
+                shipFwd: shipFwd,
+                localOffset: bosunOffset,
+                fireInterval: baseFireInterval * 0.9f,
+                economy: economy);
+
+            BroadcastBotSyncNowServer();
+            Jotunn.Logger.LogInfo($"[ValheimFlood] Spawned 3-role Drakkar AI crew for Team {aiTeamId}.");
+        }
+
+        public static void TickServer(
+            float dt,
+            FloodPhase phase,
+            FloodGameMode mode,
+            Vector3 playerTargetPos,
+            FloodBalanceData balance)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || dt <= 0f)
             {
                 return;
             }
@@ -318,84 +609,222 @@ namespace ValheimFlood.Match
                 return;
             }
 
-            float fireInterval = balance != null ? Mathf.Max(0.5f, balance.BotFireIntervalSec) : 3.2f;
-
-            for (int i = 0; i < ActiveBots.Count; i++)
+            if (mode == FloodGameMode.DrakkarWars)
             {
-                BotAgent bot = ActiveBots[i];
-                if (!bot.IsAlive)
-                {
-                    continue;
-                }
+                TickDrakkarCrewServer(dt, phase, playerTargetPos, balance);
+            }
+            else
+            {
+                TickFloodJarlsServer(dt, phase, mode, playerTargetPos, balance);
+            }
 
-                // In Flood modes, verify the AI rival raft still has pieces afloat in RaftStructuralGraph.
-                if (!bot.IsDrakkarBot && _trackedGraph != null)
+            _botSyncAccum += dt;
+            if (_botSyncAccum >= BotSyncIntervalSec)
+            {
+                _botSyncAccum -= BotSyncIntervalSec;
+                BroadcastBotSyncNowServer();
+            }
+        }
+
+        public static void ApplyClientBotSync(List<FloodBotSyncEntry> entries)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            SeenClientBotIds.Clear();
+
+            if (entries != null)
+            {
+                for (int i = 0; i < entries.Count; i++)
                 {
-                    List<RaftNode> remaining = _trackedGraph.GetTeamNodes(bot.TeamId);
-                    if (remaining.Count == 0)
+                    FloodBotSyncEntry e = entries[i];
+                    if (e == null)
                     {
-                        bot.IsAlive = false;
-                        DestroyCrewVisual(bot);
                         continue;
                     }
 
-                    // Keep crew visual standing on the centroid of surviving pieces.
-                    float sumX = 0f;
-                    float maxY = float.MinValue;
-                    float sumZ = 0f;
-                    for (int n = 0; n < remaining.Count; n++)
+                    SeenClientBotIds.Add(e.BotId);
+
+                    if (!e.IsAlive)
                     {
-                        sumX += remaining[n].PosX;
-                        if (remaining[n].PosY > maxY)
+                        if (ClientBots.TryGetValue(e.BotId, out ClientBotVisualState deadState))
                         {
-                            maxY = remaining[n].PosY;
+                            deadState.IsAlive = false;
+                            deadState.Proxy?.Dispose();
+                            deadState.Proxy = null;
+                            ClientBots.Remove(e.BotId);
                         }
-                        sumZ += remaining[n].PosZ;
+
+                        continue;
                     }
 
-                    bot.CenterPos = new Vector3(
-                        sumX / remaining.Count,
-                        maxY + 0.35f,
-                        sumZ / remaining.Count);
+                    if (!ClientBots.TryGetValue(e.BotId, out ClientBotVisualState state))
+                    {
+                        state = new ClientBotVisualState
+                        {
+                            BotId = e.BotId,
+                            TeamId = e.TeamId,
+                            Role = e.Role,
+                            DisplayName = e.DisplayName ?? string.Empty,
+                            TargetPos = new Vector3(e.PosX, e.PosY, e.PosZ),
+                            YawDeg = e.YawDeg,
+                            Speed = e.Speed,
+                            ActionFlags = e.ActionFlags,
+                            IsAlive = true,
+                            Proxy = VikingVisualCloneFactory.CreateProxy(e.DisplayName, e.TeamId, e)
+                        };
+                        ClientBots[e.BotId] = state;
+                    }
+                    else
+                    {
+                        state.TeamId = e.TeamId;
+                        state.Role = e.Role;
+                        state.TargetPos = new Vector3(e.PosX, e.PosY, e.PosZ);
+                        state.YawDeg = e.YawDeg;
+                        state.Speed = e.Speed;
+                        state.ActionFlags = e.ActionFlags;
+                        state.IsAlive = true;
+
+                        if (state.Proxy == null)
+                        {
+                            state.Proxy = VikingVisualCloneFactory.CreateProxy(e.DisplayName, e.TeamId, e);
+                        }
+                        else
+                        {
+                            state.Proxy.ApplyEquipment(
+                                e.WeaponHash,
+                                e.ChestHash,
+                                e.LegHash,
+                                e.HelmetHash,
+                                e.CapeHash,
+                                e.ShieldHash,
+                                e.HairHash,
+                                e.BeardHash);
+                        }
+                    }
                 }
+            }
 
-                UpdateCrewVisual(bot, dt, playerTargetPos);
+            StaleClientBotIds.Clear();
+            foreach (KeyValuePair<int, ClientBotVisualState> kvp in ClientBots)
+            {
+                if (!SeenClientBotIds.Contains(kvp.Key))
+                {
+                    StaleClientBotIds.Add(kvp.Key);
+                }
+            }
 
-                if (phase != FloodPhase.Fight)
+            for (int i = 0; i < StaleClientBotIds.Count; i++)
+            {
+                int id = StaleClientBotIds[i];
+                if (ClientBots.TryGetValue(id, out ClientBotVisualState stale))
+                {
+                    stale.Proxy?.Dispose();
+                    ClientBots.Remove(id);
+                }
+            }
+
+            StaleClientBotIds.Clear();
+        }
+
+        public static void TickClientVisuals(float dt)
+        {
+            if (GUIManager.IsHeadless() || ClientBots.Count == 0 || dt <= 0f)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<int, ClientBotVisualState> kvp in ClientBots)
+            {
+                ClientBotVisualState state = kvp.Value;
+                if (state == null || !state.IsAlive || state.Proxy == null)
                 {
                     continue;
                 }
 
-                bot.FireTimer -= dt;
-                if (bot.FireTimer <= 0f)
+                bool inWater = (state.ActionFlags & FloodBotSyncEntry.FlagInWater) != 0;
+                bool firing = (state.ActionFlags & FloodBotSyncEntry.FlagFiring) != 0;
+                bool swimming = (state.ActionFlags & FloodBotSyncEntry.FlagSwimming) != 0;
+                bool repairing = (state.ActionFlags & FloodBotSyncEntry.FlagRepairing) != 0;
+                bool throwingBomb = (state.ActionFlags & FloodBotSyncEntry.FlagBombLavaThrow) != 0;
+
+                state.Proxy.ApplyPose(
+                    state.TargetPos,
+                    state.YawDeg,
+                    state.Speed,
+                    inWater,
+                    swimming,
+                    firing,
+                    repairing,
+                    throwingBomb,
+                    dt);
+            }
+        }
+
+        public static void CopyBotRadarBlips(List<RadarBlip> outBlips)
+        {
+            if (outBlips == null)
+            {
+                return;
+            }
+
+            if (ZNet.instance != null && ZNet.instance.IsServer() && ActiveBots.Count > 0)
+            {
+                for (int i = 0; i < ActiveBots.Count; i++)
                 {
-                    bot.FireTimer = fireInterval * UnityEngine.Random.Range(0.85f, 1.20f);
-                    bot.RecoilTimer = 0.35f;
-                    FireArcVolley(bot, mode, playerTargetPos);
+                    BotAgent bot = ActiveBots[i];
+                    if (bot != null && bot.IsAlive)
+                    {
+                        outBlips.Add(new RadarBlip(bot.Pos.x, bot.Pos.z, RadarBlip.KindBot));
+                    }
+                }
+
+                return;
+            }
+
+            foreach (KeyValuePair<int, ClientBotVisualState> kvp in ClientBots)
+            {
+                ClientBotVisualState state = kvp.Value;
+                if (state != null && state.IsAlive)
+                {
+                    outBlips.Add(new RadarBlip(state.TargetPos.x, state.TargetPos.z, RadarBlip.KindBot));
                 }
             }
         }
 
-        /// <summary>
-        /// Clears all AI bot state, visual crew GameObjects, active arcing projectiles, and any tracked bot ZDOs.
-        /// </summary>
+        public static void ClearClientVisuals()
+        {
+            foreach (KeyValuePair<int, ClientBotVisualState> kvp in ClientBots)
+            {
+                kvp.Value?.Proxy?.Dispose();
+            }
+
+            ClientBots.Clear();
+            VikingVisualCloneFactory.DisposeAll();
+        }
+
         public static void ClearBotsServer()
         {
             long localSessionId = ZDOMan.GetSessionID();
+            bool isServer = ZNet.instance != null && ZNet.instance.IsServer();
 
             for (int i = 0; i < ActiveBots.Count; i++)
             {
                 BotAgent bot = ActiveBots[i];
-                DestroyCrewVisual(bot);
-
-                if (ZDOMan.instance != null && ZNet.instance != null && ZNet.instance.IsServer())
+                if (isServer && ZDOMan.instance != null)
                 {
                     for (int z = 0; z < bot.SpawnedPieceZdos.Count; z++)
                     {
                         ZDO zdo = ZDOMan.instance.GetZDO(bot.SpawnedPieceZdos[z]);
                         if (zdo != null && zdo.IsValid())
                         {
-                            zdo.SetOwner(localSessionId);
+                            if (!zdo.IsOwner())
+                            {
+                                zdo.SetOwner(localSessionId);
+                            }
+
                             ZDOMan.instance.DestroyZDO(zdo);
                         }
                     }
@@ -416,6 +845,17 @@ namespace ValheimFlood.Match
 
             ActiveShots.Clear();
             _trackedGraph = null;
+            _trackedEconomy = null;
+            _botSyncAccum = 0f;
+            _hasPrevEnemyShipPos = false;
+
+            if (isServer)
+            {
+                SyncScratch.Clear();
+                FloodRpcBus.BroadcastBotSync(SyncScratch);
+            }
+
+            ClearClientVisuals();
         }
 
         public static void DisposeMaterials()
@@ -435,48 +875,656 @@ namespace ValheimFlood.Match
                 UnityEngine.Object.Destroy(_shotMaterial);
                 _shotMaterial = null;
             }
+
+            ClearClientVisuals();
         }
 
-        private static void FireArcVolley(BotAgent bot, FloodGameMode mode, Vector3 playerTargetPos)
-        {
-            Vector3 startPos = bot.CenterPos + new Vector3(0f, 1.7f, 0f);
-            Vector3 aimTarget = playerTargetPos;
+        // -----------------------------------------------------------------
+        // Flood AI Jarls Tick (Component-Anchored Movement + Cut-Vertex + BombLava)
+        // -----------------------------------------------------------------
 
-            // Prefer aiming at an actual surviving player raft piece when available.
-            if (!bot.IsDrakkarBot && _trackedGraph != null)
+        private static void TickFloodJarlsServer(
+            float dt,
+            FloodPhase phase,
+            FloodGameMode mode,
+            Vector3 playerTargetPos,
+            FloodBalanceData balance)
+        {
+            float fireInterval = balance != null ? Mathf.Max(0.5f, balance.BotFireIntervalSec) : 3.2f;
+            float waterDps = balance != null ? Mathf.Max(1f, balance.WaterHazardDps) : 25f;
+            float basaltLife = balance != null ? Mathf.Max(2f, balance.BasaltPadLifetimeSec) : 8f;
+            bool waterActive = DynamicWaterController.IsFloodActive;
+            float waterY = DynamicWaterController.CurrentWaterY;
+
+            for (int i = 0; i < ActiveBots.Count; i++)
             {
-                List<RaftNode> playerNodes = _trackedGraph.GetTeamNodes(1);
-                if (playerNodes.Count > 0)
+                BotAgent bot = ActiveBots[i];
+                if (!bot.IsAlive)
                 {
-                    RaftNode chosen = playerNodes[UnityEngine.Random.Range(0, playerNodes.Count)];
-                    aimTarget = new Vector3(chosen.PosX, chosen.PosY + 0.4f, chosen.PosZ);
+                    continue;
+                }
+
+                if (bot.FiringVisualTimer > 0f)
+                {
+                    bot.FiringVisualTimer = Mathf.Max(0f, bot.FiringVisualTimer - dt);
+                }
+
+                if (bot.BombThrowVisualTimer > 0f)
+                {
+                    bot.BombThrowVisualTimer = Mathf.Max(0f, bot.BombThrowVisualTimer - dt);
+                }
+
+                // 1. Find highest-net-buoyancy connected component for this bot's raft.
+                bool hasDeckAnchor = TryFindBestComponentAnchor(bot, out Vector3 anchorPos);
+
+                if (bot.OnBasaltPad)
+                {
+                    bot.BasaltPadRemaining -= dt;
+                    bot.BasaltPadPos.y = waterY + 0.20f;
+                    if (bot.BasaltPadRemaining <= 0f)
+                    {
+                        bot.OnBasaltPad = false;
+                    }
+                    else if (hasDeckAnchor && Vector3.Distance(bot.BasaltPadPos, anchorPos) <= 6.5f)
+                    {
+                        // Step back onto our surviving raft island!
+                        bot.OnBasaltPad = false;
+                    }
+                }
+
+                if (hasDeckAnchor && !bot.OnBasaltPad)
+                {
+                    bot.TargetPos = anchorPos;
+                }
+                else if (bot.OnBasaltPad)
+                {
+                    bot.TargetPos = bot.BasaltPadPos;
+                }
+                else
+                {
+                    // No raft pieces left: float/swim toward Leviathan island if present, else basin center.
+                    Vector3 safetyGoal = FloodBasinManager.BasinOrigin;
+                    if (FloodNavalTwistsController.TryGetLeviathanPosition(out Vector3 levPos))
+                    {
+                        safetyGoal = levPos;
+                    }
+
+                    Vector3 toGoal = safetyGoal - bot.Pos;
+                    toGoal.y = 0f;
+                    if (toGoal.sqrMagnitude > 1.0f)
+                    {
+                        Vector3 dir = toGoal.normalized;
+                        bot.TargetPos = new Vector3(
+                            bot.Pos.x + dir.x * 2.2f * dt,
+                            waterActive ? waterY - 0.55f : bot.Pos.y,
+                            bot.Pos.z + dir.z * 2.2f * dt);
+                    }
+                    else
+                    {
+                        bot.TargetPos = new Vector3(bot.Pos.x, waterActive ? waterY - 0.55f : bot.Pos.y, bot.Pos.z);
+                    }
+                }
+
+                Vector3 prevPos = bot.Pos;
+                float moveSpeed = bot.IsSwimming ? 2.6f : 4.2f;
+                bot.Pos = Vector3.MoveTowards(bot.Pos, bot.TargetPos, moveSpeed * dt);
+                Vector3 delta = bot.Pos - prevPos;
+                delta.y = 0f;
+                bot.Speed = dt > 0.0001f ? Mathf.Clamp(delta.magnitude / dt, 0f, 6f) : 0f;
+
+                // 2. Evaluate submersion, 25 HP/s toxic water hazard, and [P] BombLava survival clutch.
+                bool submerged = waterActive && !bot.OnBasaltPad && (waterY > bot.Pos.y + SubmergeHeadOffsetMeters || !hasDeckAnchor);
+                bot.InWater = waterActive && (waterY > bot.Pos.y + 0.15f);
+                bot.IsSwimming = submerged;
+
+                if (submerged)
+                {
+                    bot.Pos.y = Mathf.Min(bot.Pos.y, waterY - 0.55f);
+                    bot.SwimElapsed += dt;
+
+                    if (phase == FloodPhase.Fight)
+                    {
+                        bot.Hp -= waterDps * dt;
+                    }
+
+                    // Within 0.8s of dunking, spend 1 round BombLava charge to spawn a basalt pad toward safety!
+                    if (bot.BasaltCharges > 0 && bot.SwimElapsed >= 0.45f && phase == FloodPhase.Fight)
+                    {
+                        TryBotBasaltClutchSave(bot, hasDeckAnchor, anchorPos, waterY, basaltLife);
+                    }
+
+                    if (bot.Hp <= 0f)
+                    {
+                        KillBotAgentServer(bot);
+                        continue;
+                    }
+                }
+                else
+                {
+                    bot.SwimElapsed = 0f;
+                }
+
+                // 3. Aim & fire via RaftTargetSelector cut-vertex vulnerability engine during Fight.
+                Vector3 aimTarget = playerTargetPos;
+                RaftTargetCandidate bestTarget = null;
+                if (_trackedGraph != null && phase == FloodPhase.Fight)
+                {
+                    bestTarget = RaftTargetSelector.SelectBestTarget(_trackedGraph, bot.TeamId, bot.Pos.x, bot.Pos.z);
+                    if (bestTarget != null)
+                    {
+                        aimTarget = new Vector3(bestTarget.PosX, bestTarget.PosY + 0.4f, bestTarget.PosZ);
+                    }
+                }
+
+                bot.YawDeg = Mathf.LerpAngle(bot.YawDeg, ComputeYawToward(bot.Pos, aimTarget), Mathf.Clamp01(dt * 8f));
+
+                if (phase != FloodPhase.Fight || bot.IsSwimming)
+                {
+                    continue;
+                }
+
+                bot.FireTimer -= dt;
+                if (bot.FireTimer <= 0f)
+                {
+                    float tierCadenceMult = 1.0f - ((bot.Tier - 1) * 0.08f);
+                    bot.FireTimer = fireInterval * tierCadenceMult * UnityEngine.Random.Range(0.85f, 1.15f);
+                    bot.FiringVisualTimer = 0.55f;
+                    FireFloodBotVolley(bot, mode, aimTarget);
+                }
+            }
+        }
+
+        private static void TryBotBasaltClutchSave(
+            BotAgent bot,
+            bool hasDeckAnchor,
+            Vector3 anchorPos,
+            float waterY,
+            float basaltLifetimeSec)
+        {
+            Vector3 safetyTarget = FloodBasinManager.BasinOrigin;
+            bool foundCloseSafety = false;
+
+            if (hasDeckAnchor && Vector3.Distance(bot.Pos, anchorPos) <= BasaltSearchRadiusMeters)
+            {
+                safetyTarget = anchorPos;
+                foundCloseSafety = true;
+            }
+            else if (FloodNavalTwistsController.TryGetLeviathanPosition(out Vector3 levPos) &&
+                     Vector3.Distance(bot.Pos, levPos) <= BasaltSearchRadiusMeters)
+            {
+                safetyTarget = levPos;
+                foundCloseSafety = true;
+            }
+
+            Vector3 dir = safetyTarget - bot.Pos;
+            dir.y = 0f;
+            float dist = dir.magnitude;
+            Vector3 aimPos = foundCloseSafety && dist > 0.5f
+                ? Vector3.Lerp(bot.Pos, safetyTarget, 0.5f)
+                : (dist > 0.5f ? bot.Pos + (dir / dist) * Mathf.Min(3.5f, dist) : bot.Pos);
+            aimPos.y = waterY;
+
+            if (DynamicWaterController.TrySpawnBasaltPadServer(aimPos, basaltLifetimeSec))
+            {
+                bot.BasaltCharges--;
+                bot.BombThrowVisualTimer = 0.65f;
+                bot.OnBasaltPad = true;
+                bot.BasaltPadPos = new Vector3(aimPos.x, waterY + 0.25f, aimPos.z);
+                bot.BasaltPadRemaining = basaltLifetimeSec;
+                bot.Pos = bot.BasaltPadPos;
+                bot.IsSwimming = false;
+                bot.SwimElapsed = 0f;
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 3-Role Drakkar AI Warship Crew Tick (Helmsman, Gunner, Bosun)
+        // -----------------------------------------------------------------
+
+        private static void TickDrakkarCrewServer(
+            float dt,
+            FloodPhase phase,
+            Vector3 playerTargetPos,
+            FloodBalanceData balance)
+        {
+            if (ActiveBots.Count == 0)
+            {
+                return;
+            }
+
+            int aiTeamId = ActiveBots[0].TeamId;
+            int enemyTeamId = aiTeamId == 1 ? 2 : 1;
+
+            ShipZoneState aiShipState = aiTeamId == 1 ? DrakkarShipEngine.RedShipState : DrakkarShipEngine.BlueShipState;
+            if (aiShipState != null && aiShipState.IsSunk)
+            {
+                for (int i = 0; i < ActiveBots.Count; i++)
+                {
+                    if (ActiveBots[i].IsAlive)
+                    {
+                        KillBotAgentServer(ActiveBots[i]);
+                    }
+                }
+
+                return;
+            }
+
+            bool hasAiTransform = DrakkarShipEngine.TryGetShipTransform(aiTeamId, out Vector3 shipPos, out Vector3 shipFwd);
+            bool hasEnemyTransform = DrakkarShipEngine.TryGetShipTransform(enemyTeamId, out Vector3 enemyShipPos, out _);
+            if (!hasEnemyTransform)
+            {
+                enemyShipPos = playerTargetPos;
+            }
+
+            if (_hasPrevEnemyShipPos && dt > 0.001f)
+            {
+                Vector3 instVel = (enemyShipPos - _prevEnemyShipPos) / dt;
+                _enemyShipVelocity = Vector3.Lerp(_enemyShipVelocity, instVel, Mathf.Clamp01(dt * 4f));
+            }
+
+            _prevEnemyShipPos = enemyShipPos;
+            _hasPrevEnemyShipPos = true;
+
+            Vector3 forwardFlat = new Vector3(shipFwd.x, 0f, shipFwd.z);
+            if (forwardFlat.sqrMagnitude < 0.0001f)
+            {
+                forwardFlat = Vector3.forward;
+            }
+            else
+            {
+                forwardFlat.Normalize();
+            }
+
+            Quaternion shipYawRot = Quaternion.LookRotation(forwardFlat, Vector3.up);
+            float catapultReloadSec = balance != null ? Mathf.Max(1.0f, balance.CatapultReloadSec) : 6.0f;
+            float repairDurSec = balance != null ? Mathf.Max(0.5f, balance.PlankRepairDurationSec) : 2.5f;
+            float repairCdSec = balance != null ? Mathf.Max(2.0f, balance.PlankRepairCooldownSec) : 15.0f;
+            float fireInterval = balance != null ? Mathf.Max(0.5f, balance.BotFireIntervalSec) : 3.2f;
+
+            bool boarderDetected = FindNearestEnemyBoarder(shipPos, aiTeamId, BoarderDetectRadiusMeters, out Vector3 boarderPos);
+
+            for (int i = 0; i < ActiveBots.Count; i++)
+            {
+                BotAgent bot = ActiveBots[i];
+                if (!bot.IsAlive)
+                {
+                    continue;
+                }
+
+                if (bot.FiringVisualTimer > 0f)
+                {
+                    bot.FiringVisualTimer = Mathf.Max(0f, bot.FiringVisualTimer - dt);
+                }
+
+                if (bot.RepairCooldown > 0f)
+                {
+                    bot.RepairCooldown = Mathf.Max(0f, bot.RepairCooldown - dt);
+                }
+
+                if (bot.CatapultReloadTimer > 0f)
+                {
+                    bot.CatapultReloadTimer = Mathf.Max(0f, bot.CatapultReloadTimer - dt);
+                }
+
+                if (hasAiTransform)
+                {
+                    Vector3 offset = bot.ShipLocalOffset;
+                    if (bot.Role == RoleDrakkarBosun && bot.RepairChannelRemaining <= 0f)
+                    {
+                        bot.BosunPatrolPhase += dt * 1.4f;
+                        offset.x += Mathf.Sin(bot.BosunPatrolPhase) * 1.2f;
+                    }
+
+                    Vector3 worldAnchor = shipPos + (shipYawRot * offset);
+                    Vector3 prev = bot.Pos;
+                    bot.Pos = worldAnchor;
+                    Vector3 move = bot.Pos - prev;
+                    move.y = 0f;
+                    bot.Speed = bot.Role == RoleDrakkarBosun && bot.RepairChannelRemaining <= 0f ? 1.4f : 0f;
+                }
+
+                if (phase != FloodPhase.Fight)
+                {
+                    bot.YawDeg = ComputeYawToward(bot.Pos, enemyShipPos);
+                    continue;
+                }
+
+                switch (bot.Role)
+                {
+                    case RoleDrakkarHelmsman:
+                    {
+                        int mastStages = aiShipState != null ? aiShipState.MastStagesRemaining : 2;
+                        float rudderHp = aiShipState != null ? aiShipState.RudderHp : 450f;
+                        (float steerInput, int sailStage) = DrakkarCrewTactics.ComputeHelmsmanControl(
+                            shipPos.x,
+                            shipPos.z,
+                            forwardFlat.x,
+                            forwardFlat.z,
+                            enemyShipPos.x,
+                            enemyShipPos.z,
+                            _trackedOceanCenter.x,
+                            _trackedOceanCenter.z,
+                            260f,
+                            mastStages,
+                            rudderHp);
+
+                        DrakkarShipEngine.SetAiShipControlInput(aiTeamId, steerInput, sailStage);
+                        bot.YawDeg = shipYawRot.eulerAngles.y;
+                        break;
+                    }
+
+                    case RoleDrakkarGunner:
+                    {
+                        bot.YawDeg = ComputeYawToward(bot.Pos, enemyShipPos);
+                        bool firedBroadside = false;
+
+                        if (DrakkarCrewTactics.ShouldGunnerFireBroadside(
+                                shipPos.x, shipPos.z,
+                                forwardFlat.x, forwardFlat.z,
+                                enemyShipPos.x, enemyShipPos.z,
+                                isStarboard: true,
+                                reloadTimer: bot.CatapultReloadTimer,
+                                out float stbdAimX, out float stbdAimZ,
+                                _enemyShipVelocity.x, _enemyShipVelocity.z))
+                        {
+                            Vector3 aimPos = new Vector3(stbdAimX, enemyShipPos.y + 1.4f, stbdAimZ);
+                            if (DrakkarShipEngine.TryFireAiBroadsideCatapult(aiTeamId, starboard: true, aimPos))
+                            {
+                                bot.CatapultReloadTimer = catapultReloadSec;
+                                bot.FiringVisualTimer = 0.7f;
+                                firedBroadside = true;
+                            }
+                        }
+                        else if (DrakkarCrewTactics.ShouldGunnerFireBroadside(
+                                shipPos.x, shipPos.z,
+                                forwardFlat.x, forwardFlat.z,
+                                enemyShipPos.x, enemyShipPos.z,
+                                isStarboard: false,
+                                reloadTimer: bot.CatapultReloadTimer,
+                                out float portAimX, out float portAimZ,
+                                _enemyShipVelocity.x, _enemyShipVelocity.z))
+                        {
+                            Vector3 aimPos = new Vector3(portAimX, enemyShipPos.y + 1.4f, portAimZ);
+                            if (DrakkarShipEngine.TryFireAiBroadsideCatapult(aiTeamId, starboard: false, aimPos))
+                            {
+                                bot.CatapultReloadTimer = catapultReloadSec;
+                                bot.FiringVisualTimer = 0.7f;
+                                firedBroadside = true;
+                            }
+                        }
+
+                        if (!firedBroadside)
+                        {
+                            bot.FireTimer -= dt;
+                            if (bot.FireTimer <= 0f)
+                            {
+                                bot.FireTimer = fireInterval * UnityEngine.Random.Range(0.90f, 1.25f);
+                                bot.FiringVisualTimer = 0.55f;
+                                Vector3 harassTarget = boarderDetected ? boarderPos : enemyShipPos;
+                                FireDrakkarHarassShot(bot, harassTarget);
+                            }
+                        }
+
+                        break;
+                    }
+
+                    case RoleDrakkarBosun:
+                    {
+                        if (boarderDetected)
+                        {
+                            // Interrupt repair and fight enemy boarder!
+                            bot.RepairChannelRemaining = 0f;
+                            bot.YawDeg = ComputeYawToward(bot.Pos, boarderPos);
+                            bot.FireTimer -= dt;
+                            if (bot.FireTimer <= 0f)
+                            {
+                                bot.FireTimer = Mathf.Max(0.9f, fireInterval * 0.6f);
+                                bot.FiringVisualTimer = 0.55f;
+                                FireDrakkarHarassShot(bot, boarderPos);
+                            }
+                        }
+                        else if (bot.RepairChannelRemaining > 0f)
+                        {
+                            bot.RepairChannelRemaining -= dt;
+                            if (bot.RepairChannelRemaining <= 0f)
+                            {
+                                bot.RepairChannelRemaining = 0f;
+                                bot.RepairCooldown = repairCdSec;
+                                DrakkarShipEngine.TryCompletePlankRepairServer(aiTeamId, balance);
+                            }
+                        }
+                        else
+                        {
+                            float hullRatio = aiShipState != null && aiShipState.HullMaxHp > 0f
+                                ? aiShipState.HullHp / aiShipState.HullMaxHp
+                                : 1f;
+                            int mastStages = aiShipState != null ? aiShipState.MastStagesRemaining : 2;
+
+                            if (DrakkarCrewTactics.ShouldBosunRepair(hullRatio, mastStages, bot.RepairCooldown, boarderWithin12m: false))
+                            {
+                                bot.RepairChannelRemaining = repairDurSec;
+                            }
+                            else
+                            {
+                                bot.YawDeg = ComputeYawToward(bot.Pos, enemyShipPos);
+                            }
+                        }
+
+                        break;
+                    }
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // Connected-Component Best-Buoyancy Anchor (Zero-GC, List<int> BFS)
+        // -----------------------------------------------------------------
+
+        private static bool TryFindBestComponentAnchor(BotAgent bot, out Vector3 anchorPos)
+        {
+            anchorPos = bot.Pos;
+            if (_trackedGraph == null)
+            {
+                return false;
+            }
+
+            List<RaftNode> nodes = _trackedGraph.GetTeamNodes(bot.TeamId);
+            int n = nodes.Count;
+            if (n == 0)
+            {
+                return false;
+            }
+
+            VisitedScratch.Clear();
+            for (int i = 0; i < n; i++)
+            {
+                VisitedScratch.Add(false);
+            }
+
+            BestCompScratch.Clear();
+            bool bestHasHull = false;
+            float bestNetBuoyancy = float.NegativeInfinity;
+
+            for (int start = 0; start < n; start++)
+            {
+                if (VisitedScratch[start])
+                {
+                    continue;
+                }
+
+                CompScratch.Clear();
+                BfsScratch.Clear();
+                int head = 0;
+                VisitedScratch[start] = true;
+                BfsScratch.Add(start);
+
+                bool hasHull = false;
+                float buoy = 0f;
+                float weight = 0f;
+
+                while (head < BfsScratch.Count)
+                {
+                    int cur = BfsScratch[head++];
+                    CompScratch.Add(cur);
+                    RaftNode curNode = nodes[cur];
+                    if (curNode.IsHullFoundation)
+                    {
+                        hasHull = true;
+                    }
+
+                    buoy += curNode.BuoyancyScore;
+                    weight += curNode.WeightScore;
+
+                    for (int next = 0; next < n; next++)
+                    {
+                        if (VisitedScratch[next])
+                        {
+                            continue;
+                        }
+
+                        if (AreNodesConnected(curNode, nodes[next]))
+                        {
+                            VisitedScratch[next] = true;
+                            BfsScratch.Add(next);
+                        }
+                    }
+                }
+
+                float net = buoy - weight;
+                bool isBetter = BestCompScratch.Count == 0 ||
+                                (hasHull && !bestHasHull) ||
+                                (hasHull == bestHasHull && net > bestNetBuoyancy + 0.001f);
+
+                if (isBetter)
+                {
+                    bestHasHull = hasHull;
+                    bestNetBuoyancy = net;
+                    BestCompScratch.Clear();
+                    for (int k = 0; k < CompScratch.Count; k++)
+                    {
+                        BestCompScratch.Add(CompScratch[k]);
+                    }
                 }
             }
 
-            // Add light realistic scatter so shots feel dynamic.
-            float scatterRadius = bot.IsDrakkarBot ? 3.5f : 1.6f;
-            Vector2 scatter = UnityEngine.Random.insideUnitCircle * scatterRadius;
-            aimTarget += new Vector3(scatter.x, 0f, scatter.y);
+            if (BestCompScratch.Count == 0)
+            {
+                return false;
+            }
 
-            float dist = Vector3.Distance(startPos, aimTarget);
+            // Pick a deck/hull piece inside the best component closest to the bot's current position.
+            RaftNode bestNode = nodes[BestCompScratch[0]];
+            float bestScore = float.NegativeInfinity;
+
+            for (int i = 0; i < BestCompScratch.Count; i++)
+            {
+                RaftNode candidate = nodes[BestCompScratch[i]];
+                float dx = candidate.PosX - bot.Pos.x;
+                float dz = candidate.PosZ - bot.Pos.z;
+                float distSq = (dx * dx) + (dz * dz);
+                float score = (candidate.IsHullFoundation ? 20f : 0f) + (candidate.PosY * 2f) - (distSq * 0.15f);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestNode = candidate;
+                }
+            }
+
+            anchorPos = new Vector3(bestNode.PosX, bestNode.PosY + 0.35f, bestNode.PosZ);
+            return true;
+        }
+
+        private static bool AreNodesConnected(RaftNode a, RaftNode b)
+        {
+            float dx = a.PosX - b.PosX;
+            float dy = a.PosY - b.PosY;
+            float dz = a.PosZ - b.PosZ;
+            float distSq = (dx * dx) + (dy * dy) + (dz * dz);
+            float threshold = Mathf.Max(0.1f, a.TouchRadius) + Mathf.Max(0.1f, b.TouchRadius);
+            return distSq <= (threshold * threshold) + 0.0001f;
+        }
+
+        // -----------------------------------------------------------------
+        // Arcing Shots & Ballistics
+        // -----------------------------------------------------------------
+
+        private static void FireFloodBotVolley(BotAgent bot, FloodGameMode mode, Vector3 aimTarget)
+        {
+            Vector3 startPos = bot.Pos + new Vector3(0f, 1.7f, 0f);
+            float scatterRadius = Mathf.Max(0.75f, 1.75f - (bot.Tier * 0.25f));
+            Vector2 scatter = UnityEngine.Random.insideUnitCircle * scatterRadius;
+            Vector3 targetPos = aimTarget + new Vector3(scatter.x, 0f, scatter.y);
+
+            float dist = Vector3.Distance(startPos, targetPos);
             float duration = Mathf.Clamp(dist / 28f, 0.45f, 1.85f);
             float arcHeight = Mathf.Clamp(dist * 0.22f, 2.5f, 12.0f);
+
+            float damage;
+            switch (bot.Tier)
+            {
+                case 4:
+                    damage = 82f;
+                    break;
+                case 3:
+                    damage = 60f;
+                    break;
+                case 2:
+                    damage = 46f;
+                    break;
+                default:
+                    damage = 36f;
+                    break;
+            }
 
             var shot = new ActiveArcShot
             {
                 SourceTeamId = bot.TeamId,
+                SourcePeerId = bot.PeerId,
                 StartPos = startPos,
-                TargetPos = aimTarget,
+                TargetPos = targetPos,
                 ArcHeight = arcHeight,
                 Duration = duration,
                 Elapsed = 0f,
-                Damage = mode == FloodGameMode.DrakkarWars ? 75f : 38f,
-                IsDrakkarShot = bot.IsDrakkarBot
+                Damage = damage,
+                IsDrakkarShot = false,
+                IsExplosive = bot.Tier >= 4
             };
 
             if (!GUIManager.IsHeadless())
             {
-                shot.VisualObj = CreateZeroZdoArcShotVisual(startPos, bot.IsDrakkarBot);
+                shot.VisualObj = CreateZeroZdoArcShotVisual(startPos, shot.IsExplosive);
+            }
+
+            ActiveShots.Add(shot);
+        }
+
+        private static void FireDrakkarHarassShot(BotAgent bot, Vector3 aimTarget)
+        {
+            Vector3 startPos = bot.Pos + new Vector3(0f, 1.7f, 0f);
+            Vector2 scatter = UnityEngine.Random.insideUnitCircle * 2.4f;
+            Vector3 targetPos = aimTarget + new Vector3(scatter.x, 0.8f, scatter.y);
+
+            float dist = Vector3.Distance(startPos, targetPos);
+            float duration = Mathf.Clamp(dist / 32f, 0.35f, 1.65f);
+            float arcHeight = Mathf.Clamp(dist * 0.16f, 1.5f, 9.5f);
+
+            var shot = new ActiveArcShot
+            {
+                SourceTeamId = bot.TeamId,
+                SourcePeerId = bot.PeerId,
+                StartPos = startPos,
+                TargetPos = targetPos,
+                ArcHeight = arcHeight,
+                Duration = duration,
+                Elapsed = 0f,
+                Damage = 42f,
+                IsDrakkarShot = true,
+                IsExplosive = false
+            };
+
+            if (!GUIManager.IsHeadless())
+            {
+                shot.VisualObj = CreateZeroZdoArcShotVisual(startPos, false);
             }
 
             ActiveShots.Add(shot);
@@ -519,43 +1567,36 @@ namespace ValheimFlood.Match
 
         private static void ResolveArcShotImpact(ActiveArcShot shot)
         {
-            float searchRadius = shot.IsDrakkarShot ? 10.0f : 4.5f;
-            Collider[] hits = Physics.OverlapSphere(shot.TargetPos, searchRadius);
-            WearNTear closestTarget = null;
-            float bestDistSq = float.MaxValue;
-
-            for (int i = 0; i < hits.Length; i++)
+            if (shot.IsDrakkarShot)
             {
-                Collider col = hits[i];
-                if (col == null)
-                {
-                    continue;
-                }
+                int victimTeam = shot.SourceTeamId == 1 ? 2 : 1;
+                DrakkarShipEngine.ApplyShipHitServer(victimTeam, shot.TargetPos, shot.Damage, shot.SourcePeerId, out _, out _);
+            }
+            else
+            {
+                float searchRadius = shot.IsExplosive ? 6.0f : 4.5f;
+                Collider[] hits = Physics.OverlapSphere(shot.TargetPos, searchRadius);
+                WearNTear closestTarget = null;
+                int closestPieceId = 0;
+                float bestDistSq = float.MaxValue;
 
-                WearNTear wnt = col.GetComponentInParent<WearNTear>();
-                if (wnt == null)
+                for (int i = 0; i < hits.Length; i++)
                 {
-                    continue;
-                }
-
-                ZNetView znv = wnt.GetComponent<ZNetView>();
-                ZDO zdo = znv != null && znv.IsValid() ? znv.GetZDO() : null;
-                if (zdo == null)
-                {
-                    continue;
-                }
-
-                if (shot.IsDrakkarShot)
-                {
-                    int shipTeam = zdo.GetInt(FloodZdoKeys.ShipTeam, 0);
-                    if (shipTeam <= 0 || shipTeam == shot.SourceTeamId)
+                    Collider col = hits[i];
+                    if (col == null)
                     {
                         continue;
                     }
-                }
-                else
-                {
-                    if (!zdo.GetBool(FloodZdoKeys.RaftPiece, false))
+
+                    WearNTear wnt = col.GetComponentInParent<WearNTear>();
+                    if (wnt == null)
+                    {
+                        continue;
+                    }
+
+                    ZNetView znv = wnt.GetComponent<ZNetView>();
+                    ZDO zdo = znv != null && znv.IsValid() ? znv.GetZDO() : null;
+                    if (zdo == null || !zdo.GetBool(FloodZdoKeys.RaftPiece, false))
                     {
                         continue;
                     }
@@ -565,34 +1606,43 @@ namespace ValheimFlood.Match
                     {
                         continue;
                     }
+
+                    float dSq = (wnt.transform.position - shot.TargetPos).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        closestTarget = wnt;
+                        closestPieceId = zdo.GetInt(FloodZdoKeys.PieceId, 0);
+                    }
                 }
 
-                float dSq = (wnt.transform.position - shot.TargetPos).sqrMagnitude;
-                if (dSq < bestDistSq)
+                if (closestTarget != null)
                 {
-                    bestDistSq = dSq;
-                    closestTarget = wnt;
+                    if (closestPieceId > 0 && OnBotDealtRaftDamageServer != null)
+                    {
+                        OnBotDealtRaftDamageServer(shot.SourcePeerId, closestPieceId, shot.Damage);
+                    }
+                    else
+                    {
+                        Vector3 dir = (shot.TargetPos - shot.StartPos).normalized;
+                        var hit = new HitData();
+                        hit.m_damage.m_pierce = shot.Damage * 0.55f;
+                        hit.m_damage.m_chop = shot.Damage * 0.45f;
+                        hit.m_point = closestTarget.transform.position;
+                        hit.m_dir = dir;
+                        hit.m_toolTier = 2;
+                        closestTarget.Damage(hit);
+                    }
                 }
-            }
-
-            if (closestTarget != null)
-            {
-                Vector3 dir = (shot.TargetPos - shot.StartPos).normalized;
-                var hit = new HitData();
-                hit.m_damage.m_pierce = shot.Damage * 0.55f;
-                hit.m_damage.m_chop = shot.Damage * 0.45f;
-                hit.m_point = closestTarget.transform.position;
-                hit.m_dir = dir;
-                hit.m_toolTier = 2;
-                closestTarget.Damage(hit);
             }
 
             if (!GUIManager.IsHeadless() && ZNetScene.instance != null)
             {
-                string vfxName = shot.IsDrakkarShot ? "vfx_siege_explosion" : "vfx_HitSparks";
+                string vfxName = shot.IsExplosive || shot.IsDrakkarShot ? "vfx_siege_explosion" : "vfx_HitSparks";
                 GameObject vfxPrefab = ZNetScene.instance.GetPrefab(vfxName);
                 if (vfxPrefab != null)
                 {
+                    bool prevDisable = ZNetView.m_forceDisableInit;
                     ZNetView.m_forceDisableInit = true;
                     try
                     {
@@ -604,47 +1654,339 @@ namespace ValheimFlood.Match
                     }
                     finally
                     {
-                        ZNetView.m_forceDisableInit = false;
+                        ZNetView.m_forceDisableInit = prevDisable;
                     }
                 }
             }
         }
 
-        private static GameObject CreateZeroZdoVikingCrewVisual(
-            string botName,
-            Vector3 worldPos,
-            Color cloakColor,
-            out Transform bowArmPivot)
+        // -----------------------------------------------------------------
+        // 10 Hz VF_BotSync Zero-GC Broadcast
+        // -----------------------------------------------------------------
+
+        private static void BroadcastBotSyncNowServer()
         {
-            var root = new GameObject("VF_BotCrew_" + botName);
-            root.transform.position = worldPos;
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
 
-            Material tunicMat = CreateSolidMaterial(cloakColor);
-            Material ironMat = CreateSolidMaterial(new Color(0.55f, 0.58f, 0.62f, 1f));
-            Material woodMat = CreateSolidMaterial(new Color(0.46f, 0.30f, 0.16f, 1f));
-            Material skinMat = CreateSolidMaterial(new Color(0.84f, 0.68f, 0.55f, 1f));
+            SyncScratch.Clear();
+            while (SyncPool.Count < ActiveBots.Count)
+            {
+                SyncPool.Add(new FloodBotSyncEntry());
+            }
 
-            // Torso capsule
-            GameObject torso = CreateVisualPrimitive(PrimitiveType.Capsule, "Torso", root.transform, new Vector3(0f, 0.95f, 0f), new Vector3(0.55f, 0.55f, 0.45f), tunicMat);
-            torso.transform.localRotation = Quaternion.identity;
+            for (int i = 0; i < ActiveBots.Count; i++)
+            {
+                BotAgent bot = ActiveBots[i];
+                FloodBotSyncEntry e = SyncPool[i];
+                e.BotId = bot.BotId;
+                e.TeamId = bot.TeamId;
+                e.Role = bot.Role;
+                e.DisplayName = bot.DisplayName;
+                e.PosX = bot.Pos.x;
+                e.PosY = bot.Pos.y;
+                e.PosZ = bot.Pos.z;
+                e.YawDeg = bot.YawDeg;
+                e.Speed = bot.Speed;
 
-            // Head + Viking helm
-            CreateVisualPrimitive(PrimitiveType.Sphere, "Head", root.transform, new Vector3(0f, 1.68f, 0f), new Vector3(0.38f, 0.38f, 0.38f), skinMat);
-            CreateVisualPrimitive(PrimitiveType.Sphere, "Helm", root.transform, new Vector3(0f, 1.80f, 0f), new Vector3(0.42f, 0.24f, 0.42f), ironMat);
+                byte flags = 0;
+                if (bot.InWater) flags |= FloodBotSyncEntry.FlagInWater;
+                if (bot.FiringVisualTimer > 0f) flags |= FloodBotSyncEntry.FlagFiring;
+                if (bot.IsSwimming) flags |= FloodBotSyncEntry.FlagSwimming;
+                if (bot.RepairChannelRemaining > 0f) flags |= FloodBotSyncEntry.FlagRepairing;
+                if (bot.BombThrowVisualTimer > 0f) flags |= FloodBotSyncEntry.FlagBombLavaThrow;
+                e.ActionFlags = flags;
 
-            // Round wooden shield on left side
-            CreateVisualPrimitive(PrimitiveType.Cylinder, "Shield", root.transform, new Vector3(-0.36f, 1.05f, 0.15f), new Vector3(0.58f, 0.06f, 0.58f), woodMat)
-                .transform.localRotation = Quaternion.Euler(90f, 0f, 25f);
+                e.WeaponHash = bot.WeaponHash;
+                e.ChestHash = bot.ChestHash;
+                e.LegHash = bot.LegHash;
+                e.HelmetHash = bot.HelmetHash;
+                e.CapeHash = bot.CapeHash;
+                e.ShieldHash = bot.ShieldHash;
+                e.HairHash = bot.HairHash;
+                e.BeardHash = bot.BeardHash;
+                e.Hp = bot.Hp;
+                e.MaxHp = bot.MaxHp;
+                e.IsAlive = bot.IsAlive;
 
-            // Bow arm pivot on right side
-            var pivotObj = new GameObject("BowArmPivot");
-            pivotObj.transform.SetParent(root.transform, false);
-            pivotObj.transform.localPosition = new Vector3(0.34f, 1.22f, 0.08f);
-            bowArmPivot = pivotObj.transform;
+                SyncScratch.Add(e);
+            }
 
-            CreateVisualPrimitive(PrimitiveType.Cube, "BowStave", bowArmPivot, new Vector3(0f, 0f, 0.38f), new Vector3(0.08f, 0.95f, 0.08f), woodMat);
+            FloodRpcBus.BroadcastBotSync(SyncScratch);
+        }
 
-            return root;
+        // -----------------------------------------------------------------
+        // Helpers (Progression, Equipment Hashes, Boarder Scan, Visual Shots)
+        // -----------------------------------------------------------------
+
+        private static int ResolveAndPurchaseNextBotTier(string peerId, PlayerMatchState econState, int currentRound)
+        {
+            if (!ProgressionByPeer.TryGetValue(peerId, out BotProgression prog))
+            {
+                prog = new BotProgression { Tier = 1 };
+                ProgressionByPeer[peerId] = prog;
+            }
+
+            if (currentRound <= 1)
+            {
+                prog.Tier = 1;
+                return 1;
+            }
+
+            // Between rounds, spend earned gold to climb across Tier 1 -> 2 -> 3 -> 4!
+            if (econState != null)
+            {
+                if (prog.Tier < 2 && econState.PersonalGold >= 350)
+                {
+                    econState.PersonalGold -= 200;
+                    prog.Tier = 2;
+                }
+                else if (prog.Tier < 3 && econState.PersonalGold >= 550)
+                {
+                    econState.PersonalGold -= 350;
+                    prog.Tier = 3;
+                }
+                else if (prog.Tier < 4 && econState.PersonalGold >= 750)
+                {
+                    econState.PersonalGold -= 500;
+                    prog.Tier = 4;
+                }
+            }
+            else
+            {
+                prog.Tier = Mathf.Clamp(currentRound, 1, 4);
+            }
+
+            return prog.Tier;
+        }
+
+        private static RaftTemplatePiece[] GetRaftTemplateForTier(int tier)
+        {
+            switch (tier)
+            {
+                case 4:
+                    return Tier4TurretBastion;
+                case 3:
+                    return Tier3DarkwoodFortress;
+                case 2:
+                    return Tier2CorewoodCatamaran;
+                default:
+                    return Tier1PineRaft;
+            }
+        }
+
+        private static void AssignJarlEquipmentHashes(BotAgent agent, int tier, int idx, int teamId)
+        {
+            string weapon;
+            string chest;
+            string legs;
+            string helmet;
+            string cape;
+            string shield;
+
+            switch (tier)
+            {
+                case 4:
+                    weapon = "BombSiege";
+                    chest = "ArmorPaddedCuirass";
+                    legs = "ArmorPaddedGreaves";
+                    helmet = "HelmetPadded";
+                    cape = "CapeLox";
+                    shield = "ShieldBlackmetal";
+                    break;
+                case 3:
+                    weapon = "CrossbowArbalest";
+                    chest = "ArmorIronChest";
+                    legs = "ArmorIronLegs";
+                    helmet = "HelmetIron";
+                    cape = "CapeWolf";
+                    shield = "ShieldBanded";
+                    break;
+                case 2:
+                    weapon = "BowDraugrFang";
+                    chest = "ArmorBronzeChest";
+                    legs = "ArmorBronzeLegs";
+                    helmet = "HelmetBronze";
+                    cape = "CapeLinen";
+                    shield = "ShieldBronzeBuckler";
+                    break;
+                default:
+                    weapon = "BowFineWood";
+                    chest = "ArmorLeatherChest";
+                    legs = "ArmorLeatherLegs";
+                    helmet = "HelmetLeather";
+                    cape = "CapeLinen";
+                    shield = "ShieldWood";
+                    break;
+            }
+
+            agent.WeaponHash = VikingVisualCloneFactory.HashOrZero(weapon);
+            agent.ChestHash = VikingVisualCloneFactory.HashOrZero(chest);
+            agent.LegHash = VikingVisualCloneFactory.HashOrZero(legs);
+            agent.HelmetHash = VikingVisualCloneFactory.HashOrZero(helmet);
+            agent.CapeHash = VikingVisualCloneFactory.HashOrZero(cape);
+            agent.ShieldHash = VikingVisualCloneFactory.HashOrZero(shield);
+            agent.HairHash = VikingVisualCloneFactory.HashOrZero(BotHairPrefabs[(idx + teamId) % BotHairPrefabs.Length]);
+            agent.BeardHash = VikingVisualCloneFactory.HashOrZero(BotBeardPrefabs[(idx + teamId) % BotBeardPrefabs.Length]);
+        }
+
+        private static void AddDrakkarCrewMember(
+            int botId,
+            int index,
+            int teamId,
+            byte role,
+            string peerId,
+            string displayName,
+            Vector3 shipPos,
+            Vector3 shipFwd,
+            Vector3 localOffset,
+            float fireInterval,
+            FloodEconomyEngine economy)
+        {
+            economy?.RegisterPlayer(peerId, displayName, teamId, isBot: true);
+
+            Quaternion rot = shipFwd.sqrMagnitude > 0.001f
+                ? Quaternion.LookRotation(new Vector3(shipFwd.x, 0f, shipFwd.z).normalized, Vector3.up)
+                : Quaternion.identity;
+
+            var agent = new BotAgent
+            {
+                BotId = botId,
+                Index = index,
+                TeamId = teamId,
+                Role = role,
+                Tier = 3,
+                PeerId = peerId,
+                DisplayName = displayName,
+                Pos = shipPos + (rot * localOffset),
+                TargetPos = shipPos + (rot * localOffset),
+                YawDeg = rot.eulerAngles.y,
+                Hp = DefaultBotMaxHp,
+                MaxHp = DefaultBotMaxHp,
+                IsAlive = true,
+                IsDrakkarBot = true,
+                ShipLocalOffset = localOffset,
+                FireTimer = fireInterval,
+                CatapultReloadTimer = 1.5f
+            };
+
+            string weapon = role == RoleDrakkarHelmsman
+                ? "AxeIron"
+                : (role == RoleDrakkarGunner ? "BowHuntsman" : "Hammer");
+            string helmet = role == RoleDrakkarHelmsman
+                ? "HelmetDrake"
+                : (role == RoleDrakkarGunner ? "HelmetIron" : "HelmetBronze");
+
+            agent.WeaponHash = VikingVisualCloneFactory.HashOrZero(weapon);
+            agent.ChestHash = VikingVisualCloneFactory.HashOrZero("ArmorWolfChest");
+            agent.LegHash = VikingVisualCloneFactory.HashOrZero("ArmorWolfLegs");
+            agent.HelmetHash = VikingVisualCloneFactory.HashOrZero(helmet);
+            agent.CapeHash = VikingVisualCloneFactory.HashOrZero("CapeLinen");
+            agent.ShieldHash = VikingVisualCloneFactory.HashOrZero(role == RoleDrakkarBosun ? "ShieldBanded" : string.Empty);
+            agent.HairHash = VikingVisualCloneFactory.HashOrZero(BotHairPrefabs[index % BotHairPrefabs.Length]);
+            agent.BeardHash = VikingVisualCloneFactory.HashOrZero(BotBeardPrefabs[(index + 2) % BotBeardPrefabs.Length]);
+
+            ActiveBots.Add(agent);
+        }
+
+        private static bool FindNearestEnemyBoarder(
+            Vector3 shipPos,
+            int aiTeamId,
+            float radiusMeters,
+            out Vector3 boarderPos)
+        {
+            boarderPos = Vector3.zero;
+            float bestDistSq = radiusMeters * radiusMeters;
+            bool found = false;
+
+            if (!GUIManager.IsHeadless() && Player.m_localPlayer != null && !Player.m_localPlayer.IsDead())
+            {
+                string localPeer = FloodRpcBus.ResolveLocalPeerId();
+                int localTeam = FloodDamageFirewall.ResolvePlayerTeam != null
+                    ? FloodDamageFirewall.ResolvePlayerTeam(localPeer)
+                    : 1;
+                if (localTeam != aiTeamId)
+                {
+                    float dSq = (Player.m_localPlayer.transform.position - shipPos).sqrMagnitude;
+                    if (dSq <= bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        boarderPos = Player.m_localPlayer.transform.position;
+                        found = true;
+                    }
+                }
+            }
+
+            ZNet znet = ZNet.instance;
+            if (znet != null && ZDOMan.instance != null)
+            {
+                List<ZNetPeer> peers = znet.GetPeers();
+                for (int i = 0; i < peers.Count; i++)
+                {
+                    ZNetPeer peer = peers[i];
+                    if (peer == null || peer.m_characterID.IsNone())
+                    {
+                        continue;
+                    }
+
+                    string peerId = FloodRpcBus.ResolvePeerIdFromSender(peer.m_uid);
+                    int peerTeam = FloodDamageFirewall.ResolvePlayerTeam != null
+                        ? FloodDamageFirewall.ResolvePlayerTeam(peerId)
+                        : 0;
+                    if (peerTeam == aiTeamId)
+                    {
+                        continue;
+                    }
+
+                    ZDO charZdo = ZDOMan.instance.GetZDO(peer.m_characterID);
+                    if (charZdo == null || !charZdo.IsValid())
+                    {
+                        continue;
+                    }
+
+                    Vector3 p = charZdo.GetPosition();
+                    float dSq = (p - shipPos).sqrMagnitude;
+                    if (dSq <= bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        boarderPos = p;
+                        found = true;
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        private static void KillBotAgentServer(BotAgent bot)
+        {
+            if (bot == null)
+            {
+                return;
+            }
+
+            bot.IsAlive = false;
+            bot.Hp = 0f;
+            if (_trackedEconomy != null &&
+                !string.IsNullOrEmpty(bot.PeerId) &&
+                _trackedEconomy.Players.TryGetValue(bot.PeerId, out PlayerMatchState ps))
+            {
+                ps.IsAlive = false;
+            }
+        }
+
+        private static float ComputeYawToward(Vector3 from, Vector3 to)
+        {
+            float dx = to.x - from.x;
+            float dz = to.z - from.z;
+            if ((dx * dx) + (dz * dz) < 0.0001f)
+            {
+                return 0f;
+            }
+
+            return Mathf.Atan2(dx, dz) * Mathf.Rad2Deg;
         }
 
         private static GameObject CreateZeroZdoArcShotVisual(Vector3 startPos, bool isBomb)
@@ -664,7 +2006,9 @@ namespace ValheimFlood.Match
             }
 
             obj.transform.position = startPos;
-            obj.transform.localScale = isBomb ? new Vector3(0.45f, 0.45f, 0.45f) : new Vector3(0.14f, 0.45f, 0.14f);
+            obj.transform.localScale = isBomb
+                ? new Vector3(0.45f, 0.45f, 0.45f)
+                : new Vector3(0.14f, 0.45f, 0.14f);
 
             Renderer r = obj.GetComponent<Renderer>();
             if (r != null && _shotMaterial != null)
@@ -673,35 +2017,6 @@ namespace ValheimFlood.Match
             }
 
             return obj;
-        }
-
-        private static GameObject CreateVisualPrimitive(
-            PrimitiveType type,
-            string name,
-            Transform parent,
-            Vector3 localPos,
-            Vector3 localScale,
-            Material mat)
-        {
-            GameObject go = GameObject.CreatePrimitive(type);
-            go.name = name;
-            Collider col = go.GetComponent<Collider>();
-            if (col != null)
-            {
-                UnityEngine.Object.Destroy(col);
-            }
-
-            go.transform.SetParent(parent, false);
-            go.transform.localPosition = localPos;
-            go.transform.localScale = localScale;
-
-            Renderer r = go.GetComponent<Renderer>();
-            if (r != null && mat != null)
-            {
-                r.sharedMaterial = mat;
-            }
-
-            return go;
         }
 
         private static Material CreateSolidMaterial(Color color)
@@ -716,52 +2031,6 @@ namespace ValheimFlood.Match
             mat.color = color;
             CreatedMaterials.Add(mat);
             return mat;
-        }
-
-        private static void UpdateCrewVisual(BotAgent bot, float dt, Vector3 playerTargetPos)
-        {
-            if (GUIManager.IsHeadless() || bot.CrewVisualRoot == null)
-            {
-                return;
-            }
-
-            bot.AnimPhase += dt * 3.2f;
-            float bobY = Mathf.Sin(bot.AnimPhase) * 0.08f;
-            bot.CrewVisualRoot.transform.position = bot.CenterPos + new Vector3(0f, bobY, 0f);
-
-            Vector3 flatLook = playerTargetPos - bot.CenterPos;
-            flatLook.y = 0f;
-            if (flatLook.sqrMagnitude > 0.01f)
-            {
-                Quaternion targetRot = Quaternion.LookRotation(flatLook.normalized);
-                bot.CrewVisualRoot.transform.rotation = Quaternion.Slerp(
-                    bot.CrewVisualRoot.transform.rotation,
-                    targetRot,
-                    Mathf.Clamp01(dt * 6f));
-            }
-
-            if (bot.BowArmPivot != null)
-            {
-                if (bot.RecoilTimer > 0f)
-                {
-                    bot.RecoilTimer = Mathf.Max(0f, bot.RecoilTimer - dt);
-                    bot.BowArmPivot.localRotation = Quaternion.Euler(-24f * (bot.RecoilTimer / 0.35f), 0f, 0f);
-                }
-                else
-                {
-                    bot.BowArmPivot.localRotation = Quaternion.Euler(-8f + (Mathf.Sin(bot.AnimPhase * 0.7f) * 4f), 0f, 0f);
-                }
-            }
-        }
-
-        private static void DestroyCrewVisual(BotAgent bot)
-        {
-            if (bot != null && bot.CrewVisualRoot != null)
-            {
-                UnityEngine.Object.Destroy(bot.CrewVisualRoot);
-                bot.CrewVisualRoot = null;
-                bot.BowArmPivot = null;
-            }
         }
     }
 }

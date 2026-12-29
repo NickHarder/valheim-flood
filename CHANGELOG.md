@@ -4,6 +4,37 @@ All notable changes to **ValheimFlood** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0]
+
+### Added
+- **Multiplayer Hardening & Sky Arena Polish (Track 1)**:
+  - **Sky Arena Recast NavMesh Unlock (`SkyArenaPathfindingPatches`)**: Expands `Pathfinding.GetTilePos` / `Pathfinding.IsUnderTerrain` safely within `±128m` of the active `Y = 5600m` Sky Basin so AI crews and pets navigate cleanly without affecting survival quadrants.
+  - **Remote Client Sync & Ready Voting**: Added `VF_BotSync` (`10 Hz` kinematic AI avatar synchronization), `VF_PhaseBanner` (`3.5s` centered phase announcement banners with fade-out), `VF_MatchAwardsSync`, `VF_CustomBasinSync`, and `VF_WindSquallSync` RPCs alongside a live Build Phase Ready Vote counter (`Ready: X/Y — /flood ready to skip Build`).
+  - **FL-5 Near-Zero-GC IMGUI**: Cached static `GUILayoutOption` arrays and dirty-checked string caches across `FloodHudOverlay`, `FloodShopModal`, and `FloodHostMenuModal`.
+  - **Build-Bay Corner Lanterns & Safety Floor**: Team-colored zero-ZDO corner beacons around active dry-dock bays plus automatic safety warp if a Viking slips below the dry basin during Build Phase.
+- **AI 2.0 Naval Intelligence (Track 2)**:
+  - **Full `VisEquipment` AI Crew Avatars**: Authentic Viking armor, helmets, capes, shields, weapons, hair, and beards synced cleanly across all remote clients.
+  - **Cut-Vertex Structural Targeter (`RaftTargetSelector`)**: Graph articulation vulnerability scorer prioritizing load-bearing bridge pieces (`PredictedCascadeSinks > 0`), hull foundations, `piece_turret`/`piece_shieldgenerator`, and wounded blocks.
+  - **3-Role Drakkar Warship AI Crew (`DrakkarCrewTactics`)**: Coordinated **Helmsman** (`65–85m` broadside orbit + `85%` arena drift guard), **Broadside Gunner** (`±35°` bearing arc + velocity-lead catapult fire), and **Bosun** (below-deck hull/mast repair with `12m` anti-boarder defense).
+- **Audio, Tactical Radar, Starter Blueprints, Custom Harbors & Podium (Track 3)**:
+  - **Zero-ZDO 3D Spatial Audio & VFX (`FloodSpatialAudioVfx`) + Dynamic Music (`FloodAtmosphereController`)**: Rising flood horn & looping water audio, `1.2s` tilting raft-sink animations, circling serpent dunk cues, mast-snap crashes, rhythmic plank-repair ticks, UI shop SFX, fireworks, and `AudioMan.SetIndoor` / `MusicMan` atmosphere switching.
+  - **Tactical Minimap Radar (`FloodTacticalRadar`)**: Custom overlay tracking rafts, Drakkars, powder kegs, flotsam crates, Leviathan breaches, and Maelstrom hazards while suppressing survival world-map exploration fog (`Minimap.UpdateExplore` guard).
+  - **1-Click Starter Raft Blueprints (`StarterRaftCatalog`) & Emergency Life-Raft**: Build or Replace `Pine Skiff (250g)`, `Corewood Bulwark Barge (440g)`, or `Marble Citadel (760g, Round 2+)` straight from `[N]` Haldor Shop during Build Phase, plus an automatic `80g` Emergency Life-Raft safety net if a team bay is empty at Flood Rise.
+  - **Capture Nearby Harbor (`BasinCaptureSerializer` & `FloodBasinCaptureService`)**: Scan, sanitize, auto-clear build bays, validate, save, and sync custom Sky Basins directly from the `[F7]` Host Menu.
+  - **MatchOver Podium Superlatives**: End-of-match Podium card celebrating the Champion plus 5 superlative titles (`Jarl of the Tide`, `Keelbreaker`, `Haldor's Magnate`, `Powder-Monkey`, `Serpent Bait`) with fireworks.
+- **Six Valheim 1.0 Naval Twists (Track 4 — All Toggleable in `[F7]` Host Menu & `FloodBalance.json` Schema v2)**:
+  - **Leviathan Island Breach**: Mid-round Abyssal Leviathan rises with high-value Barnacle Gold bonuses before diving on a timed delay.
+  - **Yardarm Grapple & Harpoon Winch**: Swing between ships/rafts or winch enemy vessels inward for boarding skirmishes.
+  - **Maelstrom Whirlpool**: Swirling vortex pulling vessels toward a crushing eye during Sudden Tide / Drakkar clashes.
+  - **Ashlands Boiling Scald Tide (`BoilingTideRules`)**: Scalding waterline DPS on wooden hulls during `AshlandsCaldera` or Sudden Tide Overtime while black marble & stone remain 100% immune.
+  - **Flotsam Crates & Gjall Overtime**: Salvageable drifting gold/supply crates and sudden-death Gjall air raids.
+  - **Odin's Wind Squalls**: Dynamic gale shifts synced via `VF_WindSquallSync` across Drakkar fleets.
+- **ValheimPartyHub Integration (`PartyHubBridge`)**: Zero-dependency AppDomain provider adapter registering `"Flood"` under `"ValheimPartyMods.Providers"` and publishing normalized `"Steam_<id64>"` round telemetry to `"ValheimPartyMods.OnRoundCompleted"`.
+
+### Changed
+- Upgraded `FloodBalance.json` to `SchemaVersion = 2` with 25 new Track 3 & 4 toggle/tunable fields and seamless backward-compatible migration from `SchemaVersion = 1` files.
+- Expanded `FloodZdoKeys` allowlist (`vf_leviathan`, `vf_flotsam_crate`, `vf_overtime_gjall`, `vf_yardarm_grapple`) and `Mono.Cecil 0.11.6` static Valheim 1.0 verification suite.
+
 ## [1.0.0]
 
 ### Added

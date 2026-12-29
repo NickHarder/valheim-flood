@@ -12,12 +12,12 @@ using BepInEx;
 namespace ValheimFlood.Config
 {
     /// <summary>
-    /// Live-editable, JSON-serializable gameplay balance configuration for ValheimFlood v1.0.0.
+    /// Live-editable, JSON-serializable gameplay balance configuration for ValheimFlood v1.1.0.
     /// Pure C# (zero UnityEngine/BepInEx dependency under UNIT_TESTS).
     /// </summary>
     public sealed class FloodBalanceData
     {
-        public int SchemaVersion { get; set; } = 1;
+        public int SchemaVersion { get; set; } = 2;
 
         // Phase Timers
         public float BuildDurationSec { get; set; } = 90f;
@@ -61,6 +61,39 @@ namespace ValheimFlood.Config
         public float CatapultReloadSec { get; set; } = 6.0f;
         public float BotFireIntervalSec { get; set; } = 3.2f;
 
+        // Track 3 & 4 Toggles & Tunables (SchemaVersion = 2)
+        public bool EnableDynamicMusicAndIndoorAudio { get; set; } = true;
+        public bool EnableTacticalMinimapRadar { get; set; } = true;
+        public bool EnableStarterRaftBlueprints { get; set; } = true;
+        public bool EnableAutoLifeRaftSafetyNet { get; set; } = true;
+
+        public bool EnableLeviathanIslandTwist { get; set; } = true;
+        public float LeviathanBreachTimeSec { get; set; } = 90f;
+        public int LeviathanBarnacleGoldBonus { get; set; } = 125;
+        public float LeviathanDiveDelaySec { get; set; } = 12f;
+
+        public bool EnableYardarmGrappleAndHarpoonWinch { get; set; } = true;
+        public float YardarmGrappleMaxLength { get; set; } = 32f;
+        public float HarpoonWinchDurationSec { get; set; } = 10f;
+        public float HarpoonWinchForce { get; set; } = 18500f;
+
+        public bool EnableMaelstromWhirlpool { get; set; } = true;
+        public float MaelstromRadiusMeters { get; set; } = 55f;
+        public float MaelstromEyeRadiusMeters { get; set; } = 14f;
+        public float MaelstromEyeCrushDps { get; set; } = 60f;
+
+        public bool EnableBoilingScaldTide { get; set; } = true;
+        public float BoilingScaldHullDps { get; set; } = 5f;
+
+        public bool EnableFlotsamAndGjallOvertime { get; set; } = true;
+        public float FlotsamSpawnIntervalSec { get; set; } = 45f;
+        public int OvertimeGjallCount { get; set; } = 2;
+
+        public bool EnableOdinWindSqualls { get; set; } = true;
+        public float WindSquallIntervalSec { get; set; } = 50f;
+        public float WindSquallDurationSec { get; set; } = 20f;
+        public float WindSquallGaleIntensity { get; set; } = 0.95f;
+
         public FloodBalanceData Clone()
         {
             return new FloodBalanceData
@@ -99,7 +132,32 @@ namespace ValheimFlood.Config
                 MaxPiecesPerTeam = MaxPiecesPerTeam,
                 RoundsPerMatch = RoundsPerMatch,
                 CatapultReloadSec = CatapultReloadSec,
-                BotFireIntervalSec = BotFireIntervalSec
+                BotFireIntervalSec = BotFireIntervalSec,
+                EnableDynamicMusicAndIndoorAudio = EnableDynamicMusicAndIndoorAudio,
+                EnableTacticalMinimapRadar = EnableTacticalMinimapRadar,
+                EnableStarterRaftBlueprints = EnableStarterRaftBlueprints,
+                EnableAutoLifeRaftSafetyNet = EnableAutoLifeRaftSafetyNet,
+                EnableLeviathanIslandTwist = EnableLeviathanIslandTwist,
+                LeviathanBreachTimeSec = LeviathanBreachTimeSec,
+                LeviathanBarnacleGoldBonus = LeviathanBarnacleGoldBonus,
+                LeviathanDiveDelaySec = LeviathanDiveDelaySec,
+                EnableYardarmGrappleAndHarpoonWinch = EnableYardarmGrappleAndHarpoonWinch,
+                YardarmGrappleMaxLength = YardarmGrappleMaxLength,
+                HarpoonWinchDurationSec = HarpoonWinchDurationSec,
+                HarpoonWinchForce = HarpoonWinchForce,
+                EnableMaelstromWhirlpool = EnableMaelstromWhirlpool,
+                MaelstromRadiusMeters = MaelstromRadiusMeters,
+                MaelstromEyeRadiusMeters = MaelstromEyeRadiusMeters,
+                MaelstromEyeCrushDps = MaelstromEyeCrushDps,
+                EnableBoilingScaldTide = EnableBoilingScaldTide,
+                BoilingScaldHullDps = BoilingScaldHullDps,
+                EnableFlotsamAndGjallOvertime = EnableFlotsamAndGjallOvertime,
+                FlotsamSpawnIntervalSec = FlotsamSpawnIntervalSec,
+                OvertimeGjallCount = OvertimeGjallCount,
+                EnableOdinWindSqualls = EnableOdinWindSqualls,
+                WindSquallIntervalSec = WindSquallIntervalSec,
+                WindSquallDurationSec = WindSquallDurationSec,
+                WindSquallGaleIntensity = WindSquallGaleIntensity
             };
         }
     }
@@ -216,6 +274,27 @@ namespace ValheimFlood.Config
             d.RoundsPerMatch = ClampInt(d.RoundsPerMatch, 1, 25);
             d.CatapultReloadSec = ClampFloat(d.CatapultReloadSec, 1.0f, 30.0f, 6.0f);
             d.BotFireIntervalSec = ClampFloat(d.BotFireIntervalSec, 0.5f, 20.0f, 3.2f);
+
+            d.LeviathanBreachTimeSec = ClampFloat(d.LeviathanBreachTimeSec, 10f, 600f, 90f);
+            d.LeviathanBarnacleGoldBonus = ClampInt(d.LeviathanBarnacleGoldBonus, 0, 5000);
+            d.LeviathanDiveDelaySec = ClampFloat(d.LeviathanDiveDelaySec, 3f, 60f, 12f);
+
+            d.YardarmGrappleMaxLength = ClampFloat(d.YardarmGrappleMaxLength, 8f, 80f, 32f);
+            d.HarpoonWinchDurationSec = ClampFloat(d.HarpoonWinchDurationSec, 2f, 30f, 10f);
+            d.HarpoonWinchForce = ClampFloat(d.HarpoonWinchForce, 1000f, 100000f, 18500f);
+
+            d.MaelstromRadiusMeters = ClampFloat(d.MaelstromRadiusMeters, 15f, 150f, 55f);
+            d.MaelstromEyeRadiusMeters = ClampFloat(d.MaelstromEyeRadiusMeters, 4f, Math.Max(5f, d.MaelstromRadiusMeters - 5f), 14f);
+            d.MaelstromEyeCrushDps = ClampFloat(d.MaelstromEyeCrushDps, 5f, 300f, 60f);
+
+            d.BoilingScaldHullDps = ClampFloat(d.BoilingScaldHullDps, 0.5f, 100f, 5f);
+
+            d.FlotsamSpawnIntervalSec = ClampFloat(d.FlotsamSpawnIntervalSec, 10f, 300f, 45f);
+            d.OvertimeGjallCount = ClampInt(d.OvertimeGjallCount, 0, 6);
+
+            d.WindSquallIntervalSec = ClampFloat(d.WindSquallIntervalSec, 15f, 300f, 50f);
+            d.WindSquallDurationSec = ClampFloat(d.WindSquallDurationSec, 5f, 120f, 20f);
+            d.WindSquallGaleIntensity = ClampFloat(d.WindSquallGaleIntensity, 0.1f, 1.0f, 0.95f);
 
             return d;
         }
@@ -456,7 +535,39 @@ namespace ValheimFlood.Config
             WriteIntField(sb, inner, "MaxPiecesPerTeam", d.MaxPiecesPerTeam, true);
             WriteIntField(sb, inner, "RoundsPerMatch", d.RoundsPerMatch, true);
             WriteFloatField(sb, inner, "CatapultReloadSec", d.CatapultReloadSec, true);
-            WriteFloatField(sb, inner, "BotFireIntervalSec", d.BotFireIntervalSec, false);
+            WriteFloatField(sb, inner, "BotFireIntervalSec", d.BotFireIntervalSec, true);
+
+            WriteBoolField(sb, inner, "EnableDynamicMusicAndIndoorAudio", d.EnableDynamicMusicAndIndoorAudio, true);
+            WriteBoolField(sb, inner, "EnableTacticalMinimapRadar", d.EnableTacticalMinimapRadar, true);
+            WriteBoolField(sb, inner, "EnableStarterRaftBlueprints", d.EnableStarterRaftBlueprints, true);
+            WriteBoolField(sb, inner, "EnableAutoLifeRaftSafetyNet", d.EnableAutoLifeRaftSafetyNet, true);
+
+            WriteBoolField(sb, inner, "EnableLeviathanIslandTwist", d.EnableLeviathanIslandTwist, true);
+            WriteFloatField(sb, inner, "LeviathanBreachTimeSec", d.LeviathanBreachTimeSec, true);
+            WriteIntField(sb, inner, "LeviathanBarnacleGoldBonus", d.LeviathanBarnacleGoldBonus, true);
+            WriteFloatField(sb, inner, "LeviathanDiveDelaySec", d.LeviathanDiveDelaySec, true);
+
+            WriteBoolField(sb, inner, "EnableYardarmGrappleAndHarpoonWinch", d.EnableYardarmGrappleAndHarpoonWinch, true);
+            WriteFloatField(sb, inner, "YardarmGrappleMaxLength", d.YardarmGrappleMaxLength, true);
+            WriteFloatField(sb, inner, "HarpoonWinchDurationSec", d.HarpoonWinchDurationSec, true);
+            WriteFloatField(sb, inner, "HarpoonWinchForce", d.HarpoonWinchForce, true);
+
+            WriteBoolField(sb, inner, "EnableMaelstromWhirlpool", d.EnableMaelstromWhirlpool, true);
+            WriteFloatField(sb, inner, "MaelstromRadiusMeters", d.MaelstromRadiusMeters, true);
+            WriteFloatField(sb, inner, "MaelstromEyeRadiusMeters", d.MaelstromEyeRadiusMeters, true);
+            WriteFloatField(sb, inner, "MaelstromEyeCrushDps", d.MaelstromEyeCrushDps, true);
+
+            WriteBoolField(sb, inner, "EnableBoilingScaldTide", d.EnableBoilingScaldTide, true);
+            WriteFloatField(sb, inner, "BoilingScaldHullDps", d.BoilingScaldHullDps, true);
+
+            WriteBoolField(sb, inner, "EnableFlotsamAndGjallOvertime", d.EnableFlotsamAndGjallOvertime, true);
+            WriteFloatField(sb, inner, "FlotsamSpawnIntervalSec", d.FlotsamSpawnIntervalSec, true);
+            WriteIntField(sb, inner, "OvertimeGjallCount", d.OvertimeGjallCount, true);
+
+            WriteBoolField(sb, inner, "EnableOdinWindSqualls", d.EnableOdinWindSqualls, true);
+            WriteFloatField(sb, inner, "WindSquallIntervalSec", d.WindSquallIntervalSec, true);
+            WriteFloatField(sb, inner, "WindSquallDurationSec", d.WindSquallDurationSec, true);
+            WriteFloatField(sb, inner, "WindSquallGaleIntensity", d.WindSquallGaleIntensity, false);
 
             sb.Append(outer);
             sb.Append('}');
@@ -509,6 +620,38 @@ namespace ValheimFlood.Config
             d.RoundsPerMatch = ReadInt(dict, "RoundsPerMatch", d.RoundsPerMatch);
             d.CatapultReloadSec = ReadFloat(dict, "CatapultReloadSec", d.CatapultReloadSec);
             d.BotFireIntervalSec = ReadFloat(dict, "BotFireIntervalSec", d.BotFireIntervalSec);
+
+            d.EnableDynamicMusicAndIndoorAudio = ReadBool(dict, "EnableDynamicMusicAndIndoorAudio", d.EnableDynamicMusicAndIndoorAudio);
+            d.EnableTacticalMinimapRadar = ReadBool(dict, "EnableTacticalMinimapRadar", d.EnableTacticalMinimapRadar);
+            d.EnableStarterRaftBlueprints = ReadBool(dict, "EnableStarterRaftBlueprints", d.EnableStarterRaftBlueprints);
+            d.EnableAutoLifeRaftSafetyNet = ReadBool(dict, "EnableAutoLifeRaftSafetyNet", d.EnableAutoLifeRaftSafetyNet);
+
+            d.EnableLeviathanIslandTwist = ReadBool(dict, "EnableLeviathanIslandTwist", d.EnableLeviathanIslandTwist);
+            d.LeviathanBreachTimeSec = ReadFloat(dict, "LeviathanBreachTimeSec", d.LeviathanBreachTimeSec);
+            d.LeviathanBarnacleGoldBonus = ReadInt(dict, "LeviathanBarnacleGoldBonus", d.LeviathanBarnacleGoldBonus);
+            d.LeviathanDiveDelaySec = ReadFloat(dict, "LeviathanDiveDelaySec", d.LeviathanDiveDelaySec);
+
+            d.EnableYardarmGrappleAndHarpoonWinch = ReadBool(dict, "EnableYardarmGrappleAndHarpoonWinch", d.EnableYardarmGrappleAndHarpoonWinch);
+            d.YardarmGrappleMaxLength = ReadFloat(dict, "YardarmGrappleMaxLength", d.YardarmGrappleMaxLength);
+            d.HarpoonWinchDurationSec = ReadFloat(dict, "HarpoonWinchDurationSec", d.HarpoonWinchDurationSec);
+            d.HarpoonWinchForce = ReadFloat(dict, "HarpoonWinchForce", d.HarpoonWinchForce);
+
+            d.EnableMaelstromWhirlpool = ReadBool(dict, "EnableMaelstromWhirlpool", d.EnableMaelstromWhirlpool);
+            d.MaelstromRadiusMeters = ReadFloat(dict, "MaelstromRadiusMeters", d.MaelstromRadiusMeters);
+            d.MaelstromEyeRadiusMeters = ReadFloat(dict, "MaelstromEyeRadiusMeters", d.MaelstromEyeRadiusMeters);
+            d.MaelstromEyeCrushDps = ReadFloat(dict, "MaelstromEyeCrushDps", d.MaelstromEyeCrushDps);
+
+            d.EnableBoilingScaldTide = ReadBool(dict, "EnableBoilingScaldTide", d.EnableBoilingScaldTide);
+            d.BoilingScaldHullDps = ReadFloat(dict, "BoilingScaldHullDps", d.BoilingScaldHullDps);
+
+            d.EnableFlotsamAndGjallOvertime = ReadBool(dict, "EnableFlotsamAndGjallOvertime", d.EnableFlotsamAndGjallOvertime);
+            d.FlotsamSpawnIntervalSec = ReadFloat(dict, "FlotsamSpawnIntervalSec", d.FlotsamSpawnIntervalSec);
+            d.OvertimeGjallCount = ReadInt(dict, "OvertimeGjallCount", d.OvertimeGjallCount);
+
+            d.EnableOdinWindSqualls = ReadBool(dict, "EnableOdinWindSqualls", d.EnableOdinWindSqualls);
+            d.WindSquallIntervalSec = ReadFloat(dict, "WindSquallIntervalSec", d.WindSquallIntervalSec);
+            d.WindSquallDurationSec = ReadFloat(dict, "WindSquallDurationSec", d.WindSquallDurationSec);
+            d.WindSquallGaleIntensity = ReadFloat(dict, "WindSquallGaleIntensity", d.WindSquallGaleIntensity);
 
             return d;
         }
@@ -610,6 +753,39 @@ namespace ValheimFlood.Config
             }
 
             sb.Append('\n');
+        }
+
+        private static void WriteBoolField(StringBuilder sb, string indent, string name, bool value, bool trailingComma)
+        {
+            sb.Append(indent);
+            MiniJson.WriteEscapedString(sb, name);
+            sb.Append(": ");
+            sb.Append(value ? "true" : "false");
+            if (trailingComma)
+            {
+                sb.Append(',');
+            }
+
+            sb.Append('\n');
+        }
+
+        private static bool ReadBool(Dictionary<string, object> dict, string key, bool fallback)
+        {
+            if (!TryGetCaseInsensitive(dict, key, out object raw) || raw == null)
+            {
+                return fallback;
+            }
+
+            if (raw is bool b) return b;
+            if (raw is long l) return l != 0L;
+            if (raw is int i) return i != 0;
+            if (raw is double d) return Math.Abs(d) > 0.0001;
+            if (raw is string s && bool.TryParse(s.Trim(), out bool parsed))
+            {
+                return parsed;
+            }
+
+            return fallback;
         }
 
         private static float ReadFloat(Dictionary<string, object> dict, string key, float fallback)

@@ -92,6 +92,13 @@ namespace ValheimFlood.Core
         public bool PowderKegIntact { get; set; } = true;
         public bool IsSunk { get; set; }
         public float PowderKegHullDamageFraction { get; set; } = 0.40f;
+        public float OceanCenterX { get; set; }
+        public float OceanCenterY { get; set; }
+        public float OceanCenterZ { get; set; }
+        public float ShipPosX { get; set; }
+        public float ShipPosY { get; set; }
+        public float ShipPosZ { get; set; }
+        public bool MastSnapped { get; set; }
 
         public static ShipZoneState Create(
             int teamId,
@@ -315,6 +322,126 @@ namespace ValheimFlood.Core
         public float DamageDealt { get; set; }
         public int RoundsWon { get; set; }
         public bool IsAlive { get; set; }
+    }
+
+    public sealed class FloodMatchStateSnapshot
+    {
+        public FloodGameMode Mode { get; set; } = FloodGameMode.ClassicFlood;
+        public FloodPhase Phase { get; set; } = FloodPhase.Idle;
+        public int RoundNum { get; set; }
+        public int MaxRounds { get; set; } = 5;
+        public float PhaseRemainingSec { get; set; }
+        public string ArenaOrShipLabel { get; set; } = "MeadhallBasin";
+        public int TeamCount { get; set; }
+        public float OceanCenterX { get; set; }
+        public float OceanCenterY { get; set; }
+        public float OceanCenterZ { get; set; }
+        public float RedDeckSpawnX { get; set; }
+        public float RedDeckSpawnY { get; set; }
+        public float RedDeckSpawnZ { get; set; }
+        public float BlueDeckSpawnX { get; set; }
+        public float BlueDeckSpawnY { get; set; }
+        public float BlueDeckSpawnZ { get; set; }
+        public int ReadyCount { get; set; }
+        public int LivingHumanCount { get; set; }
+    }
+
+    public sealed class ShipZoneSync
+    {
+        public ShipZoneState State { get; set; }
+        public float OceanCenterX { get; set; }
+        public float OceanCenterY { get; set; }
+        public float OceanCenterZ { get; set; }
+        public float ShipPosX { get; set; }
+        public float ShipPosY { get; set; }
+        public float ShipPosZ { get; set; }
+        public bool MastSnapped { get; set; }
+    }
+
+    public sealed class FloodBotSyncEntry
+    {
+        public const byte FlagInWater = 1 << 0;
+        public const byte FlagFiring = 1 << 1;
+        public const byte FlagSwimming = 1 << 2;
+        public const byte FlagRepairing = 1 << 3;
+        public const byte FlagBombLavaThrow = 1 << 4;
+
+        public int BotId { get; set; }
+        public int TeamId { get; set; }
+        public byte Role { get; set; }
+        public string DisplayName { get; set; } = string.Empty;
+        public float PosX { get; set; }
+        public float PosY { get; set; }
+        public float PosZ { get; set; }
+        public float YawDeg { get; set; }
+        public float Speed { get; set; }
+        public byte ActionFlags { get; set; }
+        public int WeaponHash { get; set; }
+        public int ChestHash { get; set; }
+        public int LegHash { get; set; }
+        public int HelmetHash { get; set; }
+        public int CapeHash { get; set; }
+        public int ShieldHash { get; set; }
+        public int HairHash { get; set; }
+        public int BeardHash { get; set; }
+        public float Hp { get; set; }
+        public float MaxHp { get; set; }
+        public bool IsAlive { get; set; } = true;
+    }
+
+    public sealed class FloodPhaseBannerData
+    {
+        public string Title { get; set; } = string.Empty;
+        public string Subtitle { get; set; } = string.Empty;
+        public string AccentHex { get; set; } = "#FFD700";
+        public float DurationSec { get; set; } = 3.5f;
+    }
+
+    public sealed class FloodMatchAwardEntry
+    {
+        public string AwardTitle { get; set; } = string.Empty;
+        public string WinnerName { get; set; } = string.Empty;
+        public string MetricText { get; set; } = string.Empty;
+    }
+
+    public sealed class FloodMatchAwardsData
+    {
+        public string ChampionName { get; set; } = string.Empty;
+        public int ChampionWins { get; set; }
+        public List<FloodMatchAwardEntry> Awards { get; set; } = new List<FloodMatchAwardEntry>();
+    }
+
+    public sealed class FloodPlayerMatchTelemetry
+    {
+        public string PeerId { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public float TotalSurvivalSec { get; set; }
+        public float TotalStructureDamageDealt { get; set; }
+        public int TotalGoldEarned { get; set; }
+        public int PowderKegsAndCatapultHits { get; set; }
+        public int WaterDunkCount { get; set; }
+        public int RoundWins { get; set; }
+        public bool IsBot { get; set; }
+    }
+
+    public sealed class FloodSunkPieceVisualInfo
+    {
+        public string PrefabName { get; set; } = string.Empty;
+        public float PosX { get; set; }
+        public float PosY { get; set; }
+        public float PosZ { get; set; }
+        public float RotX { get; set; }
+        public float RotY { get; set; }
+        public float RotZ { get; set; }
+        public float RotW { get; set; } = 1f;
+    }
+
+    public sealed class FloodWindSquallData
+    {
+        public float AngleDeg { get; set; }
+        public float Intensity { get; set; }
+        public float DurationSec { get; set; }
+        public bool ResetToVanilla { get; set; }
     }
 
     /// <summary>

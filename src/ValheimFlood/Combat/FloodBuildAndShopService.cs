@@ -1,23 +1,43 @@
 using System;
 using System.Collections.Generic;
 using HarmonyLib;
+using Jotunn.Managers;
 using Splatform;
 using UnityEngine;
 using ValheimFlood.Core;
+using ValheimFlood.Match;
 
 namespace ValheimFlood.Combat
 {
     /// <summary>
     /// Handles Build Phase piece placement/dismantling rules, build-bay bounds,
-    /// Gold cost charging &amp; 100% dismantle refunds, raft ZDO tagging,
-    /// temporary kit granting, and Haldor Shop item delivery.
+    /// zero-encumbrance Hammer placement (m_noPlacementCost), strict 9-piece catalog whitelisting,
+    /// multiplayer server-authoritative piece registration/dismantle RPC dispatch,
+    /// temporary kit granting, remote consumable delivery, and Haldor Shop item delivery.
     /// </summary>
     [HarmonyPatch]
     public static class FloodBuildAndShopService
     {
         public const string TempItemCustomDataKey = "vf_temp_item";
 
-        public static bool IsFloodBuildActive { get; set; }
+        private static bool _isFloodBuildActive;
+        private static bool _buildNoPlacementCostActive;
+
+        public static bool IsFloodBuildActive
+        {
+            get => _isFloodBuildActive;
+            set
+            {
+                bool wasActive = _isFloodBuildActive;
+                _isFloodBuildActive = value;
+                if (wasActive && !value)
+                {
+                    ClearBuildNoPlacementCost(!GUIManager.IsHeadless() ? Player.m_localPlayer : null);
+                }
+            }
+        }
+
+        public static bool IsBuildNoPlacementCostActive => _buildNoPlacementCostActive;
         public static int LocalTeamId { get; set; }
 
         public static Func<int, Vector3, bool> BuildBayCheck;
@@ -93,14 +113,33 @@ namespace ValheimFlood.Combat
         {
             public bool Tracked;
             public int PieceId;
+            public ZDOID ZdoId;
+            public string PrefabName;
             public int OwnerTeam;
             public int CostGold;
         }
 
         public static void Reset()
         {
-            IsFloodBuildActive = false;
+            _isFloodBuildActive = false;
+            ClearBuildNoPlacementCost(!GUIManager.IsHeadless() ? Player.m_localPlayer : null);
             LocalTeamId = 0;
+        }
+
+        public static void ClearBuildNoPlacementCost(Player player)
+        {
+            _buildNoPlacementCostActive = false;
+
+            if (player != null)
+            {
+                player.m_noPlacementCost = false;
+                return;
+            }
+
+            if (!GUIManager.IsHeadless() && Player.m_localPlayer != null)
+            {
+                Player.m_localPlayer.m_noPlacementCost = false;
+            }
         }
 
         public static int GetPieceCostGold(string prefabName)
@@ -155,31 +194,15 @@ namespace ValheimFlood.Combat
 
             StripTemporaryMatchItems(player);
 
+            // FL-3: Zero-encumbrance Build Phase — grant ONLY Hammer and enable m_noPlacementCost.
             ItemDrop.ItemData hammer = CreateAndAddTempItem(inv, "Hammer", 1, new Vector2i(0, 0));
             if (hammer != null)
             {
                 player.EquipItem(hammer, false);
             }
 
-            // Provide temporary crafting materials so vanilla Hammer placement passes recipe checks
-            // while actual raft construction is gated by Haldor Gold and build-bay bounds.
-            CreateAndAddTempItem(inv, "Wood", 50);
-            CreateAndAddTempItem(inv, "Wood", 50);
-            CreateAndAddTempItem(inv, "Wood", 50);
-            CreateAndAddTempItem(inv, "Wood", 50);
-            CreateAndAddTempItem(inv, "RoundLog", 50);
-            CreateAndAddTempItem(inv, "RoundLog", 50);
-            CreateAndAddTempItem(inv, "Stone", 50);
-            CreateAndAddTempItem(inv, "Stone", 50);
-            CreateAndAddTempItem(inv, "BlackMarble", 50);
-            CreateAndAddTempItem(inv, "BlackMarble", 50);
-            CreateAndAddTempItem(inv, "Tar", 50);
-            CreateAndAddTempItem(inv, "FineWood", 50);
-            CreateAndAddTempItem(inv, "Iron", 30);
-            CreateAndAddTempItem(inv, "YggdrasilWood", 50);
-            CreateAndAddTempItem(inv, "BlackCore", 10);
-            CreateAndAddTempItem(inv, "ShieldCore", 5);
-            CreateAndAddTempItem(inv, "MechanicalSpring", 10);
+            player.m_noPlacementCost = true;
+            _buildNoPlacementCostActive = true;
 
             player.m_visEquipment?.UpdateEquipmentVisuals();
         }
@@ -190,6 +213,8 @@ namespace ValheimFlood.Combat
             {
                 return;
             }
+
+            ClearBuildNoPlacementCost(player);
 
             Inventory inv = player.GetInventory();
             if (inv == null)
@@ -337,12 +362,81 @@ namespace ValheimFlood.Combat
             {
                 GrantMatchingAmmo(inv, prefabName);
             }
+
             player.m_visEquipment?.UpdateEquipmentVisuals();
             return true;
         }
 
+        /// <summary>
+        /// FL-5: Delivers server-approved temporary consumables (e.g., BombOoze, BombLava) into
+        /// Player.m_localPlayer's inventory cleanly on both listen-host and remote clients.
+        /// </summary>
+        public static void GrantConsumableLocal(string prefabName, int quantity)
+        {
+            if (GUIManager.IsHeadless() || string.IsNullOrWhiteSpace(prefabName) || quantity <= 0)
+            {
+                return;
+            }
+
+            Player local = Player.m_localPlayer;
+            if (local == null || ObjectDB.instance == null)
+            {
+                return;
+            }
+
+            Inventory inv = local.GetInventory();
+            if (inv == null)
+            {
+                return;
+            }
+
+            string clean = CleanPrefabName(prefabName);
+            if (string.IsNullOrEmpty(clean))
+            {
+                return;
+            }
+
+            GameObject prefab = ObjectDB.instance.GetItemPrefab(clean);
+            if (prefab == null)
+            {
+                return;
+            }
+
+            ItemDrop drop = prefab.GetComponent<ItemDrop>();
+            if (drop == null || drop.m_itemData == null)
+            {
+                return;
+            }
+
+            int maxStack = drop.m_itemData.m_shared != null && drop.m_itemData.m_shared.m_maxStackSize > 0
+                ? drop.m_itemData.m_shared.m_maxStackSize
+                : 1;
+
+            int remaining = Math.Min(quantity, 100);
+            bool anyGranted = false;
+            while (remaining > 0)
+            {
+                int chunk = Math.Min(remaining, maxStack);
+                ItemDrop.ItemData added = CreateAndAddTempItem(inv, clean, chunk);
+                if (added == null)
+                {
+                    break;
+                }
+
+                anyGranted = true;
+                remaining -= chunk;
+            }
+
+            if (anyGranted)
+            {
+                local.m_visEquipment?.UpdateEquipmentVisuals();
+            }
+        }
+
         public static void StripTemporaryMatchItems(Player player)
         {
+            ClearBuildNoPlacementCost(player);
+
             if (player == null)
             {
                 return;
@@ -435,6 +529,19 @@ namespace ValheimFlood.Combat
                 return false;
             }
 
+            // FL-3: Strict 9-piece FloodCatalog whitelist so m_noPlacementCost cannot place arbitrary prefabs.
+            string prefabName = CleanPrefabName(piece.gameObject != null ? piece.gameObject.name : piece.m_name);
+            if (!FloodCatalog.TryGetRaftPiece(prefabName, out RaftPieceSpec catalogSpec))
+            {
+                __instance.Message(
+                    MessageHud.MessageType.Center,
+                    "Only the 9 Flood Raft pieces can be built in this bay!",
+                    0,
+                    null,
+                    false);
+                return false;
+            }
+
             int teamId = LocalTeamId;
             if (BuildBayCheck != null && !BuildBayCheck(teamId, pos))
             {
@@ -447,25 +554,29 @@ namespace ValheimFlood.Combat
                 return false;
             }
 
-            string prefabName = CleanPrefabName(piece.gameObject != null ? piece.gameObject.name : piece.m_name);
-            int costGold = GetPieceCostGold(prefabName);
-            string peerId = ResolveLocalPeerId();
+            int costGold = GetPieceCostGold(catalogSpec.PrefabName);
 
-            if (TryChargePieceBuild != null && !TryChargePieceBuild(peerId, teamId, costGold))
+            // Offline/unit fallback when ZNet is unavailable; networked matches validate & charge authoritatively
+            // inside FloodRpcBus.SendRegisterPieceReq -> server registration handler so host & clients share one path.
+            if (ZNet.instance == null && TryChargePieceBuild != null)
             {
-                __instance.Message(
-                    MessageHud.MessageType.Center,
-                    $"Cannot place {prefabName}: insufficient Gold ({costGold}g) or piece limit reached!",
-                    0,
-                    null,
-                    false);
-                return false;
+                string peerId = ResolveLocalPeerId();
+                if (!TryChargePieceBuild(peerId, teamId, costGold))
+                {
+                    __instance.Message(
+                        MessageHud.MessageType.Center,
+                        $"Cannot place {catalogSpec.PrefabName}: insufficient Gold ({costGold}g) or piece limit reached!",
+                        0,
+                        null,
+                        false);
+                    return false;
+                }
             }
 
             __state = new PlacePieceState
             {
                 Tracked = true,
-                PrefabName = prefabName,
+                PrefabName = catalogSpec.PrefabName,
                 Position = pos,
                 TeamId = teamId,
                 CostGold = costGold,
@@ -500,6 +611,7 @@ namespace ValheimFlood.Combat
                 return;
             }
 
+            // Optimistic WearNTear protection on both server and remote clients.
             WearNTear wnt = spawned.GetComponent<WearNTear>();
             if (wnt != null)
             {
@@ -508,21 +620,34 @@ namespace ValheimFlood.Combat
                 wnt.m_support = 100f;
             }
 
+            ZNetView nview = spawned.m_nview != null ? spawned.m_nview : spawned.GetComponent<ZNetView>();
+            ZDO zdo = nview != null && nview.IsValid() ? nview.GetZDO() : null;
+
+            if (zdo != null)
+            {
+                zdo.Persistent = false;
+                zdo.Set(FloodZdoKeys.RoundPiece, true);
+                zdo.Set(FloodZdoKeys.RaftPiece, true);
+                zdo.Set(FloodZdoKeys.OwnerTeam, __state.TeamId);
+
+                if (ZNet.instance != null)
+                {
+                    // FL-1: Unified server-authoritative registration path for BOTH remote clients and listen-host.
+                    // On remote clients this sends VF_RegisterPieceReq; on listen-host it invokes the exact same
+                    // server registration handler directly.
+                    FloodRpcBus.SendRegisterPieceReq(zdo.m_uid, __state.PrefabName, spawned.transform.position);
+                    return;
+                }
+            }
+
+            // Offline fallback when ZNet is not initialized.
             int pieceId = OnRaftPieceRegistered != null
                 ? OnRaftPieceRegistered(__state.TeamId, __state.PrefabName, spawned.transform.position)
                 : 0;
 
-            ZNetView nview = spawned.m_nview != null ? spawned.m_nview : spawned.GetComponent<ZNetView>();
-            if (nview != null && nview.IsValid())
+            if (zdo != null)
             {
-                ZDO zdo = nview.GetZDO();
-                if (zdo != null)
-                {
-                    zdo.Set(FloodZdoKeys.RoundPiece, true);
-                    zdo.Set(FloodZdoKeys.RaftPiece, true);
-                    zdo.Set(FloodZdoKeys.OwnerTeam, __state.TeamId);
-                    zdo.Set(FloodZdoKeys.PieceId, pieceId);
-                }
+                zdo.Set(FloodZdoKeys.PieceId, pieceId);
             }
         }
 
@@ -560,7 +685,8 @@ namespace ValheimFlood.Combat
                     zdo.GetBool(FloodZdoKeys.DockScaffold, false) ||
                     zdo.GetInt(FloodZdoKeys.ShipTeam, 0) != 0 ||
                     zdo.GetBool(FloodZdoKeys.ShipCatapult, false) ||
-                    zdo.GetBool(FloodZdoKeys.PowderKeg, false))
+                    zdo.GetBool(FloodZdoKeys.PowderKeg, false) ||
+                    zdo.GetBool(FloodZdoKeys.FlotsamCrate, false))
                 {
                     __result = false;
                     return false;
@@ -603,6 +729,8 @@ namespace ValheimFlood.Combat
             {
                 Tracked = true,
                 PieceId = zdo.GetInt(FloodZdoKeys.PieceId, 0),
+                ZdoId = zdo.m_uid,
+                PrefabName = prefabName,
                 OwnerTeam = ownerTeam > 0 ? ownerTeam : LocalTeamId,
                 CostGold = GetPieceCostGold(prefabName)
             };
@@ -619,6 +747,13 @@ namespace ValheimFlood.Combat
         {
             if (!__result || !__state.Tracked)
             {
+                return;
+            }
+
+            if (ZNet.instance != null)
+            {
+                // FL-1: Unified server-authoritative dismantle & refund dispatch for remote clients and listen-host.
+                FloodRpcBus.SendDismantlePieceReq(__state.PieceId, __state.ZdoId, __state.PrefabName);
                 return;
             }
 
@@ -842,18 +977,7 @@ namespace ValheimFlood.Combat
 
         private static string CleanPrefabName(string rawName)
         {
-            if (string.IsNullOrEmpty(rawName))
-            {
-                return string.Empty;
-            }
-
-            int cloneIdx = rawName.IndexOf("(Clone)", StringComparison.Ordinal);
-            if (cloneIdx >= 0)
-            {
-                return rawName.Substring(0, cloneIdx).Trim();
-            }
-
-            return rawName.Trim();
+            return FloodCatalog.CleanPrefabName(rawName);
         }
 
         private static string ResolveLocalPeerId()

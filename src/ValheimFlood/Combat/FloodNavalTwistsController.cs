@@ -1,0 +1,1321 @@
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using Jotunn.Managers;
+using UnityEngine;
+using ValheimFlood.Audio;
+using ValheimFlood.Config;
+using ValheimFlood.Core;
+using ValheimFlood.Match;
+
+namespace ValheimFlood.Combat
+{
+    /// <summary>
+    /// Valheim 1.0 3-method Hoverable marker attached to surfacing Leviathan chitin barnacles.
+    /// </summary>
+    public sealed class LeviathanBarnacleMarker : MonoBehaviour, Hoverable
+    {
+        public int GoldBonus { get; set; } = 125;
+
+        public string GetHoverText()
+        {
+            return $"Leviathan Chitin Island\n<color=#FFD700>Mine barnacles for +{GoldBonus}g + Basalt Bomb!</color>";
+        }
+
+        public string GetHoverName()
+        {
+            return "Leviathan Barnacle";
+        }
+
+        public float GetHoverOffset() => 0.75f;
+    }
+
+    /// <summary>
+    /// Valheim 1.0 3-method Hoverable + Interactable component attached to buoyant Supply Flotsam crates.
+    /// Supports both direct [E] salvage and shooting/smashing on host and remote clients.
+    /// </summary>
+    public sealed class FlotsamCrateInteractable : MonoBehaviour, Hoverable, Interactable
+    {
+        public int CrateId { get; set; }
+        public bool IsClaimed { get; set; }
+
+        public string GetHoverText()
+        {
+            if (IsClaimed)
+            {
+                return "Salvaged Supply Crate";
+            }
+
+            return "Supply Flotsam Crate\n[<color=yellow>E</color>] Salvage (+100g & 2x Ooze Bombs / +1 Basalt)";
+        }
+
+        public string GetHoverName()
+        {
+            return "Supply Flotsam";
+        }
+
+        public float GetHoverOffset() => 0.5f;
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (hold || IsClaimed || user == null)
+            {
+                return false;
+            }
+
+            if (user is Player player)
+            {
+                return FloodNavalTwistsController.TryClaimFlotsamCrate(this, player);
+            }
+
+            return false;
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Orchestrates all 5 Track 4 authentic Valheim 1.0 Naval Twists for ValheimFlood v1.1.0:
+    /// 1. Surfacing Leviathan Chitin Island (+125g + Basalt Bomb per mined barnacle, 12s dive timer).
+    /// 2. Buoyant CargoCrate Supply Flotsam (+100g + 2x BombOoze + 1 Basalt charge).
+    /// 3. Gjall Airship Overtime during Sudden Tide Overtime.
+    /// 4. Odin's Dynamic Wind Squalls (5s early compass warning + EnvMan.SetDebugWind / ResetDebugWind).
+    /// 5. Ashlands Boiling Scald Tide (BoilingTideRules waterline wooden hull scald, blackmarble/stone immune).
+    /// Every spawned ZDO sets zdo.Persistent = false and uses strictly allowlisted FloodZdoKeys.
+    /// </summary>
+    [HarmonyPatch]
+    public static class FloodNavalTwistsController
+    {
+        private const int FlotsamGoldBonus = 100;
+        private const int FlotsamOozeBombCount = 2;
+        private const int FlotsamBasaltBonus = 1;
+        private const int MaxActiveFlotsamCrates = 4;
+        private const float LeviathanPostDiveCleanupSec = 6.0f;
+        private const float BoilingScaldTickIntervalSec = 1.0f;
+        private const float ClientTwistCacheScanIntervalSec = 1.0f;
+
+        private sealed class ActiveFlotsamCrate
+        {
+            public int CrateId;
+            public GameObject Root;
+            public ZNetView NetView;
+            public ZDOID ZdoId;
+            public FlotsamCrateInteractable Interactable;
+            public Vector3 BasePosition;
+            public bool UseBuoyantBob;
+            public float SpawnTime;
+        }
+
+        private sealed class ActiveGjallEntry
+        {
+            public GameObject Root;
+            public ZNetView NetView;
+        }
+
+        private static readonly List<ActiveFlotsamCrate> ActiveFlotsamCrates = new List<ActiveFlotsamCrate>(8);
+        private static readonly List<ActiveGjallEntry> ActiveOvertimeGjalls = new List<ActiveGjallEntry>(6);
+        private static readonly List<Vector3> ClientCachedFlotsamPositions = new List<Vector3>(8);
+
+        // Active server callbacks (refreshed each TickServer call)
+        private static Action<int, int, int> _awardTeamGoldAndBasaltCallback;
+        private static Action<string, string, string, float> _broadcastBannerCallback;
+
+        // Twist 1: Surfacing Leviathan state
+        private static Leviathan _activeLeviathan;
+        private static MineRock _activeLeviathanMineRock;
+        private static ZNetView _activeLeviathanNetView;
+        private static bool _leviathanSpawnedThisRound;
+        private static bool _leviathanAwakened;
+        private static bool _leviathanDiving;
+        private static float _leviathanDiveCountdown;
+        private static float _leviathanCleanupTimer;
+
+        // Twist 2: Supply Flotsam state
+        private static float _flotsamSpawnAccum;
+        private static int _nextFlotsamCrateId = 1;
+        private static int _flotsamSpawnSeq;
+
+        // Twist 3: Gjall Overtime state
+        private static bool _overtimeGjallsSpawned;
+
+        // Twist 4: Odin's Wind Squalls state
+        private static float _windSquallTimer;
+        private static bool _windSquallWarned;
+        private static bool _windSquallActive;
+        private static float _windSquallRemaining;
+        private static float _pendingSquallAngleDeg;
+        private static int _squallSequence;
+        private static bool _clientWindSquallActive;
+        private static float _clientWindSquallRemaining;
+
+        // Twist 5: Ashlands Boiling Scald Tide state
+        private static float _boilingScaldAccum;
+
+        // Client-side radar & remote-interactable discovery cache
+        private static float _clientScanAccum;
+        private static bool _clientHasLeviathan;
+        private static Vector3 _clientLeviathanPos;
+
+        public static void ResetAll()
+        {
+            bool isServer = ZNet.instance != null && ZNet.instance.IsServer();
+
+            // Clean up Wind Squalls cleanly on both server and clients.
+            if (_windSquallActive && isServer)
+            {
+                FloodRpcBus.BroadcastWindSquall(new FloodWindSquallData
+                {
+                    AngleDeg = 0f,
+                    Intensity = 0f,
+                    DurationSec = 0f,
+                    ResetToVanilla = true
+                });
+            }
+
+            if ((_windSquallActive || _clientWindSquallActive) && EnvMan.instance != null)
+            {
+                EnvMan.instance.ResetDebugWind();
+            }
+
+            _windSquallTimer = 0f;
+            _windSquallWarned = false;
+            _windSquallActive = false;
+            _windSquallRemaining = 0f;
+            _pendingSquallAngleDeg = 0f;
+            _squallSequence = 0;
+            _clientWindSquallActive = false;
+            _clientWindSquallRemaining = 0f;
+
+            // Destroy active Leviathan
+            if (isServer && _activeLeviathan != null)
+            {
+                DestroyNetworkedObject(_activeLeviathan.gameObject, _activeLeviathanNetView);
+            }
+
+            _activeLeviathan = null;
+            _activeLeviathanMineRock = null;
+            _activeLeviathanNetView = null;
+            _leviathanSpawnedThisRound = false;
+            _leviathanAwakened = false;
+            _leviathanDiving = false;
+            _leviathanDiveCountdown = 0f;
+            _leviathanCleanupTimer = 0f;
+
+            // Destroy active Flotsam Crates
+            if (isServer)
+            {
+                for (int i = ActiveFlotsamCrates.Count - 1; i >= 0; i--)
+                {
+                    ActiveFlotsamCrate crate = ActiveFlotsamCrates[i];
+                    if (crate != null)
+                    {
+                        DestroyNetworkedObject(crate.Root, crate.NetView);
+                    }
+                }
+            }
+
+            ActiveFlotsamCrates.Clear();
+            _flotsamSpawnAccum = 0f;
+            _flotsamSpawnSeq = 0;
+
+            // Destroy active Overtime Gjalls
+            if (isServer)
+            {
+                for (int i = ActiveOvertimeGjalls.Count - 1; i >= 0; i--)
+                {
+                    ActiveGjallEntry entry = ActiveOvertimeGjalls[i];
+                    if (entry != null)
+                    {
+                        DestroyNetworkedObject(entry.Root, entry.NetView);
+                    }
+                }
+            }
+
+            ActiveOvertimeGjalls.Clear();
+            _overtimeGjallsSpawned = false;
+
+            // Reset Boiling Scald & client caches
+            _boilingScaldAccum = 0f;
+            _clientScanAccum = 0f;
+            _clientHasLeviathan = false;
+            _clientLeviathanPos = Vector3.zero;
+            ClientCachedFlotsamPositions.Clear();
+
+            _awardTeamGoldAndBasaltCallback = null;
+            _broadcastBannerCallback = null;
+        }
+
+        public static void TickServer(
+            float dt,
+            FloodGameMode mode,
+            FloodPhase phase,
+            float phaseElapsedSec,
+            bool isSuddenTideOvertime,
+            string activeBasinName,
+            Vector3 arenaCenter,
+            float currentWaterY,
+            RaftStructuralGraph graph,
+            Action<int, float> applyStructureDamageCallback,
+            Action<int, int, int> awardTeamGoldAndBasaltCallback,
+            Action<string, string, string, float> broadcastBannerCallback)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || dt <= 0f)
+            {
+                return;
+            }
+
+            _awardTeamGoldAndBasaltCallback = awardTeamGoldAndBasaltCallback;
+            _broadcastBannerCallback = broadcastBannerCallback;
+
+            if (phase != FloodPhase.Fight)
+            {
+                return;
+            }
+
+            FloodBalanceData balance = FloodBalanceConfig.Current ?? new FloodBalanceData();
+
+            TickLeviathanServer(dt, mode, phaseElapsedSec, arenaCenter, currentWaterY, balance);
+            TickFlotsamCratesServer(dt, mode, arenaCenter, currentWaterY, balance);
+            TickOvertimeGjallsServer(mode, isSuddenTideOvertime, arenaCenter, currentWaterY, balance);
+            TickWindSquallsServer(dt, mode, balance);
+            TickBoilingScaldTideServer(dt, mode, isSuddenTideOvertime, activeBasinName, currentWaterY, graph, applyStructureDamageCallback, balance);
+        }
+
+        public static void TickClient(float dt)
+        {
+            if (dt <= 0f)
+            {
+                return;
+            }
+
+            if (_clientWindSquallActive)
+            {
+                _clientWindSquallRemaining -= dt;
+                if (_clientWindSquallRemaining <= 0f)
+                {
+                    _clientWindSquallActive = false;
+                    _clientWindSquallRemaining = 0f;
+                    EnvMan.instance?.ResetDebugWind();
+                }
+            }
+
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            _clientScanAccum += dt;
+            if (_clientScanAccum < ClientTwistCacheScanIntervalSec)
+            {
+                return;
+            }
+
+            _clientScanAccum = 0f;
+            RefreshClientTwistMarkersAndPositions();
+        }
+
+        public static void ApplyWindSquallClient(FloodWindSquallData squall)
+        {
+            if (EnvMan.instance == null)
+            {
+                return;
+            }
+
+            if (squall == null || squall.ResetToVanilla)
+            {
+                EnvMan.instance.ResetDebugWind();
+                _clientWindSquallActive = false;
+                _clientWindSquallRemaining = 0f;
+                return;
+            }
+
+            float intensity = Mathf.Clamp01(squall.Intensity);
+            EnvMan.instance.SetDebugWind(squall.AngleDeg, intensity);
+            _clientWindSquallActive = true;
+            _clientWindSquallRemaining = squall.DurationSec > 0f ? squall.DurationSec : 20f;
+        }
+
+        public static bool TryGetLeviathanPosition(out Vector3 pos)
+        {
+            if (_activeLeviathan != null)
+            {
+                pos = _activeLeviathan.transform.position;
+                return true;
+            }
+
+            if (_clientHasLeviathan)
+            {
+                pos = _clientLeviathanPos;
+                return true;
+            }
+
+            pos = Vector3.zero;
+            return false;
+        }
+
+        public static void CopyFlotsamPositions(List<Vector3> destination)
+        {
+            if (destination == null)
+            {
+                return;
+            }
+
+            destination.Clear();
+
+            if (ZNet.instance != null && ZNet.instance.IsServer())
+            {
+                for (int i = 0; i < ActiveFlotsamCrates.Count; i++)
+                {
+                    ActiveFlotsamCrate crate = ActiveFlotsamCrates[i];
+                    if (crate != null && crate.Root != null)
+                    {
+                        destination.Add(crate.Root.transform.position);
+                    }
+                }
+
+                return;
+            }
+
+            for (int i = 0; i < ClientCachedFlotsamPositions.Count; i++)
+            {
+                destination.Add(ClientCachedFlotsamPositions[i]);
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // Twist 1: Surfacing Leviathan Chitin Island
+        // -----------------------------------------------------------------
+
+        private static void TickLeviathanServer(
+            float dt,
+            FloodGameMode mode,
+            float phaseElapsedSec,
+            Vector3 arenaCenter,
+            float currentWaterY,
+            FloodBalanceData balance)
+        {
+            if (!balance.EnableLeviathanIslandTwist)
+            {
+                return;
+            }
+
+            if (!_leviathanSpawnedThisRound && phaseElapsedSec >= balance.LeviathanBreachTimeSec)
+            {
+                bool waterReady = mode == FloodGameMode.DrakkarWars || currentWaterY >= (FloodConstants.BuildDeckY - 0.25f);
+                if (waterReady)
+                {
+                    SpawnLeviathanServer(mode, arenaCenter, currentWaterY, balance);
+                }
+            }
+
+            if (_activeLeviathan == null)
+            {
+                return;
+            }
+
+            if (_leviathanAwakened && !_leviathanDiving)
+            {
+                _leviathanDiveCountdown -= dt;
+                if (_leviathanDiveCountdown <= 0f)
+                {
+                    _leviathanDiving = true;
+                    _leviathanCleanupTimer = LeviathanPostDiveCleanupSec;
+                    _activeLeviathan.Leave();
+                }
+            }
+            else if (_leviathanDiving)
+            {
+                _leviathanCleanupTimer -= dt;
+                if (_leviathanCleanupTimer <= 0f)
+                {
+                    DestroyNetworkedObject(_activeLeviathan.gameObject, _activeLeviathanNetView);
+                    _activeLeviathan = null;
+                    _activeLeviathanMineRock = null;
+                    _activeLeviathanNetView = null;
+                    _leviathanDiving = false;
+                }
+            }
+        }
+
+        private static void SpawnLeviathanServer(
+            FloodGameMode mode,
+            Vector3 arenaCenter,
+            float currentWaterY,
+            FloodBalanceData balance)
+        {
+            _leviathanSpawnedThisRound = true;
+            if (ZNetScene.instance == null)
+            {
+                return;
+            }
+
+            GameObject prefab = ZNetScene.instance.GetPrefab("Leviathan");
+            if (prefab == null)
+            {
+                Jotunn.Logger.LogWarning("[FloodNavalTwistsController] Missing vanilla 'Leviathan' prefab.");
+                return;
+            }
+
+            Vector3 spawnPos;
+            if (mode == FloodGameMode.DrakkarWars)
+            {
+                float angleRad = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
+                float radius = UnityEngine.Random.Range(35f, 50f);
+                spawnPos = new Vector3(
+                    arenaCenter.x + Mathf.Cos(angleRad) * radius,
+                    FloodConstants.SeaLevelY,
+                    arenaCenter.z + Mathf.Sin(angleRad) * radius);
+            }
+            else
+            {
+                spawnPos = new Vector3(arenaCenter.x, currentWaterY - 0.5f, arenaCenter.z);
+            }
+
+            GameObject go = UnityEngine.Object.Instantiate(prefab, spawnPos, Quaternion.Euler(0f, UnityEngine.Random.Range(0f, 360f), 0f));
+            if (go == null)
+            {
+                return;
+            }
+
+            Leviathan lev = go.GetComponent<Leviathan>();
+            ZNetView nview = go.GetComponent<ZNetView>();
+            if (nview != null && nview.IsValid())
+            {
+                ZDO zdo = nview.GetZDO();
+                if (zdo != null)
+                {
+                    zdo.Persistent = false;
+                    zdo.Set(FloodZdoKeys.RoundPiece, true);
+                    zdo.Set(FloodZdoKeys.Leviathan, true);
+                }
+            }
+
+            if (lev != null)
+            {
+                lev.m_hitReactionChance = 0f;
+                lev.m_leaveDelay = Math.Max(3, Mathf.RoundToInt(balance.LeviathanDiveDelaySec));
+            }
+
+            MineRock mineRock = lev != null && lev.m_mineRock != null
+                ? lev.m_mineRock
+                : go.GetComponentInChildren<MineRock>(true);
+
+            GameObject markerHost = mineRock != null ? mineRock.gameObject : go;
+            LeviathanBarnacleMarker marker = markerHost.GetComponent<LeviathanBarnacleMarker>();
+            if (marker == null)
+            {
+                marker = markerHost.AddComponent<LeviathanBarnacleMarker>();
+            }
+
+            marker.GoldBonus = balance.LeviathanBarnacleGoldBonus;
+
+            if (mineRock != null && mineRock.m_nview != null && mineRock.m_nview.IsValid())
+            {
+                ZDO rockZdo = mineRock.m_nview.GetZDO();
+                if (rockZdo != null)
+                {
+                    rockZdo.Persistent = false;
+                    rockZdo.Set(FloodZdoKeys.RoundPiece, true);
+                    rockZdo.Set(FloodZdoKeys.Leviathan, true);
+                }
+            }
+
+            _activeLeviathan = lev;
+            _activeLeviathanMineRock = mineRock;
+            _activeLeviathanNetView = nview;
+            _leviathanAwakened = false;
+            _leviathanDiving = false;
+
+            _broadcastBannerCallback?.Invoke(
+                "LEVIATHAN SURFACING!",
+                $"Mine barnacles for +{balance.LeviathanBarnacleGoldBonus}g & Basalt Bombs!",
+                "#FFA22A",
+                4.0f);
+        }
+
+        [HarmonyPatch(typeof(MineRock), nameof(MineRock.RPC_Hit), new[] { typeof(long), typeof(HitData), typeof(int) })]
+        [HarmonyPrefix]
+        private static void MineRock_RPC_Hit_Prefix(MineRock __instance, int hitAreaIndex, ref bool __state)
+        {
+            __state = IsMineRockHitAreaActive(__instance, hitAreaIndex);
+        }
+
+        [HarmonyPatch(typeof(MineRock), nameof(MineRock.RPC_Hit), new[] { typeof(long), typeof(HitData), typeof(int) })]
+        [HarmonyPostfix]
+        private static void MineRock_RPC_Hit_Postfix(
+            MineRock __instance,
+            long sender,
+            HitData hit,
+            int hitAreaIndex,
+            bool __state)
+        {
+            if (!FloodDamageFirewall.IsMatchActive ||
+                __instance == null ||
+                ZNet.instance == null ||
+                !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            if (!IsTrackedLeviathanMineRock(__instance))
+            {
+                return;
+            }
+
+            FloodBalanceData balance = FloodBalanceConfig.Current ?? new FloodBalanceData();
+
+            // First hit wakes the Leviathan and starts the deterministic dive countdown.
+            if (!_leviathanAwakened)
+            {
+                _leviathanAwakened = true;
+                _leviathanDiveCountdown = Mathf.Max(3f, balance.LeviathanDiveDelaySec);
+                int diveSec = Mathf.RoundToInt(_leviathanDiveCountdown);
+                _broadcastBannerCallback?.Invoke(
+                    $"THE LEVIATHAN AWAKENS — {diveSec}s UNTIL DIVE!",
+                    "Grab barnacles before it sinks beneath the waves!",
+                    "#FF7B29",
+                    4.0f);
+            }
+
+            // Detect barnacle node destruction (was active before RPC_Hit, inactive/destroyed after).
+            bool stillActive = IsMineRockHitAreaActive(__instance, hitAreaIndex);
+            if (__state && !stillActive)
+            {
+                int teamId = ResolveAttackerTeam(sender, hit);
+                if (teamId > 0)
+                {
+                    _awardTeamGoldAndBasaltCallback?.Invoke(teamId, balance.LeviathanBarnacleGoldBonus, 1);
+                }
+
+                if (!GUIManager.IsHeadless())
+                {
+                    Vector3 vfxPos = hit != null && hit.m_point.sqrMagnitude > 0.01f
+                        ? hit.m_point
+                        : __instance.transform.position;
+                    FloodSpatialAudioVfx.SpawnLocalEffect("sfx_coins_placed", vfxPos, Quaternion.identity, 3.0f);
+                }
+            }
+        }
+
+        private static bool IsTrackedLeviathanMineRock(MineRock rock)
+        {
+            if (rock == null)
+            {
+                return false;
+            }
+
+            if (_activeLeviathanMineRock != null && rock == _activeLeviathanMineRock)
+            {
+                return true;
+            }
+
+            if (rock.m_nview != null && rock.m_nview.IsValid())
+            {
+                ZDO zdo = rock.m_nview.GetZDO();
+                if (zdo != null && zdo.GetBool(FloodZdoKeys.Leviathan, false))
+                {
+                    return true;
+                }
+            }
+
+            Leviathan parent = rock.GetComponentInParent<Leviathan>();
+            return parent != null && _activeLeviathan != null && parent == _activeLeviathan;
+        }
+
+        private static bool IsMineRockHitAreaActive(MineRock rock, int hitAreaIndex)
+        {
+            if (rock == null || hitAreaIndex < 0)
+            {
+                return false;
+            }
+
+            Collider area = rock.GetHitArea(hitAreaIndex);
+            return area != null && area.gameObject != null && area.gameObject.activeSelf;
+        }
+
+        // -----------------------------------------------------------------
+        // Twist 2: CargoCrate Supply Flotsam
+        // -----------------------------------------------------------------
+
+        private static void TickFlotsamCratesServer(
+            float dt,
+            FloodGameMode mode,
+            Vector3 arenaCenter,
+            float currentWaterY,
+            FloodBalanceData balance)
+        {
+            if (!balance.EnableFlotsamAndGjallOvertime)
+            {
+                return;
+            }
+
+            float waterY = mode == FloodGameMode.DrakkarWars ? FloodConstants.SeaLevelY : currentWaterY;
+
+            // Prune destroyed crates & bob active sky-basin crates smoothly on the waterline.
+            for (int i = ActiveFlotsamCrates.Count - 1; i >= 0; i--)
+            {
+                ActiveFlotsamCrate crate = ActiveFlotsamCrates[i];
+                if (crate == null || crate.Root == null)
+                {
+                    ActiveFlotsamCrates.RemoveAt(i);
+                    continue;
+                }
+
+                if (crate.UseBuoyantBob)
+                {
+                    float bobY = waterY + 0.12f + Mathf.Sin((Time.time - crate.SpawnTime) * 2.2f + crate.CrateId) * 0.16f;
+                    Vector3 p = new Vector3(crate.BasePosition.x, bobY, crate.BasePosition.z);
+                    crate.Root.transform.position = p;
+                    if (crate.NetView != null && crate.NetView.IsValid())
+                    {
+                        ZDO zdo = crate.NetView.GetZDO();
+                        if (zdo != null)
+                        {
+                            zdo.SetPosition(p);
+                        }
+                    }
+                }
+            }
+
+            float interval = Mathf.Max(10f, balance.FlotsamSpawnIntervalSec);
+            _flotsamSpawnAccum += dt;
+            if (_flotsamSpawnAccum < interval)
+            {
+                return;
+            }
+
+            _flotsamSpawnAccum = 0f;
+            if (ActiveFlotsamCrates.Count >= MaxActiveFlotsamCrates)
+            {
+                return;
+            }
+
+            int spawnCount = ActiveFlotsamCrates.Count <= MaxActiveFlotsamCrates - 2 ? 2 : 1;
+            for (int i = 0; i < spawnCount; i++)
+            {
+                SpawnSingleFlotsamCrateServer(mode, arenaCenter, waterY);
+            }
+        }
+
+        private static void SpawnSingleFlotsamCrateServer(FloodGameMode mode, Vector3 arenaCenter, float waterY)
+        {
+            if (ZNetScene.instance == null)
+            {
+                return;
+            }
+
+            GameObject prefab = ZNetScene.instance.GetPrefab("barrell")
+                ?? ZNetScene.instance.GetPrefab("piece_chest_wood")
+                ?? ZNetScene.instance.GetPrefab("wood_stack");
+            if (prefab == null)
+            {
+                return;
+            }
+
+            float minRadius = mode == FloodGameMode.DrakkarWars ? 22f : 12f;
+            float maxRadius = mode == FloodGameMode.DrakkarWars ? 62f : 32f;
+            float angle = ((_flotsamSpawnSeq * 137.5f) % 360f) * Mathf.Deg2Rad;
+            float radius = Mathf.Lerp(minRadius, maxRadius, ((_flotsamSpawnSeq * 37) % 100) / 100f);
+            _flotsamSpawnSeq++;
+
+            Vector3 pos = new Vector3(
+                arenaCenter.x + Mathf.Cos(angle) * radius,
+                waterY + 0.15f,
+                arenaCenter.z + Mathf.Sin(angle) * radius);
+
+            GameObject go = UnityEngine.Object.Instantiate(prefab, pos, Quaternion.Euler(0f, angle * Mathf.Rad2Deg, 0f));
+            if (go == null)
+            {
+                return;
+            }
+
+            Rigidbody rb = go.GetComponent<Rigidbody>();
+            if (rb != null)
+            {
+                rb.isKinematic = true;
+            }
+
+            WearNTear wnt = go.GetComponent<WearNTear>();
+            if (wnt != null)
+            {
+                wnt.m_noSupportWear = true;
+                wnt.m_noRoofWear = true;
+            }
+
+            int crateId = _nextFlotsamCrateId++;
+            FlotsamCrateInteractable interactable = go.GetComponent<FlotsamCrateInteractable>();
+            if (interactable == null)
+            {
+                interactable = go.AddComponent<FlotsamCrateInteractable>();
+            }
+
+            interactable.CrateId = crateId;
+            interactable.IsClaimed = false;
+
+            ZNetView nview = go.GetComponent<ZNetView>();
+            ZDOID zdoId = ZDOID.None;
+            if (nview != null && nview.IsValid())
+            {
+                ZDO zdo = nview.GetZDO();
+                if (zdo != null)
+                {
+                    zdo.Persistent = false;
+                    zdo.Set(FloodZdoKeys.RoundPiece, true);
+                    zdo.Set(FloodZdoKeys.FlotsamCrate, true);
+                    zdoId = zdo.m_uid;
+                }
+            }
+
+            ActiveFlotsamCrates.Add(new ActiveFlotsamCrate
+            {
+                CrateId = crateId,
+                Root = go,
+                NetView = nview,
+                ZdoId = zdoId,
+                Interactable = interactable,
+                BasePosition = pos,
+                UseBuoyantBob = true,
+                SpawnTime = Time.time
+            });
+        }
+
+        internal static bool TryClaimFlotsamCrate(FlotsamCrateInteractable crate, Player player)
+        {
+            if (crate == null || crate.IsClaimed || player == null || player.IsDead())
+            {
+                return false;
+            }
+
+            // Server/listen-host claims directly; remote clients send a lightweight damage strike to
+            // route cleanly through Valheim's native RPC_Damage -> FloodDamageFirewall -> server award.
+            if (ZNet.instance != null && !ZNet.instance.IsServer())
+            {
+                crate.IsClaimed = true;
+                var proxyHit = new HitData();
+                proxyHit.m_damage.m_blunt = 10f;
+                proxyHit.m_point = crate.transform.position;
+                proxyHit.SetAttacker(player);
+
+                Destructible dest = crate.GetComponent<Destructible>();
+                if (dest != null)
+                {
+                    dest.Damage(proxyHit);
+                }
+                else
+                {
+                    WearNTear wnt = crate.GetComponent<WearNTear>();
+                    if (wnt != null)
+                    {
+                        wnt.Damage(proxyHit);
+                    }
+                }
+
+                PlayFlotsamSalvageVisuals(crate.transform.position);
+                return true;
+            }
+
+            ZNetView nview = crate.GetComponent<ZNetView>();
+            ZDO zdo = nview != null && nview.IsValid() ? nview.GetZDO() : null;
+            string peerId = FloodDamageFirewall.ResolvePeerIdByPlayer != null
+                ? FloodDamageFirewall.ResolvePeerIdByPlayer(player)
+                : FloodRpcBus.ResolveLocalPeerId();
+            long targetUid = ResolvePeerUidFromPlayer(player);
+
+            CompleteFlotsamClaimServer(zdo, crate.gameObject, targetUid, peerId, crate.transform.position);
+            return true;
+        }
+
+        internal static void HandleFlotsamCrateDamagedServer(
+            ZDO zdo,
+            long senderPeerUid,
+            string attackerPeerId,
+            Vector3 hitPoint)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || zdo == null)
+            {
+                return;
+            }
+
+            CompleteFlotsamClaimServer(zdo, null, senderPeerUid, attackerPeerId, hitPoint);
+        }
+
+        private static void CompleteFlotsamClaimServer(
+            ZDO zdo,
+            GameObject fallbackRoot,
+            long targetPeerUid,
+            string attackerPeerId,
+            Vector3 pos)
+        {
+            ActiveFlotsamCrate matched = null;
+            int matchedIdx = -1;
+            ZDOID uid = zdo != null ? zdo.m_uid : ZDOID.None;
+
+            for (int i = 0; i < ActiveFlotsamCrates.Count; i++)
+            {
+                ActiveFlotsamCrate c = ActiveFlotsamCrates[i];
+                if (c == null)
+                {
+                    continue;
+                }
+
+                if ((uid != ZDOID.None && c.ZdoId == uid) ||
+                    (fallbackRoot != null && c.Root == fallbackRoot))
+                {
+                    matched = c;
+                    matchedIdx = i;
+                    break;
+                }
+            }
+
+            if (matched != null && matched.Interactable != null && matched.Interactable.IsClaimed)
+            {
+                return;
+            }
+
+            if (matched != null && matched.Interactable != null)
+            {
+                matched.Interactable.IsClaimed = true;
+            }
+
+            int teamId = 0;
+            if (!string.IsNullOrEmpty(attackerPeerId) && FloodDamageFirewall.ResolvePlayerTeam != null)
+            {
+                teamId = FloodDamageFirewall.ResolvePlayerTeam(attackerPeerId);
+            }
+
+            if (teamId > 0)
+            {
+                _awardTeamGoldAndBasaltCallback?.Invoke(teamId, FlotsamGoldBonus, FlotsamBasaltBonus);
+            }
+
+            FloodRpcBus.SendGrantConsumableToPeer(targetPeerUid, "BombOoze", FlotsamOozeBombCount);
+
+            Vector3 effectPos = matched != null && matched.Root != null
+                ? matched.Root.transform.position
+                : pos;
+            PlayFlotsamSalvageVisuals(effectPos);
+
+            if (matched != null)
+            {
+                DestroyNetworkedObject(matched.Root, matched.NetView);
+                ActiveFlotsamCrates.RemoveAt(matchedIdx);
+            }
+            else if (zdo != null && ZDOMan.instance != null)
+            {
+                zdo.SetOwner(ZDOMan.GetSessionID());
+                ZDOMan.instance.DestroyZDO(zdo);
+            }
+        }
+
+        private static void PlayFlotsamSalvageVisuals(Vector3 pos)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            FloodSpatialAudioVfx.SpawnLocalEffect("vfx_water_splash", pos, Quaternion.identity, 3.0f);
+            FloodSpatialAudioVfx.SpawnLocalEffect("sfx_coins_placed", pos, Quaternion.identity, 3.0f);
+        }
+
+        // -----------------------------------------------------------------
+        // Twist 3: Gjall Airship Overtime
+        // -----------------------------------------------------------------
+
+        private static void TickOvertimeGjallsServer(
+            FloodGameMode mode,
+            bool isSuddenTideOvertime,
+            Vector3 arenaCenter,
+            float currentWaterY,
+            FloodBalanceData balance)
+        {
+            if (!balance.EnableFlotsamAndGjallOvertime ||
+                !isSuddenTideOvertime ||
+                _overtimeGjallsSpawned ||
+                balance.OvertimeGjallCount <= 0)
+            {
+                return;
+            }
+
+            _overtimeGjallsSpawned = true;
+            if (ZNetScene.instance == null)
+            {
+                return;
+            }
+
+            GameObject gjallPrefab = ZNetScene.instance.GetPrefab("Gjall");
+            if (gjallPrefab == null)
+            {
+                Jotunn.Logger.LogWarning("[FloodNavalTwistsController] Missing vanilla 'Gjall' prefab.");
+                return;
+            }
+
+            int count = Mathf.Clamp(balance.OvertimeGjallCount, 1, 6);
+            float baseY = mode == FloodGameMode.DrakkarWars ? FloodConstants.SeaLevelY : currentWaterY;
+
+            for (int i = 0; i < count; i++)
+            {
+                float signZ = (i % 2 == 0) ? 1f : -1f;
+                float offsetX = (i >= 2) ? (((i / 2) % 2 == 0 ? 1f : -1f) * 24f) : 0f;
+                Vector3 spawnPos = new Vector3(
+                    arenaCenter.x + offsetX,
+                    baseY + 26f,
+                    arenaCenter.z + (signZ * 35f));
+
+                GameObject go = UnityEngine.Object.Instantiate(gjallPrefab, spawnPos, Quaternion.identity);
+                if (go == null)
+                {
+                    continue;
+                }
+
+                Character ch = go.GetComponent<Character>();
+                if (ch != null)
+                {
+                    ch.m_faction = Character.Faction.Boss;
+                }
+
+                ZNetView nview = go.GetComponent<ZNetView>();
+                if (nview != null && nview.IsValid())
+                {
+                    ZDO zdo = nview.GetZDO();
+                    if (zdo != null)
+                    {
+                        zdo.Persistent = false;
+                        zdo.Set(FloodZdoKeys.RoundPiece, true);
+                        zdo.Set(FloodZdoKeys.OvertimeGjall, true);
+                    }
+                }
+
+                ActiveOvertimeGjalls.Add(new ActiveGjallEntry
+                {
+                    Root = go,
+                    NetView = nview
+                });
+            }
+
+            if (ActiveOvertimeGjalls.Count > 0)
+            {
+                _broadcastBannerCallback?.Invoke(
+                    "GJALL AIRSHIP OVERTIME!",
+                    "Hostile Gjalls descend on all remaining fleets!",
+                    "#FF4D4D",
+                    4.5f);
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // Twist 4: Odin's Dynamic Wind Squalls
+        // -----------------------------------------------------------------
+
+        private static void TickWindSquallsServer(float dt, FloodGameMode mode, FloodBalanceData balance)
+        {
+            if (!balance.EnableOdinWindSqualls || mode != FloodGameMode.DrakkarWars)
+            {
+                if (_windSquallActive)
+                {
+                    _windSquallActive = false;
+                    var reset = new FloodWindSquallData { ResetToVanilla = true };
+                    FloodRpcBus.BroadcastWindSquall(reset);
+                    ApplyWindSquallClient(reset);
+                }
+
+                return;
+            }
+
+            float interval = Mathf.Max(15f, balance.WindSquallIntervalSec);
+            float duration = Mathf.Max(5f, balance.WindSquallDurationSec);
+
+            if (!_windSquallActive)
+            {
+                _windSquallTimer += dt;
+
+                if (!_windSquallWarned && _windSquallTimer >= Mathf.Max(0f, interval - 5f))
+                {
+                    _windSquallWarned = true;
+                    _pendingSquallAngleDeg = ((_squallSequence * 115f) + 45f) % 360f;
+                    string compass = AngleToCompass(_pendingSquallAngleDeg);
+                    _broadcastBannerCallback?.Invoke(
+                        $"ODIN'S GALE APPROACHING FROM {compass} IN 5s!",
+                        "Brace sails and turn into the squall!",
+                        "#68D8FF",
+                        4.5f);
+                }
+
+                if (_windSquallTimer >= interval)
+                {
+                    _windSquallTimer = 0f;
+                    _windSquallWarned = false;
+                    _windSquallActive = true;
+                    _windSquallRemaining = duration;
+                    _squallSequence++;
+
+                    var squall = new FloodWindSquallData
+                    {
+                        AngleDeg = _pendingSquallAngleDeg,
+                        Intensity = Mathf.Clamp(balance.WindSquallGaleIntensity, 0.1f, 1.0f),
+                        DurationSec = duration,
+                        ResetToVanilla = false
+                    };
+
+                    FloodRpcBus.BroadcastWindSquall(squall);
+                    ApplyWindSquallClient(squall);
+                }
+            }
+            else
+            {
+                _windSquallRemaining -= dt;
+                if (_windSquallRemaining <= 0f)
+                {
+                    _windSquallActive = false;
+                    _windSquallRemaining = 0f;
+
+                    var reset = new FloodWindSquallData
+                    {
+                        AngleDeg = 0f,
+                        Intensity = 0f,
+                        DurationSec = 0f,
+                        ResetToVanilla = true
+                    };
+
+                    FloodRpcBus.BroadcastWindSquall(reset);
+                    ApplyWindSquallClient(reset);
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // Twist 5: Ashlands Boiling Scald Tide
+        // -----------------------------------------------------------------
+
+        private static void TickBoilingScaldTideServer(
+            float dt,
+            FloodGameMode mode,
+            bool isSuddenTideOvertime,
+            string activeBasinName,
+            float currentWaterY,
+            RaftStructuralGraph graph,
+            Action<int, float> applyStructureDamageCallback,
+            FloodBalanceData balance)
+        {
+            if (mode == FloodGameMode.DrakkarWars || graph == null || applyStructureDamageCallback == null)
+            {
+                return;
+            }
+
+            if (!BoilingTideRules.IsBoilingTideActive(balance.EnableBoilingScaldTide, activeBasinName, isSuddenTideOvertime))
+            {
+                return;
+            }
+
+            _boilingScaldAccum += dt;
+            if (_boilingScaldAccum < BoilingScaldTickIntervalSec)
+            {
+                return;
+            }
+
+            float tickDt = _boilingScaldAccum;
+            _boilingScaldAccum = 0f;
+
+            int vfxEmitted = 0;
+            for (int teamId = 1; teamId <= 4; teamId++)
+            {
+                List<RaftNode> nodes = graph.GetTeamNodes(teamId);
+                for (int i = 0; i < nodes.Count; i++)
+                {
+                    RaftNode node = nodes[i];
+                    if (node == null)
+                    {
+                        continue;
+                    }
+
+                    float dmg = BoilingTideRules.ComputeWaterlineScaldDamage(
+                        node.PrefabName,
+                        node.PosY,
+                        currentWaterY,
+                        balance.BoilingScaldHullDps,
+                        tickDt);
+
+                    if (dmg <= 0f)
+                    {
+                        continue;
+                    }
+
+                    applyStructureDamageCallback(node.PieceId, dmg);
+
+                    if (!GUIManager.IsHeadless() && vfxEmitted < 4)
+                    {
+                        vfxEmitted++;
+                        FloodSpatialAudioVfx.SpawnLocalEffect(
+                            "vfx_fire_addfuel",
+                            new Vector3(node.PosX, currentWaterY + 0.15f, node.PosZ),
+                            Quaternion.identity,
+                            2.2f);
+                    }
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // Client Marker & Radar Discovery + Helpers
+        // -----------------------------------------------------------------
+
+        private static void RefreshClientTwistMarkersAndPositions()
+        {
+            _clientHasLeviathan = false;
+            ClientCachedFlotsamPositions.Clear();
+
+            ZNetView[] views = UnityEngine.Object.FindObjectsByType<ZNetView>(FindObjectsSortMode.None);
+            if (views == null || views.Length == 0)
+            {
+                return;
+            }
+
+            int goldBonus = FloodBalanceConfig.Current != null
+                ? FloodBalanceConfig.Current.LeviathanBarnacleGoldBonus
+                : 125;
+
+            for (int i = 0; i < views.Length; i++)
+            {
+                ZNetView nview = views[i];
+                if (nview == null || !nview.IsValid())
+                {
+                    continue;
+                }
+
+                ZDO zdo = nview.GetZDO();
+                if (zdo == null)
+                {
+                    continue;
+                }
+
+                if (zdo.GetBool(FloodZdoKeys.Leviathan, false))
+                {
+                    _clientHasLeviathan = true;
+                    _clientLeviathanPos = nview.transform.position;
+
+                    Leviathan lev = nview.GetComponent<Leviathan>();
+                    GameObject host = lev != null && lev.m_mineRock != null ? lev.m_mineRock.gameObject : nview.gameObject;
+                    LeviathanBarnacleMarker marker = host.GetComponent<LeviathanBarnacleMarker>();
+                    if (marker == null)
+                    {
+                        marker = host.AddComponent<LeviathanBarnacleMarker>();
+                    }
+
+                    marker.GoldBonus = goldBonus;
+                }
+                else if (zdo.GetBool(FloodZdoKeys.FlotsamCrate, false))
+                {
+                    ClientCachedFlotsamPositions.Add(nview.transform.position);
+
+                    FlotsamCrateInteractable interactable = nview.GetComponent<FlotsamCrateInteractable>();
+                    if (interactable == null)
+                    {
+                        interactable = nview.gameObject.AddComponent<FlotsamCrateInteractable>();
+                        interactable.IsClaimed = false;
+                    }
+                }
+            }
+        }
+
+        private static int ResolveAttackerTeam(long senderPeerUid, HitData hit)
+        {
+            if (FloodDamageFirewall.ResolvePlayerTeam == null)
+            {
+                return 0;
+            }
+
+            if (hit != null && hit.GetAttacker() is Player player)
+            {
+                string peerId = FloodDamageFirewall.ResolvePeerIdByPlayer != null
+                    ? FloodDamageFirewall.ResolvePeerIdByPlayer(player)
+                    : string.Empty;
+                if (!string.IsNullOrEmpty(peerId))
+                {
+                    int byPlayer = FloodDamageFirewall.ResolvePlayerTeam(peerId);
+                    if (byPlayer > 0)
+                    {
+                        return byPlayer;
+                    }
+                }
+            }
+
+            string senderPeerId = FloodRpcBus.ResolvePeerIdFromSender(senderPeerUid);
+            return string.IsNullOrEmpty(senderPeerId) ? 0 : FloodDamageFirewall.ResolvePlayerTeam(senderPeerId);
+        }
+
+        private static long ResolvePeerUidFromPlayer(Player player)
+        {
+            if (player == null)
+            {
+                return 0L;
+            }
+
+            if (player == Player.m_localPlayer)
+            {
+                return 0L;
+            }
+
+            ZNet znet = ZNet.instance;
+            if (znet != null)
+            {
+                ZDOID charId = player.GetZDOID();
+                List<ZNetPeer> peers = znet.GetPeers();
+                if (peers != null)
+                {
+                    for (int i = 0; i < peers.Count; i++)
+                    {
+                        ZNetPeer peer = peers[i];
+                        if (peer != null && peer.m_characterID == charId)
+                        {
+                            return peer.m_uid;
+                        }
+                    }
+                }
+            }
+
+            return 0L;
+        }
+
+        private static string AngleToCompass(float angleDeg)
+        {
+            float normalized = ((angleDeg % 360f) + 360f) % 360f;
+            if (normalized >= 337.5f || normalized < 22.5f) return "N";
+            if (normalized < 67.5f) return "NE";
+            if (normalized < 112.5f) return "E";
+            if (normalized < 157.5f) return "SE";
+            if (normalized < 202.5f) return "S";
+            if (normalized < 247.5f) return "SW";
+            if (normalized < 292.5f) return "W";
+            return "NW";
+        }
+
+        private static void DestroyNetworkedObject(GameObject go, ZNetView nview)
+        {
+            if (nview != null && nview.IsValid())
+            {
+                ZDO zdo = nview.GetZDO();
+                if (zdo != null && ZDOMan.instance != null)
+                {
+                    zdo.SetOwner(ZDOMan.GetSessionID());
+                    ZDOMan.instance.DestroyZDO(zdo);
+                    return;
+                }
+            }
+
+            if (go != null)
+            {
+                if (ZNetScene.instance != null)
+                {
+                    ZNetScene.instance.Destroy(go);
+                }
+                else
+                {
+                    UnityEngine.Object.Destroy(go);
+                }
+            }
+        }
+    }
+}

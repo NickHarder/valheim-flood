@@ -55,7 +55,7 @@ namespace ValheimFlood.Core
     {
         public const string PluginGuid = "com.nharder.valheimflood";
         public const string PluginName = "ValheimFlood";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.1.0";
 
         public const string CrossModMutexKey = "ValheimPartyMods.ActiveGamemode";
         public const string CrossModMutexToken = "Flood";
@@ -91,6 +91,10 @@ namespace ValheimFlood.Core
         public const string ShipTeam = "vf_ship_team";
         public const string ShipCatapult = "vf_ship_catapult";
         public const string PowderKeg = "vf_powder_keg";
+        public const string Leviathan = "vf_leviathan";
+        public const string FlotsamCrate = "vf_flotsam_crate";
+        public const string OvertimeGjall = "vf_overtime_gjall";
+        public const string YardarmGrapple = "vf_yardarm_grapple";
 
         public static readonly string[] AllAllowedKeys =
         {
@@ -103,7 +107,11 @@ namespace ValheimFlood.Core
             BasaltPad,
             ShipTeam,
             ShipCatapult,
-            PowderKeg
+            PowderKeg,
+            Leviathan,
+            FlotsamCrate,
+            OvertimeGjall,
+            YardarmGrapple
         };
 
         public static bool IsAllowedKey(string key)
@@ -139,6 +147,15 @@ namespace ValheimFlood.Core
         public const string HostCommandReq = "VF_HostCommandReq";
         public const string ScoreboardSync = "VF_ScoreboardSync";
         public const string BalanceSync = "VF_BalanceSync";
+        public const string RegisterPieceReq = "VF_RegisterPieceReq";
+        public const string DismantlePieceReq = "VF_DismantlePieceReq";
+        public const string GrantConsumable = "VF_GrantConsumable";
+        public const string BotSync = "VF_BotSync";
+        public const string StarterRaftReq = "VF_StarterRaftReq";
+        public const string MatchAwardsSync = "VF_MatchAwardsSync";
+        public const string CustomBasinSync = "VF_CustomBasinSync";
+        public const string WindSquallSync = "VF_WindSquallSync";
+        public const string PhaseBanner = "VF_PhaseBanner";
     }
 
     /// <summary>

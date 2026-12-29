@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimFlood.Arena;
+using ValheimFlood.Audio;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
 using ValheimFlood.Match;
@@ -11,19 +13,36 @@ namespace ValheimFlood.UI
 {
     /// <summary>
     /// [F7] Zero-console 1-click Host Control Panel IMGUI modal (guarded by !GUIManager.IsHeadless()).
-    /// Supports Mode picker, Sky Basin / Ship Class picker, AI Bot stepper (0..3),
-    /// Balance Profile selector (classic_default, turbo_chaos, ironclad_siege + saved profiles),
-    /// live Balance steppers (Build sec, Fight sec, Water DPS, Starting Gold), Start/Skip/Stop controls,
-    /// and a live cross-mod mutex status banner.
+    /// Supports Mode picker, dynamic Sky Basin picker (built-in + custom captured harbors),
+    /// "Capture Nearby Harbor" UI authoring, Ship Class picker, AI Bot stepper (0..3),
+    /// Balance Profile selector, live Balance steppers, Valheim 1.0 Twists & Polish 1-click toggles,
+    /// Start/Skip/Stop controls, and a live cross-mod mutex status banner.
     /// </summary>
     public static class FloodHostMenuModal
     {
-        private static readonly string[] BuiltInBasins =
-        {
-            "MeadhallBasin",
-            "DvergrAtoll",
-            "AshlandsCaldera"
-        };
+        // Cached static GUILayoutOption arrays for near-zero GC
+        private static readonly GUILayoutOption[] OptNone = Array.Empty<GUILayoutOption>();
+        private static readonly GUILayoutOption[] OptCloseButton = { GUILayout.Width(104f), GUILayout.Height(28f) };
+        private static readonly GUILayoutOption[] OptScrollExpand = { GUILayout.ExpandHeight(true) };
+        private static readonly GUILayoutOption[] OptModeButton = { GUILayout.Height(32f) };
+        private static readonly GUILayoutOption[] OptBasinButton = { GUILayout.Height(30f) };
+        private static readonly GUILayoutOption[] OptStepBtn26 = { GUILayout.Width(34f), GUILayout.Height(26f) };
+        private static readonly GUILayoutOption[] OptStepBtn24 = { GUILayout.Width(34f), GUILayout.Height(24f) };
+        private static readonly GUILayoutOption[] OptStepBtn28 = { GUILayout.Width(34f), GUILayout.Height(28f) };
+        private static readonly GUILayoutOption[] OptWidth42 = { GUILayout.Width(42f) };
+        private static readonly GUILayoutOption[] OptWidth54 = { GUILayout.Width(54f) };
+        private static readonly GUILayoutOption[] OptWidth96 = { GUILayout.Width(96f) };
+        private static readonly GUILayoutOption[] OptWidth130 = { GUILayout.Width(130f) };
+        private static readonly GUILayoutOption[] OptWidth190 = { GUILayout.Width(190f) };
+        private static readonly GUILayoutOption[] OptWidth220 = { GUILayout.Width(220f) };
+        private static readonly GUILayoutOption[] OptWidth240 = { GUILayout.Width(240f) };
+        private static readonly GUILayoutOption[] OptLoadProfileBtn = { GUILayout.Width(118f), GUILayout.Height(28f) };
+        private static readonly GUILayoutOption[] OptSaveProfileBtn = { GUILayout.Width(86f), GUILayout.Height(28f) };
+        private static readonly GUILayoutOption[] OptSaveProfileInput = { GUILayout.Width(150f), GUILayout.Height(26f) };
+        private static readonly GUILayoutOption[] OptCaptureInput = { GUILayout.Width(160f), GUILayout.Height(26f) };
+        private static readonly GUILayoutOption[] OptCaptureBtn = { GUILayout.Width(96f), GUILayout.Height(28f) };
+        private static readonly GUILayoutOption[] OptToggleCol = { GUILayout.Width(385f), GUILayout.Height(24f) };
+        private static readonly GUILayoutOption[] OptFooterAction = { GUILayout.Height(38f) };
 
         private static bool _isOpen;
         private static bool _isBlockingInput;
@@ -35,6 +54,14 @@ namespace ValheimFlood.UI
         private static string _selectedBasin = "MeadhallBasin";
         private static FloodShipClass _selectedShip = FloodShipClass.Drakkar;
         private static int _selectedBotCount = 2;
+
+        // Discovered basins (built-in + custom captured)
+        private static string[] _availableBasins = FloodBasinManager.BuiltInBasinNames;
+
+        // Capture Nearby Harbor state
+        private static string _captureHarborName = "MyHarbor";
+        private static float _captureRadius = 36f;
+        private static bool _captureAutoClearBays = true;
 
         // Profile selector state
         private static List<string> _profiles = new List<string>();
@@ -66,6 +93,7 @@ namespace ValheimFlood.UI
         private static GUIStyle _headerStyle;
         private static GUIStyle _bodyStyle;
         private static GUIStyle _subStyle;
+        private static GUIStyle _toggleStyle;
         private static GUIStyle _btnStyle;
         private static GUIStyle _btnSelectedStyle;
         private static GUIStyle _btnStartStyle;
@@ -108,6 +136,7 @@ namespace ValheimFlood.UI
 
             EnsureDefaultsLoaded();
             RefreshProfiles();
+            RefreshAvailableBasins();
             _isOpen = true;
             SetInputBlocked(true);
         }
@@ -123,6 +152,14 @@ namespace ValheimFlood.UI
             _feedbackText = message ?? string.Empty;
             _feedbackOk = isSuccess;
             _feedbackUntilTime = Time.unscaledTime + 4.5f;
+        }
+
+        public static void RefreshAvailableBasins()
+        {
+            string[] discovered = FloodBasinManager.ListAvailableBasins();
+            _availableBasins = discovered != null && discovered.Length > 0
+                ? discovered
+                : FloodBasinManager.BuiltInBasinNames;
         }
 
         public static void Dispose()
@@ -152,21 +189,23 @@ namespace ValheimFlood.UI
             EnsureStyles();
             EnsureDefaultsLoaded();
 
-            float width = Mathf.Min(860f, Screen.width - 48f);
-            float height = Mathf.Min(680f, Screen.height - 48f);
+            float width = Mathf.Min(880f, Screen.width - 48f);
+            float height = Mathf.Min(700f, Screen.height - 48f);
             float x = (Screen.width - width) * 0.5f;
             float y = (Screen.height - height) * 0.5f;
 
             GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
 
             // Header bar
-            GUILayout.BeginHorizontal();
+            GUILayout.BeginHorizontal(OptNone);
             GUILayout.Label(
-                "<color=#FFD466><b>VALHEIM FLOOD v1.0.0 — HOST CONTROL PANEL</b></color>  <size=12><color=#C0C8D0>[F7]</color></size>",
-                _titleStyle);
+                "<color=#FFD466><b>VALHEIM FLOOD v1.1.0 — HOST CONTROL PANEL</b></color>  <size=12><color=#C0C8D0>[F7]</color></size>",
+                _titleStyle,
+                OptNone);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Close [Esc]", _btnStyle, GUILayout.Width(104f), GUILayout.Height(28f)))
+            if (GUILayout.Button("Close [Esc]", _btnStyle, OptCloseButton))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 Close();
             }
             GUILayout.EndHorizontal();
@@ -180,18 +219,18 @@ namespace ValheimFlood.UI
             {
                 GUILayout.Space(4f);
                 string hex = _feedbackOk ? "#72FF8C" : "#FF6E5E";
-                GUILayout.Label($"<color={hex}><b>Status:</b> {_feedbackText}</color>", _bodyStyle);
+                GUILayout.Label($"<color={hex}><b>Status:</b> {_feedbackText}</color>", _bodyStyle, OptNone);
             }
 
             GUILayout.Space(6f);
 
-            _scrollPos = GUILayout.BeginScrollView(_scrollPos, GUILayout.ExpandHeight(true));
+            _scrollPos = GUILayout.BeginScrollView(_scrollPos, OptScrollExpand);
 
             // Section 1: Mode Picker
-            GUILayout.BeginVertical(_sectionStyle);
-            GUILayout.Label("<color=#FFD466><b>1. GAME MODE</b></color>", _headerStyle);
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
+            GUILayout.Label("<color=#FFD466><b>1. GAME MODE</b></color>", _headerStyle, OptNone);
             GUILayout.Space(4f);
-            GUILayout.BeginHorizontal();
+            GUILayout.BeginHorizontal(OptNone);
             DrawModeButton("Classic Flood", FloodGameMode.ClassicFlood);
             DrawModeButton("Team Flood", FloodGameMode.TeamFlood);
             DrawModeButton("Drakkar Wars", FloodGameMode.DrakkarWars);
@@ -201,55 +240,55 @@ namespace ValheimFlood.UI
 
             GUILayout.Space(6f);
 
-            // Section 2: Arena / Ship Class & AI Bots
-            GUILayout.BeginVertical(_sectionStyle);
+            // Section 2: Arena / Ship Class, Capture Nearby Harbor, & AI Bots
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
             if (_selectedMode == FloodGameMode.DrakkarWars)
             {
-                GUILayout.Label("<color=#FFD466><b>2. WARSHIP CLASS (NW Deep Ocean)</b></color>", _headerStyle);
+                GUILayout.Label("<color=#FFD466><b>2. WARSHIP CLASS (NW Deep Ocean)</b></color>", _headerStyle, OptNone);
                 GUILayout.Space(4f);
-                GUILayout.BeginHorizontal();
+                GUILayout.BeginHorizontal(OptNone);
                 DrawShipButton("Drakkar (Ashlands Warship)", FloodShipClass.Drakkar);
                 DrawShipButton("Karve (Agile Skirmisher)", FloodShipClass.Karve);
                 GUILayout.EndHorizontal();
             }
             else
             {
-                GUILayout.Label("<color=#FFD466><b>2. SKY BASIN ARENA (-4096, 5600, 4096)</b></color>", _headerStyle);
+                GUILayout.Label("<color=#FFD466><b>2. SKY BASIN ARENA (-4096, 5600, 4096) — BUILT-IN &amp; CAPTURED HARBORS</b></color>", _headerStyle, OptNone);
                 GUILayout.Space(4f);
-                GUILayout.BeginHorizontal();
-                for (int i = 0; i < BuiltInBasins.Length; i++)
-                {
-                    DrawBasinButton(BuiltInBasins[i]);
-                }
-                GUILayout.EndHorizontal();
+                DrawBasinPickerGrid();
+
+                GUILayout.Space(8f);
+                DrawCaptureNearbyHarborRow();
             }
 
             GUILayout.Space(6f);
 
             // AI Bot Count Stepper (0..3)
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("<color=#DDE4EC><b>Practice AI Rival Bots (0–3):</b></color>", _bodyStyle, GUILayout.Width(220f));
-            if (GUILayout.Button("-", _btnStyle, GUILayout.Width(34f), GUILayout.Height(26f)))
+            GUILayout.BeginHorizontal(OptNone);
+            GUILayout.Label("<color=#DDE4EC><b>Practice AI Rival Bots (0–3):</b></color>", _bodyStyle, OptWidth220);
+            if (GUILayout.Button("-", _btnStyle, OptStepBtn26))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 _selectedBotCount = Mathf.Clamp(_selectedBotCount - 1, 0, 3);
                 DispatchHostCommand("bots", _selectedBotCount.ToString(), string.Empty);
             }
-            GUILayout.Label($"<b>  {_selectedBotCount}  </b>", _bodyStyle, GUILayout.Width(42f));
-            if (GUILayout.Button("+", _btnStyle, GUILayout.Width(34f), GUILayout.Height(26f)))
+            GUILayout.Label($"<b>  {_selectedBotCount}  </b>", _bodyStyle, OptWidth42);
+            if (GUILayout.Button("+", _btnStyle, OptStepBtn26))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 _selectedBotCount = Mathf.Clamp(_selectedBotCount + 1, 0, 3);
                 DispatchHostCommand("bots", _selectedBotCount.ToString(), string.Empty);
             }
             GUILayout.FlexibleSpace();
-            GUILayout.Label("<color=#A6B2BE>Used in Practice Dockyard &amp; Solo Drakkar drills</color>", _subStyle);
+            GUILayout.Label("<color=#A6B2BE>Used in Practice Dockyard &amp; Solo Drakkar drills</color>", _subStyle, OptNone);
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
 
             GUILayout.Space(6f);
 
             // Section 3: Balance Profile Selector
-            GUILayout.BeginVertical(_sectionStyle);
-            GUILayout.Label("<color=#FFD466><b>3. BALANCE PROFILES</b></color>", _headerStyle);
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
+            GUILayout.Label("<color=#FFD466><b>3. BALANCE PROFILES</b></color>", _headerStyle, OptNone);
             GUILayout.Space(4f);
 
             if (_profiles.Count == 0)
@@ -261,29 +300,33 @@ namespace ValheimFlood.UI
                 ? _profiles[Mathf.Clamp(_selectedProfileIndex, 0, _profiles.Count - 1)]
                 : "classic_default";
 
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("<", _btnStyle, GUILayout.Width(34f), GUILayout.Height(28f)) && _profiles.Count > 0)
+            GUILayout.BeginHorizontal(OptNone);
+            if (GUILayout.Button("<", _btnStyle, OptStepBtn28) && _profiles.Count > 0)
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 _selectedProfileIndex = (_selectedProfileIndex - 1 + _profiles.Count) % _profiles.Count;
             }
 
-            GUILayout.Label($"<b>  {currentProfileName}  </b>", _bodyStyle, GUILayout.Width(190f));
+            GUILayout.Label($"<b>  {currentProfileName}  </b>", _bodyStyle, OptWidth190);
 
-            if (GUILayout.Button(">", _btnStyle, GUILayout.Width(34f), GUILayout.Height(28f)) && _profiles.Count > 0)
+            if (GUILayout.Button(">", _btnStyle, OptStepBtn28) && _profiles.Count > 0)
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 _selectedProfileIndex = (_selectedProfileIndex + 1) % _profiles.Count;
             }
 
-            if (GUILayout.Button("Load Profile", _btnSelectedStyle, GUILayout.Width(118f), GUILayout.Height(28f)))
+            if (GUILayout.Button("Load Profile", _btnSelectedStyle, OptLoadProfileBtn))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 DispatchHostCommand("profile", "load", currentProfileName);
                 SetFeedback($"Loaded balance profile '{currentProfileName}'.", true);
             }
 
             GUILayout.Space(12f);
-            _saveProfileInput = GUILayout.TextField(_saveProfileInput ?? string.Empty, 32, GUILayout.Width(150f), GUILayout.Height(26f));
-            if (GUILayout.Button("Save As", _btnStyle, GUILayout.Width(86f), GUILayout.Height(28f)))
+            _saveProfileInput = GUILayout.TextField(_saveProfileInput ?? string.Empty, 32, OptSaveProfileInput);
+            if (GUILayout.Button("Save As", _btnStyle, OptSaveProfileBtn))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 string clean = FloodProfileManager.SanitizeProfileName(_saveProfileInput);
                 if (string.IsNullOrEmpty(clean))
                 {
@@ -305,8 +348,8 @@ namespace ValheimFlood.UI
 
             // Section 4: Live Balance Steppers
             FloodBalanceData bal = FloodBalanceConfig.Current ?? new FloodBalanceData();
-            GUILayout.BeginVertical(_sectionStyle);
-            GUILayout.Label("<color=#FFD466><b>4. LIVE BALANCE TUNING</b></color>", _headerStyle);
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
+            GUILayout.Label("<color=#FFD466><b>4. LIVE BALANCE TUNING</b></color>", _headerStyle, OptNone);
             GUILayout.Space(4f);
 
             DrawBalanceFloatStepper(
@@ -347,17 +390,23 @@ namespace ValheimFlood.UI
 
             GUILayout.EndVertical();
 
+            GUILayout.Space(6f);
+
+            // Section 5: Valheim 1.0 Twists & Polish (Track 3 & 4 Mutators)
+            DrawTwistsAndPolishSection(bal);
+
             GUILayout.EndScrollView();
 
             GUILayout.Space(8f);
 
             // Primary Action Footer
             bool otherModActive = FloodCrossModMutex.IsOtherModActive(out _);
-            GUILayout.BeginHorizontal();
+            GUILayout.BeginHorizontal(OptNone);
 
             GUI.enabled = !otherModActive;
-            if (GUILayout.Button("START MATCH", _btnStartStyle, GUILayout.Height(38f)))
+            if (GUILayout.Button("START MATCH", _btnStartStyle, OptFooterAction))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 string arenaOrShip = _selectedMode == FloodGameMode.DrakkarWars
                     ? _selectedShip.ToString()
                     : _selectedBasin;
@@ -366,13 +415,15 @@ namespace ValheimFlood.UI
             }
             GUI.enabled = true;
 
-            if (GUILayout.Button("SKIP BUILD PHASE", _btnSkipStyle, GUILayout.Height(38f)))
+            if (GUILayout.Button("SKIP BUILD PHASE", _btnSkipStyle, OptFooterAction))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 DispatchHostCommand("skip", string.Empty, string.Empty);
             }
 
-            if (GUILayout.Button("STOP MATCH", _btnStopStyle, GUILayout.Height(38f)))
+            if (GUILayout.Button("STOP MATCH", _btnStopStyle, OptFooterAction))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 DispatchHostCommand("stop", string.Empty, string.Empty);
             }
 
@@ -381,35 +432,162 @@ namespace ValheimFlood.UI
             GUILayout.Space(4f);
             GUILayout.Label(
                 "<color=#9EA8B2>Hotkeys: [F7] Host Menu  |  [N] Haldor Shop  |  [O] Scoreboard  |  [P] Basalt Bomb / Plank Repair  |  Chat: /flood</color>",
-                _subStyle);
+                _subStyle,
+                OptNone);
 
             GUILayout.EndArea();
+        }
+
+        private static void DrawBasinPickerGrid()
+        {
+            string[] basins = _availableBasins != null && _availableBasins.Length > 0
+                ? _availableBasins
+                : FloodBasinManager.BuiltInBasinNames;
+
+            const int perRow = 3;
+            for (int i = 0; i < basins.Length; i += perRow)
+            {
+                GUILayout.BeginHorizontal(OptNone);
+                int end = Math.Min(basins.Length, i + perRow);
+                for (int j = i; j < end; j++)
+                {
+                    DrawBasinButton(basins[j]);
+                }
+                GUILayout.EndHorizontal();
+                if (end < basins.Length)
+                {
+                    GUILayout.Space(3f);
+                }
+            }
+        }
+
+        private static void DrawCaptureNearbyHarborRow()
+        {
+            GUILayout.Label("<color=#9CE0FF><b>Capture Nearby Harbor (Custom Sky Basin)</b></color>", _subStyle, OptNone);
+            GUILayout.Space(2f);
+
+            GUILayout.BeginHorizontal(OptNone);
+            _captureHarborName = GUILayout.TextField(_captureHarborName ?? string.Empty, 40, OptCaptureInput);
+            GUILayout.Space(8f);
+
+            GUILayout.Label("Radius:", _subStyle, OptWidth54);
+            if (GUILayout.Button("-", _btnStyle, OptStepBtn26))
+            {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
+                _captureRadius = Mathf.Clamp(_captureRadius - 2f, 20f, 46f);
+            }
+            GUILayout.Label($"<b> {_captureRadius:F0}m </b>", _bodyStyle, OptWidth54);
+            if (GUILayout.Button("+", _btnStyle, OptStepBtn26))
+            {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
+                _captureRadius = Mathf.Clamp(_captureRadius + 2f, 20f, 46f);
+            }
+
+            GUILayout.Space(10f);
+            _captureAutoClearBays = GUILayout.Toggle(_captureAutoClearBays, " Auto-Clear Bays", _toggleStyle, OptWidth130);
+
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("Capture", _btnSelectedStyle, OptCaptureBtn))
+            {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
+                string status = FloodStateMachine.ExecuteCaptureFromUi(_captureHarborName, _captureRadius, _captureAutoClearBays);
+                RefreshAvailableBasins();
+                bool ok = !string.IsNullOrEmpty(status) &&
+                          status.IndexOf("fail", StringComparison.OrdinalIgnoreCase) < 0 &&
+                          status.IndexOf("error", StringComparison.OrdinalIgnoreCase) < 0 &&
+                          status.IndexOf("cannot", StringComparison.OrdinalIgnoreCase) < 0;
+                SetFeedback(string.IsNullOrEmpty(status) ? "Capture command dispatched." : status, ok);
+            }
+            GUILayout.EndHorizontal();
+        }
+
+        private static void DrawTwistsAndPolishSection(FloodBalanceData bal)
+        {
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
+            GUILayout.Label("<color=#FFD466><b>5. VALHEIM 1.0 TWISTS &amp; POLISH</b></color>", _headerStyle, OptNone);
+            GUILayout.Space(4f);
+
+            // Row 1
+            GUILayout.BeginHorizontal(OptNone);
+            DrawMutatorToggle("Dynamic Music & Indoor Audio", bal.EnableDynamicMusicAndIndoorAudio,
+                v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableDynamicMusicAndIndoorAudio = v));
+            DrawMutatorToggle("Tactical Minimap Radar", bal.EnableTacticalMinimapRadar,
+                v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableTacticalMinimapRadar = v));
+            GUILayout.EndHorizontal();
+
+            // Row 2
+            GUILayout.BeginHorizontal(OptNone);
+            DrawMutatorToggle("Starter Raft Blueprints ([N] Shop)", bal.EnableStarterRaftBlueprints,
+                v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableStarterRaftBlueprints = v));
+            DrawMutatorToggle("Auto Life-Raft Safety Net (80g)", bal.EnableAutoLifeRaftSafetyNet,
+                v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableAutoLifeRaftSafetyNet = v));
+            GUILayout.EndHorizontal();
+
+            // Row 3
+            GUILayout.BeginHorizontal(OptNone);
+            DrawMutatorToggle("Leviathan Island Breach (Gold Barnacles)", bal.EnableLeviathanIslandTwist,
+                v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableLeviathanIslandTwist = v));
+            DrawMutatorToggle("Yardarm Grapple & Harpoon Winch", bal.EnableYardarmGrappleAndHarpoonWinch,
+                v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableYardarmGrappleAndHarpoonWinch = v));
+            GUILayout.EndHorizontal();
+
+            // Row 4
+            GUILayout.BeginHorizontal(OptNone);
+            DrawMutatorToggle("Maelstrom Whirlpool (Sudden Tide / Ocean)", bal.EnableMaelstromWhirlpool,
+                v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableMaelstromWhirlpool = v));
+            DrawMutatorToggle("Ashlands Boiling Scald Tide", bal.EnableBoilingScaldTide,
+                v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableBoilingScaldTide = v));
+            GUILayout.EndHorizontal();
+
+            // Row 5
+            GUILayout.BeginHorizontal(OptNone);
+            DrawMutatorToggle("Flotsam Crates & Gjall Overtime", bal.EnableFlotsamAndGjallOvertime,
+                v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableFlotsamAndGjallOvertime = v));
+            DrawMutatorToggle("Odin's Wind Squalls (Drakkar Wars)", bal.EnableOdinWindSqualls,
+                v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableOdinWindSqualls = v));
+            GUILayout.EndHorizontal();
+
+            GUILayout.EndVertical();
+        }
+
+        private static void DrawMutatorToggle(string label, bool current, Action<bool> onChanged)
+        {
+            bool next = GUILayout.Toggle(current, " " + label, _toggleStyle, OptToggleCol);
+            if (next != current)
+            {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
+                onChanged?.Invoke(next);
+                SetFeedback($"{label}: {(next ? "ENABLED" : "DISABLED")}", true);
+            }
         }
 
         private static void DrawMutexBanner()
         {
             if (FloodCrossModMutex.IsOtherModActive(out string otherMod))
             {
-                GUILayout.BeginHorizontal(_mutexWarnStyle);
+                GUILayout.BeginHorizontal(_mutexWarnStyle, OptNone);
                 GUILayout.Label(
                     $"<color=#FFD0B0><b>CROSS-MOD MUTEX BLOCKED:</b> '{otherMod}' currently holds ValheimPartyMods.ActiveGamemode. Stop '{otherMod}' before starting ValheimFlood.</color>",
-                    _bodyStyle);
+                    _bodyStyle,
+                    OptNone);
                 GUILayout.EndHorizontal();
             }
             else if (FloodCrossModMutex.IsOwnedByFlood() || FloodStateMachine.IsMatchActive)
             {
-                GUILayout.BeginHorizontal(_mutexActiveStyle);
+                GUILayout.BeginHorizontal(_mutexActiveStyle, OptNone);
                 GUILayout.Label(
                     $"<color=#C6FFD4><b>ACTIVE MATCH:</b> {FloodStateMachine.CurrentMode}  |  Phase: {FloodStateMachine.CurrentPhase}  |  Round {FloodStateMachine.CurrentRound}/{Math.Max(1, FloodStateMachine.MaxRounds)}  |  Arena: {FloodStateMachine.ActiveArenaOrShipLabel}</color>",
-                    _bodyStyle);
+                    _bodyStyle,
+                    OptNone);
                 GUILayout.EndHorizontal();
             }
             else
             {
-                GUILayout.BeginHorizontal(_mutexOkStyle);
+                GUILayout.BeginHorizontal(_mutexOkStyle, OptNone);
                 GUILayout.Label(
                     "<color=#C6DCFF><b>DORMANT &amp; READY:</b> Cross-mod mutex is clear. Survival world &amp; character snapshots are protected.</color>",
-                    _bodyStyle);
+                    _bodyStyle,
+                    OptNone);
                 GUILayout.EndHorizontal();
             }
         }
@@ -417,8 +595,9 @@ namespace ValheimFlood.UI
         private static void DrawModeButton(string label, FloodGameMode mode)
         {
             GUIStyle style = _selectedMode == mode ? _btnSelectedStyle : _btnStyle;
-            if (GUILayout.Button(_selectedMode == mode ? "★ " + label : label, style, GUILayout.Height(32f)))
+            if (GUILayout.Button(_selectedMode == mode ? "★ " + label : label, style, OptModeButton))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 _selectedMode = mode;
                 DispatchHostCommand("mode", mode.ToString(), string.Empty);
             }
@@ -428,8 +607,9 @@ namespace ValheimFlood.UI
         {
             bool selected = string.Equals(_selectedBasin, basinName, StringComparison.OrdinalIgnoreCase);
             GUIStyle style = selected ? _btnSelectedStyle : _btnStyle;
-            if (GUILayout.Button(selected ? "★ " + basinName : basinName, style, GUILayout.Height(30f)))
+            if (GUILayout.Button(selected ? "★ " + basinName : basinName, style, OptBasinButton))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 _selectedBasin = basinName;
                 DispatchHostCommand("basin", basinName, string.Empty);
             }
@@ -439,8 +619,9 @@ namespace ValheimFlood.UI
         {
             bool selected = _selectedShip == shipClass;
             GUIStyle style = selected ? _btnSelectedStyle : _btnStyle;
-            if (GUILayout.Button(selected ? "★ " + label : label, style, GUILayout.Height(30f)))
+            if (GUILayout.Button(selected ? "★ " + label : label, style, OptBasinButton))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 _selectedShip = shipClass;
                 DispatchHostCommand("ship", shipClass.ToString(), string.Empty);
             }
@@ -455,15 +636,17 @@ namespace ValheimFlood.UI
             float max,
             Action<float> onChanged)
         {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(label, _bodyStyle, GUILayout.Width(240f));
-            if (GUILayout.Button("-", _btnStyle, GUILayout.Width(34f), GUILayout.Height(24f)))
+            GUILayout.BeginHorizontal(OptNone);
+            GUILayout.Label(label, _bodyStyle, OptWidth240);
+            if (GUILayout.Button("-", _btnStyle, OptStepBtn24))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 onChanged(Mathf.Clamp(currentValue - step, min, max));
             }
-            GUILayout.Label($"<b>  {currentValue:F0}{unit}  </b>", _bodyStyle, GUILayout.Width(96f));
-            if (GUILayout.Button("+", _btnStyle, GUILayout.Width(34f), GUILayout.Height(24f)))
+            GUILayout.Label($"<b>  {currentValue:F0}{unit}  </b>", _bodyStyle, OptWidth96);
+            if (GUILayout.Button("+", _btnStyle, OptStepBtn24))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 onChanged(Mathf.Clamp(currentValue + step, min, max));
             }
             GUILayout.FlexibleSpace();
@@ -480,15 +663,17 @@ namespace ValheimFlood.UI
             int max,
             Action<int> onChanged)
         {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(label, _bodyStyle, GUILayout.Width(240f));
-            if (GUILayout.Button("-", _btnStyle, GUILayout.Width(34f), GUILayout.Height(24f)))
+            GUILayout.BeginHorizontal(OptNone);
+            GUILayout.Label(label, _bodyStyle, OptWidth240);
+            if (GUILayout.Button("-", _btnStyle, OptStepBtn24))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 onChanged(Mathf.Clamp(currentValue - step, min, max));
             }
-            GUILayout.Label($"<b>  {currentValue}{unit}  </b>", _bodyStyle, GUILayout.Width(96f));
-            if (GUILayout.Button("+", _btnStyle, GUILayout.Width(34f), GUILayout.Height(24f)))
+            GUILayout.Label($"<b>  {currentValue}{unit}  </b>", _bodyStyle, OptWidth96);
+            if (GUILayout.Button("+", _btnStyle, OptStepBtn24))
             {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 onChanged(Mathf.Clamp(currentValue + step, min, max));
             }
             GUILayout.FlexibleSpace();
@@ -503,27 +688,8 @@ namespace ValheimFlood.UI
                 return;
             }
 
-            if (ZNet.instance != null && ZNet.instance.IsServer())
-            {
-                FloodBalanceData next = (FloodBalanceConfig.Current ?? new FloodBalanceData()).Clone();
-                mutator(next);
-                if (FloodBalanceConfig.SaveToDisk(next, out string err))
-                {
-                    FloodRpcBus.BroadcastBalanceJson(FloodBalanceConfig.SerializeJson(FloodBalanceConfig.Current));
-                    SetFeedback("Updated live balance & synced to lobby.", true);
-                }
-                else
-                {
-                    SetFeedback($"Failed to save balance: {err}", false);
-                }
-            }
-            else
-            {
-                FloodBalanceData next = (FloodBalanceConfig.Current ?? new FloodBalanceData()).Clone();
-                mutator(next);
-                DispatchHostCommand("balance_json", FloodBalanceConfig.SerializeJson(next), string.Empty);
-                SetFeedback("Sent live balance update to server.", true);
-            }
+            FloodStateMachine.ApplyBalanceToggleFromHostMenu(mutator);
+            SetFeedback("Updated live balance & synced to lobby.", true);
         }
 
         private static void DispatchHostCommand(string cmd, string arg1, string arg2)
@@ -552,6 +718,7 @@ namespace ValheimFlood.UI
                 : "MeadhallBasin";
             _selectedShip = FloodConfig.DefaultShipClass != null ? FloodConfig.DefaultShipClass.Value : FloodShipClass.Drakkar;
             _selectedBotCount = FloodConfig.DefaultBotCount != null ? Mathf.Clamp(FloodConfig.DefaultBotCount.Value, 0, 3) : 2;
+            RefreshAvailableBasins();
         }
 
         private static void RefreshProfiles()
@@ -638,6 +805,15 @@ namespace ValheimFlood.UI
                 richText = true,
                 wordWrap = true,
                 normal = { textColor = new Color(0.82f, 0.85f, 0.88f, 1f) }
+            };
+
+            _toggleStyle = new GUIStyle(GUI.skin.toggle)
+            {
+                fontSize = 12,
+                normal = { textColor = new Color(0.92f, 0.95f, 0.98f, 1f) },
+                onNormal = { textColor = new Color(0.65f, 1.0f, 0.72f, 1f) },
+                hover = { textColor = Color.white },
+                onHover = { textColor = new Color(0.80f, 1.0f, 0.85f, 1f) }
             };
 
             _btnStyle = new GUIStyle(GUI.skin.button)

@@ -127,6 +127,7 @@ namespace ValheimFlood.Tests
             using var modAssembly = AssemblyDefinition.ReadAssembly(modPath, readerParams);
 
             var errors = new List<string>();
+            var verifiedTargetNames = new HashSet<string>(StringComparer.Ordinal);
             int verifiedHandlers = 0;
 
             foreach (var type in CollectAllTypes(modAssembly.MainModule))
@@ -213,6 +214,7 @@ namespace ValheimFlood.Tests
                     }
 
                     verifiedHandlers++;
+                    verifiedTargetNames.Add($"{targetType.Name}.{targetMethod.Name}");
 
                     if (isPrefix || isPostfix || isFinalizer)
                     {
@@ -248,7 +250,51 @@ namespace ValheimFlood.Tests
             }
 
             Assert.True(verifiedHandlers > 0, "Expected at least one verified [HarmonyPatch] handler in ValheimFlood.dll.");
+            Assert.Contains("Minimap.UpdateExplore", verifiedTargetNames);
+            Assert.Contains("AudioMan.SetIndoor", verifiedTargetNames);
+            Assert.Contains("Player.FixedUpdate", verifiedTargetNames);
+            Assert.Contains("Pathfinding.GetTilePos", verifiedTargetNames);
+            Assert.Contains("Pathfinding.IsUnderTerrain", verifiedTargetNames);
             Assert.True(errors.Count == 0, "Harmony patch verification failed:\n" + string.Join("\n", errors));
+        }
+
+        [Fact]
+        public void Valheim10_V11HookTargets_ExistInManagedAssemblies()
+        {
+            var (modPath, managedDir) = LocateArtifacts();
+            using var resolver = new ValheimAssemblyResolver(BuildResolverSearchDirs(modPath, managedDir));
+            var readerParams = new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false };
+            using var valheimAsm = AssemblyDefinition.ReadAssembly(Path.Combine(managedDir, "assembly_valheim.dll"), readerParams);
+
+            var requiredTargets = new (string TypeName, string MethodName)[]
+            {
+                ("Minimap", "UpdateExplore"),
+                ("Destructible", "RPC_Damage"),
+                ("Ship", "CustomFixedUpdate"),
+                ("AudioMan", "SetIndoor"),
+                ("Player", "FixedUpdate"),
+                ("Pathfinding", "GetTilePos"),
+                ("Pathfinding", "IsUnderTerrain")
+            };
+
+            var missing = new List<string>();
+            foreach (var (typeName, methodName) in requiredTargets)
+            {
+                TypeDefinition? td = valheimAsm.MainModule.GetType(typeName);
+                if (td == null)
+                {
+                    missing.Add($"Type '{typeName}' not found in assembly_valheim.dll.");
+                    continue;
+                }
+
+                var methods = FindMethodsInHierarchy(td, methodName);
+                if (methods.Count == 0)
+                {
+                    missing.Add($"Method '{typeName}.{methodName}' not found in assembly_valheim.dll.");
+                }
+            }
+
+            Assert.True(missing.Count == 0, "Missing Valheim 1.0 v1.1.0 hook targets:\n" + string.Join("\n", missing));
         }
 
         [Fact]
@@ -772,7 +818,7 @@ namespace ValheimFlood.Tests
             Assert.True(tomlMatch.Success, "Could not locate versionNumber in packaging/thunderstore.toml.");
             string tomlVer = tomlMatch.Groups[1].Value.Trim();
 
-            Assert.Equal("1.0.0", manifestVer);
+            Assert.Equal("1.1.0", manifestVer);
             Assert.Equal(manifestVer, csprojVer);
             Assert.Equal(manifestVer, pluginVer);
             Assert.Equal(manifestVer, tomlVer);

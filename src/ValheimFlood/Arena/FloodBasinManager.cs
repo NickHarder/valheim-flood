@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using BepInEx;
 using HarmonyLib;
+using Jotunn.Managers;
 using UnityEngine;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
@@ -42,6 +44,22 @@ namespace ValheimFlood.Arena
 
         private static readonly List<ZDOID> TrackedBasinZdoIds = new List<ZDOID>();
         private static readonly List<ZDOID> TrackedScaffoldZdoIds = new List<ZDOID>();
+        private static readonly Dictionary<string, string> RemoteCustomBasins =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly Color[] BuildBayTeamColors =
+        {
+            new Color(0.95f, 0.25f, 0.22f, 1f),
+            new Color(0.22f, 0.58f, 0.98f, 1f),
+            new Color(0.24f, 0.88f, 0.42f, 1f),
+            new Color(0.98f, 0.78f, 0.18f, 1f)
+        };
+
+        private static GameObject _cornerLanternRoot;
+        private static readonly List<Material> CornerLanternFallbackMaterials = new List<Material>();
+
+        public static string CustomBasinsDirectory =>
+            Path.Combine(Paths.ConfigPath, "ValheimFlood", "Basins");
 
         public static Vector3 BasinOrigin => new Vector3(
             FloodConfig.BasinCenterX != null ? FloodConfig.BasinCenterX.Value : FloodConstants.BasinCenterX,
@@ -91,6 +109,177 @@ namespace ValheimFlood.Arena
         {
             IsSkyBasinActive = active;
             ActiveBasinName = active ? (basinName ?? string.Empty) : string.Empty;
+
+            if (active)
+            {
+                DynamicWaterController.EnsureBasinSafetyFloor();
+            }
+            else
+            {
+                ClearBuildBayCornerLanterns();
+                DynamicWaterController.DestroyBasinSafetyFloor();
+            }
+        }
+
+        public static void RegisterRemoteCustomBasin(string name, string blueprintText)
+        {
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(blueprintText))
+            {
+                return;
+            }
+
+            string sanitized = BasinCaptureSerializer.SanitizeBasinName(name);
+            RemoteCustomBasins[sanitized] = blueprintText;
+        }
+
+        public static void ClearRemoteCustomBasins()
+        {
+            RemoteCustomBasins.Clear();
+        }
+
+        public static string[] ListAvailableBasins()
+        {
+            var result = new List<string>(BuiltInBasinNames.Length + RemoteCustomBasins.Count + 8);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < BuiltInBasinNames.Length; i++)
+            {
+                if (seen.Add(BuiltInBasinNames[i]))
+                {
+                    result.Add(BuiltInBasinNames[i]);
+                }
+            }
+
+            try
+            {
+                string customDir = CustomBasinsDirectory;
+                if (Directory.Exists(customDir))
+                {
+                    string[] files = Directory.GetFiles(customDir, "*.blueprint", SearchOption.TopDirectoryOnly);
+                    Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        string fileName = Path.GetFileNameWithoutExtension(files[i]);
+                        if (!string.IsNullOrWhiteSpace(fileName) && seen.Add(fileName))
+                        {
+                            result.Add(fileName);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Jotunn.Logger.LogWarning($"[FloodBasinManager] Error scanning custom basins directory: {ex.Message}");
+            }
+
+            if (RemoteCustomBasins.Count > 0)
+            {
+                var remoteNames = new List<string>(RemoteCustomBasins.Keys);
+                remoteNames.Sort(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < remoteNames.Count; i++)
+                {
+                    if (seen.Add(remoteNames[i]))
+                    {
+                        result.Add(remoteNames[i]);
+                    }
+                }
+            }
+
+            return result.ToArray();
+        }
+
+        public static bool TryGetRawBlueprintText(string basinName, out string blueprintText)
+        {
+            blueprintText = string.Empty;
+            if (string.IsNullOrWhiteSpace(basinName))
+            {
+                return false;
+            }
+
+            string trimmed = basinName.Trim();
+            string sanitized = BasinCaptureSerializer.SanitizeBasinName(trimmed);
+
+            // 1. Remote synced custom basin cache (VF_CustomBasinSync)
+            if (RemoteCustomBasins.TryGetValue(trimmed, out string remoteRaw) && !string.IsNullOrWhiteSpace(remoteRaw))
+            {
+                blueprintText = remoteRaw;
+                return true;
+            }
+
+            if (!string.Equals(sanitized, trimmed, StringComparison.OrdinalIgnoreCase) &&
+                RemoteCustomBasins.TryGetValue(sanitized, out string remoteSanitized) &&
+                !string.IsNullOrWhiteSpace(remoteSanitized))
+            {
+                blueprintText = remoteSanitized;
+                return true;
+            }
+
+            // 2. External BepInEx/config/ValheimFlood/Basins/*.blueprint
+            try
+            {
+                string customDir = CustomBasinsDirectory;
+                if (Directory.Exists(customDir))
+                {
+                    string directPath = Path.Combine(customDir, trimmed + ".blueprint");
+                    if (File.Exists(directPath))
+                    {
+                        blueprintText = File.ReadAllText(directPath);
+                        if (!string.IsNullOrWhiteSpace(blueprintText))
+                        {
+                            return true;
+                        }
+                    }
+
+                    string[] files = Directory.GetFiles(customDir, "*.blueprint", SearchOption.TopDirectoryOnly);
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        string fileBase = Path.GetFileNameWithoutExtension(files[i]);
+                        if (string.Equals(fileBase, trimmed, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(fileBase, sanitized, StringComparison.OrdinalIgnoreCase))
+                        {
+                            blueprintText = File.ReadAllText(files[i]);
+                            if (!string.IsNullOrWhiteSpace(blueprintText))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Jotunn.Logger.LogWarning($"[FloodBasinManager] Failed reading custom basin '{trimmed}': {ex.Message}");
+            }
+
+            // 3. Embedded built-in Sky Basin resources
+            string builtInName = trimmed;
+            for (int i = 0; i < BuiltInBasinNames.Length; i++)
+            {
+                if (string.Equals(BuiltInBasinNames[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    builtInName = BuiltInBasinNames[i];
+                    break;
+                }
+            }
+
+            string embedded = LoadEmbeddedBlueprintText(builtInName);
+            if (!string.IsNullOrWhiteSpace(embedded))
+            {
+                blueprintText = embedded;
+                return true;
+            }
+
+            return false;
+        }
+
+        public static BasinBlueprintData LoadBasinBlueprint(string basinName)
+        {
+            if (!TryGetRawBlueprintText(basinName, out string text))
+            {
+                return null;
+            }
+
+            return BasinBlueprintParser.Parse(text, basinName);
         }
 
         public static string ResolveBasinName(string requestedName)
@@ -101,15 +290,104 @@ namespace ValheimFlood.Arena
             }
 
             string trimmed = requestedName.Trim();
-            for (int i = 0; i < BuiltInBasinNames.Length; i++)
+            string[] available = ListAvailableBasins();
+            for (int i = 0; i < available.Length; i++)
             {
-                if (string.Equals(BuiltInBasinNames[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(available[i], trimmed, StringComparison.OrdinalIgnoreCase))
                 {
-                    return BuiltInBasinNames[i];
+                    return available[i];
                 }
             }
 
             return BuiltInBasinNames[0];
+        }
+
+        public static void SpawnBuildBayCornerLanterns(int activeTeamCount)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            ClearBuildBayCornerLanterns();
+
+            int bayCount = activeTeamCount <= 0 ? 4 : Mathf.Clamp(activeTeamCount, 1, 4);
+            _cornerLanternRoot = new GameObject("ValheimFlood_BayCornerLanterns");
+
+            GameObject lanternPrefab = ZNetScene.instance != null
+                ? (ZNetScene.instance.GetPrefab("piece_dvergr_lantern") ?? ZNetScene.instance.GetPrefab("piece_dvergr_wall_lantern"))
+                : null;
+
+            float halfExtent = BuildBayHalfExtent;
+            float lanternY = BasinOrigin.y + BuildDeckRelativeY + 0.25f;
+
+            GameObject stagingHolder = null;
+            if (lanternPrefab != null)
+            {
+                stagingHolder = new GameObject("ValheimFlood_LanternStaging");
+                stagingHolder.SetActive(false);
+            }
+
+            try
+            {
+                float[] signs = { -1f, 1f };
+                for (int bay = 1; bay <= bayCount; bay++)
+                {
+                    Vector3 bayCenter = GetBuildBayCenter(bay);
+                    Color teamColor = BuildBayTeamColors[(bay - 1) % BuildBayTeamColors.Length];
+
+                    for (int sx = 0; sx < signs.Length; sx++)
+                    {
+                        for (int sz = 0; sz < signs.Length; sz++)
+                        {
+                            Vector3 cornerPos = new Vector3(
+                                bayCenter.x + signs[sx] * halfExtent,
+                                lanternY,
+                                bayCenter.z + signs[sz] * halfExtent);
+
+                            GameObject beacon = CreateCornerLanternVisual(
+                                lanternPrefab,
+                                stagingHolder,
+                                cornerPos,
+                                teamColor,
+                                bay,
+                                sx * 2 + sz + 1);
+
+                            if (beacon != null)
+                            {
+                                beacon.transform.SetParent(_cornerLanternRoot.transform, true);
+                                beacon.SetActive(true);
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (stagingHolder != null)
+                {
+                    UnityEngine.Object.Destroy(stagingHolder);
+                }
+            }
+        }
+
+        public static void ClearBuildBayCornerLanterns()
+        {
+            if (_cornerLanternRoot != null)
+            {
+                UnityEngine.Object.Destroy(_cornerLanternRoot);
+                _cornerLanternRoot = null;
+            }
+
+            for (int i = 0; i < CornerLanternFallbackMaterials.Count; i++)
+            {
+                if (CornerLanternFallbackMaterials[i] != null)
+                {
+                    UnityEngine.Object.Destroy(CornerLanternFallbackMaterials[i]);
+                }
+            }
+
+            CornerLanternFallbackMaterials.Clear();
         }
 
         public static bool SpawnBasinServer(string basinName)
@@ -120,14 +398,13 @@ namespace ValheimFlood.Arena
             }
 
             string resolvedName = ResolveBasinName(basinName);
-            string blueprintText = LoadEmbeddedBlueprintText(resolvedName);
-            if (string.IsNullOrWhiteSpace(blueprintText))
+            BasinBlueprintData blueprint = LoadBasinBlueprint(resolvedName);
+            if (blueprint == null)
             {
-                Jotunn.Logger.LogError($"[FloodBasinManager] Embedded blueprint resource not found for '{resolvedName}'.");
+                Jotunn.Logger.LogError($"[FloodBasinManager] Blueprint not found for '{resolvedName}'.");
                 return false;
             }
 
-            BasinBlueprintData blueprint = BasinBlueprintParser.Parse(blueprintText, resolvedName);
             if (!BasinBlueprintParser.ValidateBlueprint(blueprint, out List<string> errors))
             {
                 Jotunn.Logger.LogError(
@@ -194,6 +471,9 @@ namespace ValheimFlood.Arena
             IsSkyBasinActive = true;
             ActiveBasinName = resolvedName;
 
+            DynamicWaterController.EnsureBasinSafetyFloor();
+            SkyArenaPathfindingPatches.PokeArenaNavMesh(origin);
+
             Jotunn.Logger.LogInfo(
                 $"[FloodBasinManager] Spawned Sky Basin '{resolvedName}' at {origin} " +
                 $"({spawnedStatic} static pieces, {spawnedScaffolds} dry-dock scaffold pieces).");
@@ -202,6 +482,8 @@ namespace ValheimFlood.Arena
 
         public static int DropDockScaffoldsServer()
         {
+            ClearBuildBayCornerLanterns();
+
             if (ZNet.instance == null || !ZNet.instance.IsServer() || ZDOMan.instance == null)
             {
                 return 0;
@@ -260,6 +542,8 @@ namespace ValheimFlood.Arena
             TrackedScaffoldZdoIds.Clear();
             IsSkyBasinActive = false;
             ActiveBasinName = string.Empty;
+            ClearBuildBayCornerLanterns();
+            DynamicWaterController.DestroyBasinSafetyFloor();
 
             if (ZNet.instance == null || !ZNet.instance.IsServer() || ZDOMan.instance == null)
             {
@@ -406,6 +690,141 @@ namespace ValheimFlood.Arena
             }
 
             return false;
+        }
+
+        private static GameObject CreateCornerLanternVisual(
+            GameObject lanternPrefab,
+            GameObject stagingHolder,
+            Vector3 cornerPos,
+            Color teamColor,
+            int bayIndex,
+            int cornerIndex)
+        {
+            GameObject beacon = null;
+
+            if (lanternPrefab != null && stagingHolder != null)
+            {
+                bool prevForceDisable = ZNetView.m_forceDisableInit;
+                ZNetView.m_forceDisableInit = true;
+                try
+                {
+                    beacon = UnityEngine.Object.Instantiate(lanternPrefab, cornerPos, Quaternion.identity, stagingHolder.transform);
+                }
+                finally
+                {
+                    ZNetView.m_forceDisableInit = prevForceDisable;
+                }
+
+                if (beacon != null)
+                {
+                    beacon.name = $"ValheimFlood_Bay{bayIndex}_Lantern_{cornerIndex}";
+                    StripVisualLanternComponents(beacon);
+                    TintLanternVisual(beacon, teamColor);
+                    return beacon;
+                }
+            }
+
+            beacon = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            beacon.name = $"ValheimFlood_Bay{bayIndex}_Beacon_{cornerIndex}";
+            beacon.transform.position = cornerPos + Vector3.up * 0.5f;
+            beacon.transform.localScale = new Vector3(0.45f, 1.15f, 0.45f);
+
+            Collider col = beacon.GetComponent<Collider>();
+            if (col != null)
+            {
+                UnityEngine.Object.Destroy(col);
+            }
+
+            Renderer renderer = beacon.GetComponent<Renderer>();
+            if (renderer != null)
+            {
+                Shader shader = Shader.Find("Standard") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+                if (shader != null)
+                {
+                    var mat = new Material(shader);
+                    mat.color = teamColor;
+                    if (mat.HasProperty("_EmissionColor"))
+                    {
+                        mat.EnableKeyword("_EMISSION");
+                        mat.SetColor("_EmissionColor", teamColor * 1.4f);
+                    }
+
+                    renderer.sharedMaterial = mat;
+                    CornerLanternFallbackMaterials.Add(mat);
+                }
+            }
+
+            Light fallbackLight = beacon.AddComponent<Light>();
+            fallbackLight.type = LightType.Point;
+            fallbackLight.color = teamColor;
+            fallbackLight.range = 6.5f;
+            fallbackLight.intensity = 1.6f;
+
+            return beacon;
+        }
+
+        private static void StripVisualLanternComponents(GameObject root)
+        {
+            DestroyComponentsImmediate<ZSyncTransform>(root);
+            DestroyComponentsImmediate<WearNTear>(root);
+            DestroyComponentsImmediate<Piece>(root);
+            DestroyComponentsImmediate<ZNetView>(root);
+            DestroyComponentsImmediate<Rigidbody>(root);
+            DestroyComponentsImmediate<Collider>(root);
+        }
+
+        private static void DestroyComponentsImmediate<T>(GameObject root) where T : Component
+        {
+            T[] components = root.GetComponentsInChildren<T>(true);
+            for (int i = 0; i < components.Length; i++)
+            {
+                if (components[i] != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(components[i]);
+                }
+            }
+        }
+
+        private static void TintLanternVisual(GameObject root, Color teamColor)
+        {
+            Light[] lights = root.GetComponentsInChildren<Light>(true);
+            if (lights != null && lights.Length > 0)
+            {
+                for (int i = 0; i < lights.Length; i++)
+                {
+                    if (lights[i] != null)
+                    {
+                        lights[i].color = teamColor;
+                    }
+                }
+            }
+            else
+            {
+                Light pointLight = root.AddComponent<Light>();
+                pointLight.type = LightType.Point;
+                pointLight.color = teamColor;
+                pointLight.range = 6.5f;
+                pointLight.intensity = 1.5f;
+            }
+
+            Renderer[] renderers = root.GetComponentsInChildren<Renderer>(true);
+            if (renderers != null && renderers.Length > 0)
+            {
+                var mpb = new MaterialPropertyBlock();
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Renderer r = renderers[i];
+                    if (r == null)
+                    {
+                        continue;
+                    }
+
+                    r.GetPropertyBlock(mpb);
+                    mpb.SetColor("_EmissionColor", teamColor * 1.35f);
+                    mpb.SetColor("_Color", Color.Lerp(Color.white, teamColor, 0.55f));
+                    r.SetPropertyBlock(mpb);
+                }
+            }
         }
 
         private static void ConfigureStaticPieceWear(GameObject go)

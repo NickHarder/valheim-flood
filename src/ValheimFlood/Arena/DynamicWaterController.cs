@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
 using ValheimFlood.Core;
@@ -6,7 +8,8 @@ using ValheimFlood.Core;
 namespace ValheimFlood.Arena
 {
     /// <summary>
-    /// Manages the Sky Basin rising tide elevation, temporary 8-second Basalt Bomb floating pads,
+    /// Manages the Sky Basin rising tide elevation, solid invisible safety floor collider,
+    /// native sky-altitude swimming via Player.SetLiquidLevel, kinematic [P] Basalt Bomb pads,
     /// client-side animated water plane visuals, and zero-ZDO circling visual Sea Serpents.
     /// All visual/mesh/shader creation is strictly gated behind !GUIManager.IsHeadless().
     /// </summary>
@@ -15,6 +18,9 @@ namespace ValheimFlood.Arena
         public const float DefaultBasaltPadLifetimeSec = 8.0f;
         public const float SuddenTideRiseRateMetersPerSec = 0.25f;
         private const float WaterPlaneSizeMeters = 92f;
+        private const float BasinHalfExtentXZ = 48f;
+        private const float DunkEventCooldownSec = 6.0f;
+        private const float DunkSerpentSteerDurationSec = 4.0f;
         private const int VisualSerpentCount = 2;
 
         private sealed class ActiveBasaltPad
@@ -26,11 +32,19 @@ namespace ValheimFlood.Arena
         private static readonly List<ActiveBasaltPad> ActiveBasaltPads = new List<ActiveBasaltPad>();
         private static readonly List<GameObject> VisualSerpents = new List<GameObject>();
 
+        private static GameObject _safetyFloor;
         private static GameObject _visualRoot;
         private static GameObject _waterPlane;
         private static Material _waterMaterial;
         private static float _visualClock;
         private static bool _serpentsSpawnAttempted;
+
+        private static bool _droveLocalLiquidLevel;
+        private static float _lastDunkEventTime = -999f;
+        private static int _localDunkCount;
+        private static int _serpentSteerIndex = -1;
+        private static Vector2 _serpentSteerTargetXZ;
+        private static float _serpentSteerUntilTime;
 
         public static float CurrentWaterY { get; private set; } = FloodConstants.DryWaterY;
 
@@ -40,6 +54,57 @@ namespace ValheimFlood.Arena
 
         public static float CurrentRiseRate { get; private set; }
 
+        public static bool IsSkySwimmingActive { get; set; }
+
+        public static bool IsBuildSafetyWarpActive { get; set; }
+
+        public static int LocalPlayerTeamIdForSafetyWarp { get; set; }
+
+        /// <summary>
+        /// Fired on the local client (rate-limited per 6.0s) when the local player dunks
+        /// below CurrentWaterY - 0.35m inside the Sky Basin: (closestSerpentPos, isRepeatOrLowHp).
+        /// </summary>
+        public static event Action<Vector3, bool> OnLocalPlayerDunkedInWater;
+
+        public static Vector3 GetWaterAudioPosition()
+        {
+            Vector3 origin = FloodBasinManager.BasinOrigin;
+            return new Vector3(origin.x, CurrentWaterY, origin.z);
+        }
+
+        public static void EnsureBasinSafetyFloor()
+        {
+            Vector3 origin = FloodBasinManager.BasinOrigin;
+            Vector3 floorPos = new Vector3(origin.x, origin.y - 0.5f, origin.z);
+
+            if (_safetyFloor == null)
+            {
+                _safetyFloor = new GameObject("ValheimFlood_BasinSafetyFloor");
+                int pieceLayer = LayerMask.NameToLayer("piece");
+                _safetyFloor.layer = pieceLayer >= 0 ? pieceLayer : 0;
+
+                BoxCollider box = _safetyFloor.AddComponent<BoxCollider>();
+                box.size = new Vector3(96f, 1.0f, 96f);
+                box.center = Vector3.zero;
+                box.isTrigger = false;
+            }
+
+            _safetyFloor.transform.SetPositionAndRotation(floorPos, Quaternion.identity);
+            if (!_safetyFloor.activeSelf)
+            {
+                _safetyFloor.SetActive(true);
+            }
+        }
+
+        public static void DestroyBasinSafetyFloor()
+        {
+            if (_safetyFloor != null)
+            {
+                UnityEngine.Object.Destroy(_safetyFloor);
+                _safetyFloor = null;
+            }
+        }
+
         public static void ResetToDry()
         {
             float dryY = FloodBasinManager.DryWaterWorldY;
@@ -47,6 +112,7 @@ namespace ValheimFlood.Arena
             TargetWaterY = dryY;
             CurrentRiseRate = 0f;
             IsFloodActive = false;
+            IsSkySwimmingActive = false;
 
             if (ZNet.instance != null && ZNet.instance.IsServer() && ZDOMan.instance != null && ActiveBasaltPads.Count > 0)
             {
@@ -67,7 +133,13 @@ namespace ValheimFlood.Arena
             }
 
             ActiveBasaltPads.Clear();
-            CleanupVisuals();
+            ResetLocalSwimmingAndDunkState();
+            DestroyWaterVisualObjectsOnly();
+
+            if (!FloodBasinManager.IsSkyBasinActive && !IsBuildSafetyWarpActive)
+            {
+                DestroyBasinSafetyFloor();
+            }
         }
 
         public static void BeginFloodRise(float targetY, float durationSec)
@@ -80,6 +152,7 @@ namespace ValheimFlood.Arena
 
             TargetWaterY = targetY;
             IsFloodActive = true;
+            EnsureBasinSafetyFloor();
 
             if (durationSec <= 0.01f)
             {
@@ -99,9 +172,18 @@ namespace ValheimFlood.Arena
             CurrentRiseRate = riseRate;
             IsFloodActive = floodActive;
 
-            if (!floodActive)
+            if (floodActive)
             {
-                CleanupVisuals();
+                EnsureBasinSafetyFloor();
+            }
+            else
+            {
+                ResetLocalSwimmingAndDunkState();
+                DestroyWaterVisualObjectsOnly();
+                if (!FloodBasinManager.IsSkyBasinActive && !IsBuildSafetyWarpActive)
+                {
+                    DestroyBasinSafetyFloor();
+                }
             }
         }
 
@@ -110,6 +192,11 @@ namespace ValheimFlood.Arena
             if (ZNet.instance == null || !ZNet.instance.IsServer() || dt <= 0f)
             {
                 return;
+            }
+
+            if (FloodBasinManager.IsSkyBasinActive || IsFloodActive)
+            {
+                EnsureBasinSafetyFloor();
             }
 
             if (IsFloodActive)
@@ -133,6 +220,7 @@ namespace ValheimFlood.Arena
             }
 
             TickBasaltPadsServer(dt);
+            PinTrackedBasaltPadsKinematic();
         }
 
         public static void TickClientVisuals(float dt)
@@ -142,11 +230,16 @@ namespace ValheimFlood.Arena
                 return;
             }
 
+            if (FloodBasinManager.IsSkyBasinActive || IsSkySwimmingActive || IsBuildSafetyWarpActive || IsFloodActive)
+            {
+                EnsureBasinSafetyFloor();
+            }
+
             if (!IsFloodActive)
             {
                 if (_visualRoot != null)
                 {
-                    CleanupVisuals();
+                    DestroyWaterVisualObjectsOnly();
                 }
 
                 return;
@@ -167,6 +260,7 @@ namespace ValheimFlood.Arena
             EnsureWaterVisuals();
             UpdateWaterPlaneVisual();
             UpdateVisualSerpents();
+            PinTrackedBasaltPadsKinematic();
         }
 
         public static bool IsPointSubmerged(Vector3 worldPos)
@@ -205,6 +299,13 @@ namespace ValheimFlood.Arena
                 wnt.m_noRoofWear = true;
             }
 
+            Rigidbody rb = go.GetComponent<Rigidbody>();
+            if (rb != null)
+            {
+                rb.isKinematic = true;
+                rb.useGravity = false;
+            }
+
             ZNetView znv = go.GetComponent<ZNetView>();
             if (znv == null || !znv.IsValid())
             {
@@ -234,6 +335,15 @@ namespace ValheimFlood.Arena
 
         public static void CleanupVisuals()
         {
+            IsSkySwimmingActive = false;
+            IsBuildSafetyWarpActive = false;
+            ResetLocalSwimmingAndDunkState();
+            DestroyWaterVisualObjectsOnly();
+            DestroyBasinSafetyFloor();
+        }
+
+        private static void DestroyWaterVisualObjectsOnly()
+        {
             VisualSerpents.Clear();
             _serpentsSpawnAttempted = false;
 
@@ -254,6 +364,30 @@ namespace ValheimFlood.Arena
                 UnityEngine.Object.Destroy(_waterMaterial);
                 _waterMaterial = null;
             }
+        }
+
+        private static void ResetLocalSwimmingAndDunkState()
+        {
+            if (_droveLocalLiquidLevel)
+            {
+                Player local = Player.m_localPlayer;
+                if (local != null)
+                {
+                    local.SetLiquidLevel(-10000f, LiquidType.Water, null);
+                }
+
+                _droveLocalLiquidLevel = false;
+            }
+
+            _lastDunkEventTime = -999f;
+            _localDunkCount = 0;
+            _serpentSteerIndex = -1;
+            _serpentSteerUntilTime = 0f;
+        }
+
+        private static float ComputeBasaltPadBob(uint zdoNumericId)
+        {
+            return Mathf.Sin(Time.time * 2.5f + (zdoNumericId % 31u)) * 0.08f;
         }
 
         private static void TickBasaltPadsServer(float dt)
@@ -291,8 +425,63 @@ namespace ValheimFlood.Arena
                 if (zdo.IsOwner())
                 {
                     Vector3 pos = zdo.GetPosition();
-                    float bob = Mathf.Sin(Time.time * 2.5f + i) * 0.08f;
+                    float bob = ComputeBasaltPadBob(zdo.m_uid.ID);
                     zdo.SetPosition(new Vector3(pos.x, CurrentWaterY + bob, pos.z));
+                }
+            }
+        }
+
+        private static void PinTrackedBasaltPadsKinematic()
+        {
+            if (ZNetScene.instance == null || ZNetScene.instance.m_instances == null)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<ZDO, ZNetView> kvp in ZNetScene.instance.m_instances)
+            {
+                ZDO zdo = kvp.Key;
+                ZNetView znv = kvp.Value;
+                if (zdo == null || !zdo.IsValid() || znv == null)
+                {
+                    continue;
+                }
+
+                if (!zdo.GetBool(FloodZdoKeys.BasaltPad, false))
+                {
+                    continue;
+                }
+
+                Rigidbody rb = znv.GetComponent<Rigidbody>();
+                if (rb != null)
+                {
+                    if (!rb.isKinematic)
+                    {
+                        rb.isKinematic = true;
+                    }
+
+                    if (rb.useGravity)
+                    {
+                        rb.useGravity = false;
+                    }
+                }
+
+                float targetY = CurrentWaterY + ComputeBasaltPadBob(zdo.m_uid.ID);
+                Vector3 pos = znv.transform.position;
+                if (Mathf.Abs(pos.y - targetY) > 0.001f)
+                {
+                    pos.y = targetY;
+                    znv.transform.position = pos;
+                }
+
+                if (zdo.IsOwner())
+                {
+                    Vector3 zPos = zdo.GetPosition();
+                    if (Mathf.Abs(zPos.y - targetY) > 0.001f)
+                    {
+                        zPos.y = targetY;
+                        zdo.SetPosition(zPos);
+                    }
                 }
             }
         }
@@ -481,6 +670,8 @@ namespace ValheimFlood.Arena
             Player local = Player.m_localPlayer;
             bool localSubmerged = local != null && IsPointSubmerged(local.transform.position);
 
+            bool steerActive = _serpentSteerIndex >= 0 && Time.time < _serpentSteerUntilTime;
+
             for (int i = 0; i < VisualSerpents.Count; i++)
             {
                 GameObject serpent = VisualSerpents[i];
@@ -501,7 +692,30 @@ namespace ValheimFlood.Arena
                 float dirSign = angularSpeed >= 0f ? 1f : -1f;
                 Vector3 tangent = new Vector3(-Mathf.Sin(angle) * dirSign, 0f, Mathf.Cos(angle) * dirSign);
 
-                if (localSubmerged && local != null)
+                if (steerActive && i == _serpentSteerIndex)
+                {
+                    Vector3 dunkTarget = new Vector3(_serpentSteerTargetXZ.x, y, _serpentSteerTargetXZ.y);
+                    Vector3 currentPos = serpent.transform.position;
+                    Vector3 toDunk = dunkTarget - currentPos;
+                    toDunk.y = 0f;
+                    float dist = toDunk.magnitude;
+                    if (dist > 4.5f)
+                    {
+                        Vector3 dir = toDunk / dist;
+                        float step = Mathf.Min(dist - 4.5f, 11f * Time.deltaTime);
+                        pos = new Vector3(currentPos.x + dir.x * step, y, currentPos.z + dir.z * step);
+                        tangent = dir;
+                    }
+                    else if (dist > 0.01f)
+                    {
+                        tangent = Vector3.Slerp(tangent.normalized, (toDunk / dist), 0.65f);
+                        pos = new Vector3(
+                            Mathf.Lerp(currentPos.x, dunkTarget.x + Mathf.Cos(_visualClock * 1.4f) * 4.5f, 2.5f * Time.deltaTime),
+                            y,
+                            Mathf.Lerp(currentPos.z, dunkTarget.z + Mathf.Sin(_visualClock * 1.4f) * 4.5f, 2.5f * Time.deltaTime));
+                    }
+                }
+                else if (localSubmerged && local != null)
                 {
                     Vector3 toPlayer = local.transform.position - pos;
                     toPlayer.y = 0f;
@@ -515,6 +729,108 @@ namespace ValheimFlood.Arena
                 if (tangent.sqrMagnitude > 0.001f)
                 {
                     serpent.transform.rotation = Quaternion.LookRotation(tangent.normalized, Vector3.up);
+                }
+            }
+        }
+
+        private static Vector3 FindClosestSerpentAndSteer(Vector3 playerPos)
+        {
+            Vector3 fallbackPos = new Vector3(playerPos.x, CurrentWaterY, playerPos.z);
+            int closestIndex = -1;
+            float bestDistSq = float.MaxValue;
+            Vector3 closestPos = fallbackPos;
+
+            for (int i = 0; i < VisualSerpents.Count; i++)
+            {
+                GameObject serpent = VisualSerpents[i];
+                if (serpent == null)
+                {
+                    continue;
+                }
+
+                Vector3 sPos = serpent.transform.position;
+                float dx = sPos.x - playerPos.x;
+                float dz = sPos.z - playerPos.z;
+                float distSq = dx * dx + dz * dz;
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    closestIndex = i;
+                    closestPos = sPos;
+                }
+            }
+
+            if (closestIndex >= 0)
+            {
+                _serpentSteerIndex = closestIndex;
+                _serpentSteerTargetXZ = new Vector2(playerPos.x, playerPos.z);
+                _serpentSteerUntilTime = Time.time + DunkSerpentSteerDurationSec;
+            }
+
+            return closestPos;
+        }
+
+        [HarmonyPatch(typeof(Player), nameof(Player.FixedUpdate))]
+        private static class PlayerFixedUpdatePatch
+        {
+            private static void Postfix(Player __instance)
+            {
+                if (__instance == null || __instance != Player.m_localPlayer)
+                {
+                    return;
+                }
+
+                Vector3 origin = FloodBasinManager.BasinOrigin;
+                Vector3 pos = __instance.transform.position;
+                bool inBasinXZ =
+                    Mathf.Abs(pos.x - origin.x) <= BasinHalfExtentXZ &&
+                    Mathf.Abs(pos.z - origin.z) <= BasinHalfExtentXZ;
+
+                if (IsBuildSafetyWarpActive)
+                {
+                    EnsureBasinSafetyFloor();
+                    if (inBasinXZ && pos.y < origin.y - 1.0f)
+                    {
+                        int safeTeam = Math.Max(1, LocalPlayerTeamIdForSafetyWarp);
+                        Vector3 safePos = FloodBasinManager.GetBuildBayCenter(safeTeam) + Vector3.up * 1.5f;
+                        if (__instance.m_body != null && !__instance.m_body.isKinematic)
+                        {
+                            __instance.m_body.linearVelocity = Vector3.zero;
+                        }
+
+                        __instance.m_maxAirAltitude = safePos.y;
+                        __instance.transform.position = safePos;
+                        pos = safePos;
+                    }
+                }
+
+                float maxSwimY = Mathf.Max(FloodBasinManager.FloodTargetWorldY, CurrentWaterY) + 30f;
+                bool inBasinY = pos.y >= origin.y - 10f && pos.y <= maxSwimY;
+
+                if (IsSkySwimmingActive && inBasinXZ && inBasinY)
+                {
+                    EnsureBasinSafetyFloor();
+                    __instance.SetLiquidLevel(CurrentWaterY, LiquidType.Water, null);
+                    _droveLocalLiquidLevel = true;
+
+                    if (IsFloodActive &&
+                        pos.y < CurrentWaterY - 0.35f &&
+                        (Time.time - _lastDunkEventTime) >= DunkEventCooldownSec)
+                    {
+                        _lastDunkEventTime = Time.time;
+                        _localDunkCount++;
+                        float maxHp = __instance.GetMaxHealth();
+                        bool isRepeatOrLowHp =
+                            _localDunkCount >= 2 ||
+                            (maxHp > 0f && (__instance.GetHealth() / maxHp) < 0.40f);
+                        Vector3 serpentPos = FindClosestSerpentAndSteer(pos);
+                        OnLocalPlayerDunkedInWater?.Invoke(serpentPos, isRepeatOrLowHp);
+                    }
+                }
+                else if (_droveLocalLiquidLevel)
+                {
+                    __instance.SetLiquidLevel(-10000f, LiquidType.Water, null);
+                    _droveLocalLiquidLevel = false;
                 }
             }
         }

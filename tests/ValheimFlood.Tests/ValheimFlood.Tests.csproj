@@ -25,10 +25,16 @@
   <ItemGroup>
     <Compile Include="../../src/ValheimFlood/Core/FloodEnums.cs" Link="Linked/FloodEnums.cs" />
     <Compile Include="../../src/ValheimFlood/Core/FloodModels.cs" Link="Linked/FloodModels.cs" />
+    <Compile Include="../../src/ValheimFlood/Core/PartyHubBridge.cs" Link="Linked/PartyHubBridge.cs" />
+    <Compile Include="../../src/ValheimFlood/Core/StarterRaftCatalog.cs" Link="Linked/StarterRaftCatalog.cs" />
+    <Compile Include="../../src/ValheimFlood/Core/RaftTargetSelector.cs" Link="Linked/RaftTargetSelector.cs" />
+    <Compile Include="../../src/ValheimFlood/Core/DrakkarCrewTactics.cs" Link="Linked/DrakkarCrewTactics.cs" />
+    <Compile Include="../../src/ValheimFlood/Core/BoilingTideRules.cs" Link="Linked/BoilingTideRules.cs" />
     <Compile Include="../../src/ValheimFlood/Core/RaftStructuralGraph.cs" Link="Linked/RaftStructuralGraph.cs" />
     <Compile Include="../../src/ValheimFlood/Core/FloodEconomyEngine.cs" Link="Linked/FloodEconomyEngine.cs" />
     <Compile Include="../../src/ValheimFlood/Config/FloodBalanceConfig.cs" Link="Linked/FloodBalanceConfig.cs" />
     <Compile Include="../../src/ValheimFlood/Config/FloodProfileManager.cs" Link="Linked/FloodProfileManager.cs" />
     <Compile Include="../../src/ValheimFlood/Arena/BasinBlueprintParser.cs" Link="Linked/BasinBlueprintParser.cs" />
+    <Compile Include="../../src/ValheimFlood/Arena/BasinCaptureSerializer.cs" Link="Linked/BasinCaptureSerializer.cs" />
   </ItemGroup>
 </Project>

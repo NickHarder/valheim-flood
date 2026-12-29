@@ -7,11 +7,13 @@ using Jotunn.Managers;
 using Jotunn.Utils;
 using UnityEngine;
 using ValheimFlood.Arena;
+using ValheimFlood.Audio;
 using ValheimFlood.Combat;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
 using ValheimFlood.Match;
 using ValheimFlood.UI;
+using ValheimFlood.Visuals;
 
 namespace ValheimFlood
 {
@@ -41,6 +43,16 @@ namespace ValheimFlood
             FloodStateMachine.Initialize();
 
             CommandManager.Instance.AddConsoleCommand(new FloodConsoleCommand());
+
+            PartyHubBridge.Register(
+                "Valheim Flood & Drakkar Wars",
+                PluginVersion,
+                FloodConfig.MenuKey != null ? FloodConfig.MenuKey.Value.ToString() : "F7",
+                new[] { "ClassicFlood", "TeamFlood", "DrakkarWars", "PracticeDockyard" },
+                () => FloodBasinManager.ListAvailableBasins(),
+                spec => FloodStateMachine.StartLegFromPartyHub(spec),
+                reason => FloodStateMachine.StopLegFromPartyHub(reason),
+                () => FloodCrossModMutex.IsOwnedByFlood());
 
             if (!_isHeadless)
             {
@@ -85,6 +97,7 @@ namespace ValheimFlood
 
         private void OnDestroy()
         {
+            PartyHubBridge.Unregister();
             FloodBalanceConfig.OnBalanceChanged -= HandleServerBalanceChanged;
             FloodBalanceConfig.DisposeWatcher();
 
@@ -94,12 +107,17 @@ namespace ValheimFlood
             }
 
             FloodStateMachine.OnShutdown();
+            FloodNavalTwistsController.ResetAll();
             DynamicWaterController.CleanupVisuals();
             OceanLocatorService.RestoreVanillaWind();
             FloodCrossModMutex.ReleaseIfOwned();
 
             if (!_isHeadless)
             {
+                FloodAtmosphereController.Reset();
+                FloodSpatialAudioVfx.Cleanup();
+                FloodTacticalRadar.Dispose();
+                VikingVisualCloneFactory.DisposeAll();
                 FloodHudOverlay.Dispose();
             }
 
@@ -123,7 +141,7 @@ namespace ValheimFlood
         private sealed class FloodConsoleCommand : ConsoleCommand
         {
             public override string Name => "flood";
-            public override string Help => "ValheimFlood commands: flood <start|stop|practice|mode|basin|ship|bots|ready|skip|shop|profile|status|menu>";
+            public override string Help => "ValheimFlood commands: flood <start|stop|practice|mode|basin|arena|capture|ship|bots|ready|skip|shop|profile|status|menu>";
             public override bool IsCheat => false;
 
             public override void Run(string[] args)
@@ -150,6 +168,8 @@ namespace ValheimFlood
                     "basin MeadhallBasin",
                     "basin DvergrAtoll",
                     "basin AshlandsCaldera",
+                    "arena MeadhallBasin",
+                    "capture MyHarbor 42 --clear-bays",
                     "ship drakkar",
                     "ship karve",
                     "bots 0",
@@ -242,10 +262,18 @@ namespace ValheimFlood
                 }
 
                 FloodStateMachine.OnShutdown();
+                FloodNavalTwistsController.ResetAll();
                 FloodRpcBus.ResetRegistration();
                 DynamicWaterController.CleanupVisuals();
                 OceanLocatorService.RestoreVanillaWind();
                 OceanLocatorService.ClearCache();
+                if (!GUIManager.IsHeadless())
+                {
+                    FloodAtmosphereController.Reset();
+                    FloodSpatialAudioVfx.Cleanup();
+                    FloodTacticalRadar.RestoreOriginalMap();
+                    VikingVisualCloneFactory.DisposeAll();
+                }
                 FloodCrossModMutex.ReleaseIfOwned();
             }
         }
