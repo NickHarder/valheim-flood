@@ -1,0 +1,34 @@
+[config]
+schemaVersion = "0.0.1"
+
+[package]
+namespace = "nharder"
+name = "ValheimFlood"
+versionNumber = "1.0.0"
+description = "Valheim 1.0 Viking Flood (Build-a-Raft with structural buoyancy physics & rising tide) and Drakkar Ship Wars (deck catapults, 4-zone ship damage, harpoons, powder kegs & boarding) with Haldor Gold shop, AI practice rafts, and 3 sky basins."
+websiteUrl = "https://github.com/NickHarder/valheim-flood"
+containsNsfwContent = false
+
+[package.dependencies]
+denikson-BepInExPack_Valheim = "5.4.2360"
+ValheimModding-Jotunn = "2.30.3"
+
+[build]
+icon = "./icon.png"
+readme = "../README.md"
+outdir = "../dist"
+
+[[build.copy]]
+source = "../src/ValheimFlood/bin/Release/net48/ValheimFlood.dll"
+target = "plugins/ValheimFlood/ValheimFlood.dll"
+
+[[build.copy]]
+source = "../CHANGELOG.md"
+target = "CHANGELOG.md"
+
+[publish]
+repository = "https://thunderstore.io"
+communities = [ "valheim" ]
+
+[publish.categories]
+valheim = [ "mods", "server-side", "client-side" ]

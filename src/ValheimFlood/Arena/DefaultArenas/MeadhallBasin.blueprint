@@ -1,0 +1,86 @@
+#Name:MeadhallBasin
+#Creator:ValheimFlood
+#Description:Classic Meadows timber & stone 72x72m sky dry-dock basin with 4 clear corner build bays, central mooring pier, elevated South spectator walkway, and warm harbor sconces.
+#Category:FloodBasin
+#Center:wood_floor
+#SNAP
+0;11.5;-36;0;0;0;1;SpectatorSpawn
+-22;5.5;-22;0;0;0;1;BuildBay1
+22;5.5;-22;0;0;0;1;BuildBay2
+-22;5.5;22;0;0;0;1;BuildBay3
+22;5.5;22;0;0;0;1;BuildBay4
+#PIECES
+// 4 Corner Stone Sea-Wall Towers (8 pieces)
+stone_pillar;Building;-36;1;-36;0;0;0;1
+stone_pillar;Building;-36;5;-36;0;0;0;1
+stone_pillar;Building;36;1;-36;0;0;0;1
+stone_pillar;Building;36;5;-36;0;0;0;1
+stone_pillar;Building;-36;1;36;0;0;0;1
+stone_pillar;Building;-36;5;36;0;0;0;1
+stone_pillar;Building;36;1;36;0;0;0;1
+stone_pillar;Building;36;5;36;0;0;0;1
+// South & North Stone Sea-Walls (14 pieces)
+stone_wall_4x2;Building;-32;2;-36;0;0;0;1
+stone_wall_4x2;Building;-24;2;-36;0;0;0;1
+stone_wall_4x2;Building;-12;2;-36;0;0;0;1
+stone_wall_4x2;Building;0;2;-36;0;0;0;1
+stone_wall_4x2;Building;12;2;-36;0;0;0;1
+stone_wall_4x2;Building;24;2;-36;0;0;0;1
+stone_wall_4x2;Building;32;2;-36;0;0;0;1
+stone_wall_4x2;Building;-32;2;36;0;0;0;1
+stone_wall_4x2;Building;-24;2;36;0;0;0;1
+stone_wall_4x2;Building;-12;2;36;0;0;0;1
+stone_wall_4x2;Building;0;2;36;0;0;0;1
+stone_wall_4x2;Building;12;2;36;0;0;0;1
+stone_wall_4x2;Building;24;2;36;0;0;0;1
+stone_wall_4x2;Building;32;2;36;0;0;0;1
+// West & East Stone Sea-Walls (10 pieces)
+stone_wall_4x2;Building;-36;2;-24;0;0.7071068;0;0.7071068
+stone_wall_4x2;Building;-36;2;-12;0;0.7071068;0;0.7071068
+stone_wall_4x2;Building;-36;2;0;0;0.7071068;0;0.7071068
+stone_wall_4x2;Building;-36;2;12;0;0.7071068;0;0.7071068
+stone_wall_4x2;Building;-36;2;24;0;0.7071068;0;0.7071068
+stone_wall_4x2;Building;36;2;-24;0;0.7071068;0;0.7071068
+stone_wall_4x2;Building;36;2;-12;0;0.7071068;0;0.7071068
+stone_wall_4x2;Building;36;2;0;0;0.7071068;0;0.7071068
+stone_wall_4x2;Building;36;2;12;0;0.7071068;0;0.7071068
+stone_wall_4x2;Building;36;2;24;0;0.7071068;0;0.7071068
+// Elevated South Spectator Walkway at z=-36, y=10.5 (13 pieces)
+wood_floor;Building;-6;10.5;-36;0;0;0;1
+wood_floor;Building;-4;10.5;-36;0;0;0;1
+wood_floor;Building;-2;10.5;-36;0;0;0;1
+wood_floor;Building;0;10.5;-36;0;0;0;1
+wood_floor;Building;2;10.5;-36;0;0;0;1
+wood_floor;Building;4;10.5;-36;0;0;0;1
+wood_floor;Building;6;10.5;-36;0;0;0;1
+wood_pillar;Building;-6;6;-36;0;0;0;1
+wood_pillar;Building;6;6;-36;0;0;0;1
+wood_beam;Building;-4;11.5;-34.5;0;0;0;1
+wood_beam;Building;4;11.5;-34.5;0;0;0;1
+darkwood_gate;Building;0;11.5;-37.5;0;0;0;1
+darkwood_gate;Building;0;4;36;0;0;0;1
+// Central Timber Mooring Pier at origin (17 pieces)
+wood_floor;Building;-2;0;-2;0;0;0;1
+wood_floor;Building;0;0;-2;0;0;0;1
+wood_floor;Building;2;0;-2;0;0;0;1
+wood_floor;Building;-2;0;0;0;0;0;1
+wood_floor;Building;0;0;0;0;0;0;1
+wood_floor;Building;2;0;0;0;0;0;1
+wood_floor;Building;-2;0;2;0;0;0;1
+wood_floor;Building;0;0;2;0;0;0;1
+wood_floor;Building;2;0;2;0;0;0;1
+wood_pillar;Building;-4;3;-4;0;0;0;1
+wood_pillar;Building;4;3;-4;0;0;0;1
+wood_pillar;Building;-4;3;4;0;0;0;1
+wood_pillar;Building;4;3;4;0;0;0;1
+wood_beam;Building;0;3;-4;0;0;0;1
+wood_beam;Building;0;3;4;0;0;0;1
+wood_beam;Building;-4;3;0;0;0.7071068;0;0.7071068
+wood_beam;Building;4;3;0;0;0.7071068;0;0.7071068
+// Harbor Sconces & Spectator Braziers (6 pieces)
+piece_walltorch;Furniture;-35;7;-35;0;0;0;1
+piece_walltorch;Furniture;35;7;-35;0;0;0;1
+piece_walltorch;Furniture;-35;7;35;0;0;0;1
+piece_walltorch;Furniture;35;7;35;0;0;0;1
+piece_brazierfloor01;Furniture;-8;11;-36;0;0;0;1
+piece_brazierfloor01;Furniture;8;11;-36;0;0;0;1

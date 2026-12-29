@@ -1,0 +1,86 @@
+#Name:DvergrAtoll
+#Creator:ValheimFlood
+#Description:Mistlands black marble & copper 80x80m lagoon basin with 4 Dvergr harbor slips, a central broken black marble lighthouse spire for cover, and Dvergr lantern illumination.
+#Category:FloodBasin
+#Center:blackmarble_floor
+#SNAP
+0;11.5;-36;0;0;0;1;SpectatorSpawn
+-22;5.5;-22;0;0;0;1;BuildBay1
+22;5.5;-22;0;0;0;1;BuildBay2
+-22;5.5;22;0;0;0;1;BuildBay3
+22;5.5;22;0;0;0;1;BuildBay4
+#PIECES
+// 4 Corner Black Marble Obelisk Towers (8 pieces)
+blackmarble_column_2;Building;-40;2;-40;0;0;0;1
+blackmarble_column_2;Building;-40;6;-40;0;0;0;1
+blackmarble_column_2;Building;40;2;-40;0;0;0;1
+blackmarble_column_2;Building;40;6;-40;0;0;0;1
+blackmarble_column_2;Building;-40;2;40;0;0;0;1
+blackmarble_column_2;Building;-40;6;40;0;0;0;1
+blackmarble_column_2;Building;40;2;40;0;0;0;1
+blackmarble_column_2;Building;40;6;40;0;0;0;1
+// South & North Black Marble Breakwater Rims (12 pieces)
+blackmarble_2x2x1;Building;-30;2;-40;0;0;0;1
+blackmarble_2x2x1;Building;-18;2;-40;0;0;0;1
+blackmarble_2x2x1;Building;-6;2;-40;0;0;0;1
+blackmarble_2x2x1;Building;6;2;-40;0;0;0;1
+blackmarble_2x2x1;Building;18;2;-40;0;0;0;1
+blackmarble_2x2x1;Building;30;2;-40;0;0;0;1
+blackmarble_2x2x1;Building;-30;2;40;0;0;0;1
+blackmarble_2x2x1;Building;-18;2;40;0;0;0;1
+blackmarble_2x2x1;Building;-6;2;40;0;0;0;1
+blackmarble_2x2x1;Building;6;2;40;0;0;0;1
+blackmarble_2x2x1;Building;18;2;40;0;0;0;1
+blackmarble_2x2x1;Building;30;2;40;0;0;0;1
+// West & East Black Marble Breakwater Rims (12 pieces)
+blackmarble_2x2x1;Building;-40;2;-30;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;-40;2;-18;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;-40;2;-6;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;-40;2;6;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;-40;2;18;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;-40;2;30;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;40;2;-30;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;40;2;-18;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;40;2;-6;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;40;2;6;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;40;2;18;0;0.7071068;0;0.7071068
+blackmarble_2x2x1;Building;40;2;30;0;0.7071068;0;0.7071068
+// Central Broken Black Marble Lighthouse Spire (22 pieces)
+blackmarble_floor;Building;-4;0;-4;0;0;0;1
+blackmarble_floor;Building;0;0;-4;0;0;0;1
+blackmarble_floor;Building;4;0;-4;0;0;0;1
+blackmarble_floor;Building;-4;0;0;0;0;0;1
+blackmarble_floor;Building;0;0;0;0;0;0;1
+blackmarble_floor;Building;4;0;0;0;0;0;1
+blackmarble_floor;Building;-4;0;4;0;0;0;1
+blackmarble_floor;Building;0;0;4;0;0;0;1
+blackmarble_floor;Building;4;0;4;0;0;0;1
+blackmarble_column_2;Building;-3;3;-3;0;0;0;1
+blackmarble_column_2;Building;3;3;-3;0;0;0;1
+blackmarble_column_2;Building;-3;3;3;0;0;0;1
+blackmarble_column_2;Building;3;3;3;0;0;0;1
+blackmarble_column_2;Building;-3;7;-3;0;0;0;1
+blackmarble_column_2;Building;3;7;-3;0;0;0;1
+blackmarble_column_2;Building;-3;7;3;0;0;0;1
+blackmarble_column_2;Building;3;7;3;0;0;0;1
+darkwood_beam;Building;0;9.5;-3;0;0;0;1
+darkwood_beam;Building;0;9.5;3;0;0;0;1
+darkwood_beam;Building;-3;9.5;0;0;0.7071068;0;0.7071068
+darkwood_beam;Building;3;9.5;0;0;0.7071068;0;0.7071068
+piece_dvergr_lantern;Furniture;0;10.5;0;0;0;0;1
+// South Spectator Observation Deck at z=-36, y=10.5 (8 pieces)
+blackmarble_floor;Building;-4;10.5;-36;0;0;0;1
+blackmarble_floor;Building;-2;10.5;-36;0;0;0;1
+blackmarble_floor;Building;0;10.5;-36;0;0;0;1
+blackmarble_floor;Building;2;10.5;-36;0;0;0;1
+blackmarble_floor;Building;4;10.5;-36;0;0;0;1
+blackmarble_column_2;Building;-4;6;-36;0;0;0;1
+blackmarble_column_2;Building;4;6;-36;0;0;0;1
+darkwood_gate;Building;0;11.5;-38;0;0;0;1
+// Harbor Dvergr Lantern Illumination (6 pieces)
+piece_dvergr_lantern;Furniture;-39;8.5;-39;0;0;0;1
+piece_dvergr_lantern;Furniture;39;8.5;-39;0;0;0;1
+piece_dvergr_lantern;Furniture;-39;8.5;39;0;0;0;1
+piece_dvergr_lantern;Furniture;39;8.5;39;0;0;0;1
+piece_dvergr_lantern;Furniture;-6;11.5;-36;0;0;0;1
+piece_dvergr_lantern;Furniture;6;11.5;-36;0;0;0;1

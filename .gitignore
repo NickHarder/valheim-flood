@@ -1,0 +1,23 @@
+# Build & test artifacts
+bin/
+obj/
+dist/
+staging/
+TestResults/
+
+# Local NuGet cache & CI tools
+.nuget/
+.tools/
+
+# Valheim server managed assemblies & local macOS modded profile
+.valheim-server/
+.valheim-macos-profile/
+Environment.props
+
+# OS & IDE files
+.DS_Store
+*.user
+.vs/
+.idea/
+__pycache__/
+*.pyc

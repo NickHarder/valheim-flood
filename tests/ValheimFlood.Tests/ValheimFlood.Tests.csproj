@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <DefineConstants>$(DefineConstants);UNIT_TESTS</DefineConstants>
+    <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../..'))</RepoRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+  </ItemGroup>
+
+  <!-- Ensure main mod assembly builds before Cecil / invariant tests run -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/ValheimFlood/ValheimFlood.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
+  </ItemGroup>
+
+  <!-- Compile pure-C# logic classes directly (no UnityEngine runtime dependency) -->
+  <ItemGroup>
+    <Compile Include="../../src/ValheimFlood/Core/FloodEnums.cs" Link="Linked/FloodEnums.cs" />
+    <Compile Include="../../src/ValheimFlood/Core/FloodModels.cs" Link="Linked/FloodModels.cs" />
+    <Compile Include="../../src/ValheimFlood/Core/RaftStructuralGraph.cs" Link="Linked/RaftStructuralGraph.cs" />
+    <Compile Include="../../src/ValheimFlood/Core/FloodEconomyEngine.cs" Link="Linked/FloodEconomyEngine.cs" />
+    <Compile Include="../../src/ValheimFlood/Config/FloodBalanceConfig.cs" Link="Linked/FloodBalanceConfig.cs" />
+    <Compile Include="../../src/ValheimFlood/Config/FloodProfileManager.cs" Link="Linked/FloodProfileManager.cs" />
+    <Compile Include="../../src/ValheimFlood/Arena/BasinBlueprintParser.cs" Link="Linked/BasinBlueprintParser.cs" />
+  </ItemGroup>
+</Project>

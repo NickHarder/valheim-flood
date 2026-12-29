@@ -1,0 +1,373 @@
+#nullable disable
+using System;
+using System.Collections.Generic;
+using ValheimFlood.Config;
+
+namespace ValheimFlood.Core
+{
+    /// <summary>
+    /// Server-authoritative integer-exact Haldor Gold economy engine for ValheimFlood.
+    /// Pure C# with zero Unity/BepInEx runtime dependencies.
+    /// </summary>
+    public sealed class FloodEconomyEngine
+    {
+        public Dictionary<string, PlayerMatchState> Players { get; } =
+            new Dictionary<string, PlayerMatchState>(StringComparer.OrdinalIgnoreCase);
+
+        public Dictionary<int, int> TeamTreasuries { get; } = new Dictionary<int, int>();
+
+        public FloodGameMode CurrentMode { get; private set; } = FloodGameMode.ClassicFlood;
+        public FloodBalanceData Balance { get; private set; } = FloodBalanceConfig.Sanitize(new FloodBalanceData());
+
+        public void InitializeMatch(FloodGameMode mode, FloodBalanceData balance)
+        {
+            Players.Clear();
+            TeamTreasuries.Clear();
+            CurrentMode = mode;
+            Balance = balance != null
+                ? FloodBalanceConfig.Sanitize(balance)
+                : FloodBalanceConfig.Sanitize(new FloodBalanceData());
+        }
+
+        public PlayerMatchState RegisterPlayer(string peerId, string name, int teamId, bool isBot = false)
+        {
+            string normalized = FloodPeerIdHelper.NormalizePeerId(peerId);
+            if (string.IsNullOrEmpty(normalized))
+            {
+                return null;
+            }
+
+            if (Players.TryGetValue(normalized, out PlayerMatchState existing))
+            {
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    existing.DisplayName = name.Trim();
+                }
+
+                existing.TeamId = teamId;
+                existing.IsBot = isBot;
+                EnsureTeamTreasuryExists(teamId);
+                return existing;
+            }
+
+            var state = new PlayerMatchState
+            {
+                PeerId = normalized,
+                DisplayName = string.IsNullOrWhiteSpace(name) ? normalized : name.Trim(),
+                TeamId = teamId,
+                IsAlive = true,
+                IsBot = isBot,
+                PersonalGold = Math.Max(0, Balance.StartingGold),
+                DamageRemainder = 0f,
+                DamageDealt = 0f,
+                RoundsWon = 0,
+                BasaltBombCharges = 1,
+                LastUtilityUseTime = -999f
+            };
+
+            Players[normalized] = state;
+            EnsureTeamTreasuryExists(teamId);
+            return state;
+        }
+
+        public void ResetForNewRound()
+        {
+            foreach (PlayerMatchState player in Players.Values)
+            {
+                player.IsAlive = true;
+                player.BasaltBombCharges = 1;
+                player.LastUtilityUseTime = -999f;
+            }
+        }
+
+        public bool TrySpendForBuildPiece(string peerId, int teamId, int costGold, out string reason)
+        {
+            reason = string.Empty;
+            string normalized = FloodPeerIdHelper.NormalizePeerId(peerId);
+            if (!Players.TryGetValue(normalized, out PlayerMatchState player))
+            {
+                reason = "Player not registered in economy.";
+                return false;
+            }
+
+            if (costGold <= 0)
+            {
+                return true;
+            }
+
+            if (CurrentMode == FloodGameMode.TeamFlood)
+            {
+                int teamGold = GetTeamGold(teamId);
+                int totalSpendable = teamGold + player.PersonalGold;
+                if (totalSpendable < costGold)
+                {
+                    reason = $"Not enough Gold (need {costGold}g, available {totalSpendable}g).";
+                    return false;
+                }
+
+                int fromTeam = Math.Min(teamGold, costGold);
+                int fromPersonal = costGold - fromTeam;
+
+                TeamTreasuries[teamId] = teamGold - fromTeam;
+                player.PersonalGold -= fromPersonal;
+                return true;
+            }
+
+            if (player.PersonalGold < costGold)
+            {
+                reason = $"Not enough Gold (need {costGold}g, have {player.PersonalGold}g).";
+                return false;
+            }
+
+            player.PersonalGold -= costGold;
+            return true;
+        }
+
+        public void RefundBuildPiece(string peerId, int teamId, int costGold)
+        {
+            if (costGold <= 0)
+            {
+                return;
+            }
+
+            if (CurrentMode == FloodGameMode.TeamFlood)
+            {
+                TeamTreasuries[teamId] = GetTeamGold(teamId) + costGold;
+                return;
+            }
+
+            string normalized = FloodPeerIdHelper.NormalizePeerId(peerId);
+            if (Players.TryGetValue(normalized, out PlayerMatchState player))
+            {
+                player.PersonalGold += costGold;
+            }
+        }
+
+        /// <summary>
+        /// Credits structural damage Gold using an exact carry remainder so fractional hits never lose Gold.
+        /// In TeamFlood, splits earned Gold 70% TeamTreasury / 30% PersonalGold.
+        /// </summary>
+        public int AwardDamageGold(string attackerPeerId, float damageDealt)
+        {
+            if (damageDealt <= 0f || float.IsNaN(damageDealt) || float.IsInfinity(damageDealt))
+            {
+                return 0;
+            }
+
+            string normalized = FloodPeerIdHelper.NormalizePeerId(attackerPeerId);
+            if (!Players.TryGetValue(normalized, out PlayerMatchState player))
+            {
+                return 0;
+            }
+
+            player.DamageDealt += damageDealt;
+
+            int dmgPerGold = Math.Max(1, Balance.DamagePerGold);
+            float accumulated = player.DamageRemainder + damageDealt;
+            int goldEarned = (int)Math.Floor(accumulated / dmgPerGold);
+            player.DamageRemainder = accumulated - (goldEarned * dmgPerGold);
+
+            if (goldEarned > 0)
+            {
+                CreditRewardGold(player, goldEarned);
+            }
+
+            return goldEarned;
+        }
+
+        public int AwardSurvivalTick(string peerId)
+        {
+            string normalized = FloodPeerIdHelper.NormalizePeerId(peerId);
+            if (!Players.TryGetValue(normalized, out PlayerMatchState player) || !player.IsAlive)
+            {
+                return 0;
+            }
+
+            int reward = Math.Max(0, Balance.SurvivalGoldAmount);
+            if (reward > 0)
+            {
+                CreditRewardGold(player, reward);
+            }
+
+            return reward;
+        }
+
+        public void AwardRoundEndPayouts(int winningTeamId, string winningPeerId)
+        {
+            string normalizedWinnerPeer = FloodPeerIdHelper.NormalizePeerId(winningPeerId);
+            int winBonus = Math.Max(0, Balance.RoundWinBonus);
+            int floorThreshold = Math.Max(0, Balance.ParticipationFloorThreshold);
+            int floorBonus = Math.Max(0, Balance.ParticipationFloorBonus);
+
+            foreach (PlayerMatchState player in Players.Values)
+            {
+                bool isWinner = false;
+                if (!string.IsNullOrEmpty(normalizedWinnerPeer))
+                {
+                    isWinner = string.Equals(player.PeerId, normalizedWinnerPeer, StringComparison.OrdinalIgnoreCase);
+                }
+                else if (winningTeamId > 0)
+                {
+                    isWinner = player.TeamId == winningTeamId;
+                }
+
+                if (isWinner)
+                {
+                    player.RoundsWon++;
+                    if (winBonus > 0)
+                    {
+                        CreditRewardGold(player, winBonus);
+                    }
+                }
+
+                if (player.PersonalGold < floorThreshold && floorBonus > 0)
+                {
+                    player.PersonalGold += floorBonus;
+                }
+            }
+        }
+
+        public bool TryPurchaseShopItem(string peerId, string itemId, out ShopItemSpec item, out string reason)
+        {
+            item = null;
+            reason = string.Empty;
+
+            if (!FloodCatalog.TryGetShopItem(itemId, out item))
+            {
+                reason = $"Unknown Haldor Shop item '{itemId}'.";
+                return false;
+            }
+
+            string normalized = FloodPeerIdHelper.NormalizePeerId(peerId);
+            if (!Players.TryGetValue(normalized, out PlayerMatchState player))
+            {
+                reason = "Player not registered in economy.";
+                return false;
+            }
+
+            if (!item.IsAllowedInMode(CurrentMode))
+            {
+                reason = $"'{item.DisplayName}' is not available in {CurrentMode}.";
+                return false;
+            }
+
+            if (!item.IsConsumable && player.UnlockedShopItems.Contains(item.ItemId))
+            {
+                reason = $"'{item.DisplayName}' is already unlocked.";
+                return false;
+            }
+
+            if (player.PersonalGold < item.CostGold)
+            {
+                reason = $"Insufficient Gold for '{item.DisplayName}' (need {item.CostGold}g, have {player.PersonalGold}g).";
+                return false;
+            }
+
+            player.PersonalGold -= item.CostGold;
+
+            if (item.IsConsumable)
+            {
+                if (string.Equals(item.ItemId, "bomb_lava_refill", StringComparison.OrdinalIgnoreCase))
+                {
+                    player.BasaltBombCharges += Math.Max(1, item.AmmoCount);
+                }
+            }
+            else
+            {
+                player.UnlockedShopItems.Add(item.ItemId);
+            }
+
+            return true;
+        }
+
+        public int GetSpendableBuildGold(string peerId, int teamId)
+        {
+            int personal = GetPersonalGold(peerId);
+            if (CurrentMode == FloodGameMode.TeamFlood)
+            {
+                return GetTeamGold(teamId) + personal;
+            }
+
+            return personal;
+        }
+
+        public int GetPersonalGold(string peerId)
+        {
+            string normalized = FloodPeerIdHelper.NormalizePeerId(peerId);
+            if (Players.TryGetValue(normalized, out PlayerMatchState player))
+            {
+                return player.PersonalGold;
+            }
+
+            return 0;
+        }
+
+        public int GetTeamGold(int teamId)
+        {
+            return TeamTreasuries.TryGetValue(teamId, out int gold) ? gold : 0;
+        }
+
+        public List<ScoreboardRow> BuildScoreboard()
+        {
+            var rows = new List<ScoreboardRow>(Players.Count);
+            foreach (PlayerMatchState p in Players.Values)
+            {
+                rows.Add(new ScoreboardRow
+                {
+                    PeerId = p.PeerId,
+                    DisplayName = p.DisplayName,
+                    TeamId = p.TeamId,
+                    Gold = p.PersonalGold,
+                    DamageDealt = p.DamageDealt,
+                    RoundsWon = p.RoundsWon,
+                    IsAlive = p.IsAlive
+                });
+            }
+
+            rows.Sort((a, b) =>
+            {
+                int cmp = b.RoundsWon.CompareTo(a.RoundsWon);
+                if (cmp != 0) return cmp;
+                cmp = b.Gold.CompareTo(a.Gold);
+                if (cmp != 0) return cmp;
+                cmp = b.DamageDealt.CompareTo(a.DamageDealt);
+                if (cmp != 0) return cmp;
+                return string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
+            });
+
+            return rows;
+        }
+
+        private void CreditRewardGold(PlayerMatchState player, int goldAmount)
+        {
+            if (goldAmount <= 0)
+            {
+                return;
+            }
+
+            if (CurrentMode == FloodGameMode.TeamFlood)
+            {
+                int teamShare = ((goldAmount * 70) + 50) / 100;
+                if (teamShare > goldAmount)
+                {
+                    teamShare = goldAmount;
+                }
+
+                int personalShare = goldAmount - teamShare;
+                TeamTreasuries[player.TeamId] = GetTeamGold(player.TeamId) + teamShare;
+                player.PersonalGold += personalShare;
+                return;
+            }
+
+            player.PersonalGold += goldAmount;
+        }
+
+        private void EnsureTeamTreasuryExists(int teamId)
+        {
+            if (!TeamTreasuries.ContainsKey(teamId))
+            {
+                TeamTreasuries[teamId] = 0;
+            }
+        }
+    }
+}
