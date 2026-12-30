@@ -1,6 +1,7 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace ValheimFlood.Core
 {
@@ -1412,9 +1413,157 @@ namespace ValheimFlood.Core
             return true;
         }
 
+        /// <summary>
+        /// Formats a crisp 1-line live biome, elevation, and nearest harbor coast readiness readout
+        /// for the [F7] Host Control Panel (Section 2).
+        /// </summary>
+        public static string FormatLiveCoastReadinessLine(
+            string biomeName,
+            float elevationY,
+            bool hasNearbyCoast,
+            float nearestCoastDistMeters,
+            string placementMode)
+        {
+            string safeBiome = string.IsNullOrWhiteSpace(biomeName) ? "Unknown" : biomeName.Trim();
+            float safeElev = IsFinite(elevationY) ? elevationY : 0f;
+            string safePlacement = string.IsNullOrWhiteSpace(placementMode) ? "CoastalOcean" : placementMode.Trim();
+
+            string coastStatus;
+            if (hasNearbyCoast)
+            {
+                float safeDist = IsFinite(nearestCoastDistMeters) && nearestCoastDistMeters > 0f
+                    ? nearestCoastDistMeters
+                    : 0f;
+                coastStatus = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Nearest Coast: {0:F0}m (Play Here Ready)",
+                    safeDist);
+            }
+            else
+            {
+                coastStatus = "Inland (>160m — Play Here uses NW Harbor)";
+            }
+
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "Live Shore: {0} (Y={1:F1}m) | {2} | Placement: {3}",
+                safeBiome,
+                safeElev,
+                coastStatus,
+                safePlacement);
+        }
+
         private static bool IsFinite(float value)
         {
             return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+    }
+
+    /// <summary>
+    /// Pure-C# newcomer mode &amp; phase objective clarity formatter for the HUD overlay.
+    /// Returns a crisp 1-line role, objective, and primary-key cue for every FloodGameMode &amp; FloodPhase.
+    /// </summary>
+    public static class FloodHudObjectiveHelper
+    {
+        public static string FormatPhaseObjectiveCue(FloodGameMode mode, FloodPhase phase)
+        {
+            switch (mode)
+            {
+                case FloodGameMode.RagnarokArmada:
+                    switch (phase)
+                    {
+                        case FloodPhase.Lobby:
+                            return "RAGNAROK ARMADA — Co-op 5-Wave Survival! Board the Flagship & gear up in [N] Haldor Shop!";
+                        case FloodPhase.Build:
+                            return "ARMADA PREP — Gear up in [N] Haldor Shop, load broadside Catapults, & ready [P] Plank Repair!";
+                        case FloodPhase.FloodRise:
+                            return "STORM FRONT — Enemy warbands incoming! Man broadside Catapults & watch the horizon!";
+                        case FloodPhase.Fight:
+                            return "RAGNAROK ARMADA — Co-op 5-Wave Survival! Man broadside Catapults, repair hull [P], & defend the Flagship!";
+                        case FloodPhase.RoundEnd:
+                            return "WAVE COMPLETE — Repair the Flagship with [P] & spend wave Gold in [N] Haldor Shop!";
+                        case FloodPhase.MatchOver:
+                            return "ARMADA COMPLETE — Check the Podium & [O] Scoreboard, or press [F7] for another voyage!";
+                        default:
+                            return "RAGNAROK ARMADA — Press [F7] Host Menu to launch a 5-Wave Co-op Flagship defense!";
+                    }
+
+                case FloodGameMode.DrakkarWars:
+                    switch (phase)
+                    {
+                        case FloodPhase.Lobby:
+                            return "DRAKKAR WARS — Board your team's warship & unlock boarding gear in [N] Haldor Shop!";
+                        case FloodPhase.Build:
+                            return "FLEET PREP — Gear up in [N] Haldor Shop, take the helm or Catapults, & ready [P] Plank Repair!";
+                        case FloodPhase.FloodRise:
+                            return "SET SAIL — Winds rising! Align your broadside & target enemy Mast, Rudder, or Powder Keg!";
+                        case FloodPhase.Fight:
+                            return "DRAKKAR WARS — Sink the rival warship! Fire Catapults, detonate their Powder Keg, & repair with [P]!";
+                        case FloodPhase.RoundEnd:
+                            return "ROUND OVER — Tallying naval damage! Press [O] Scoreboard & upgrade weapons in [N] Haldor Shop!";
+                        case FloodPhase.MatchOver:
+                            return "FLEET VICTORY — Review Match Superlatives & [O] Scoreboard, or press [F7] to sail again!";
+                        default:
+                            return "DRAKKAR WARS — Press [F7] Host Menu to launch a warship duel across scenic coastal fjords!";
+                    }
+
+                case FloodGameMode.TeamFlood:
+                    switch (phase)
+                    {
+                        case FloodPhase.Lobby:
+                            return "TEAM FLOOD — Co-op raft teams! Coordinate hull & walls, or open [N] for Starter Raft blueprints!";
+                        case FloodPhase.Build:
+                            return "TEAM BUILD PHASE — Spend Gold with your Hammer to build a buoyant team raft! Press [N] for the Armory Shop!";
+                        case FloodPhase.FloodRise:
+                            return "FLOODING — Board your team's raft before the harbor surges! Ready [P] Basalt Bomb!";
+                        case FloodPhase.Fight:
+                            return "TEAM NAVAL BATTLE — Smash rival rafts into the rising tide! Use [P] Basalt Bomb & grab Flotsam crates!";
+                        case FloodPhase.RoundEnd:
+                            return "ROUND OVER — Team Gold carries over! Press [O] Scoreboard & upgrade in [N] Haldor Shop!";
+                        case FloodPhase.MatchOver:
+                            return "MATCH COMPLETE — Review the Podium & [O] Scoreboard, or press [F7] for a rematch!";
+                        default:
+                            return "TEAM FLOOD — Press [F7] Host Menu to start a coastal team raft survival match!";
+                    }
+
+                case FloodGameMode.PracticeDockyard:
+                    switch (phase)
+                    {
+                        case FloodPhase.Lobby:
+                            return "PRACTICE DOCKYARD — Solo / Bot raft drill! Open [N] for 1-click Starter Rafts & test designs!";
+                        case FloodPhase.Build:
+                            return "PRACTICE BUILD — Build with your Hammer or [N] Starter Rafts vs AI bots! Type /flood ready to launch!";
+                        case FloodPhase.FloodRise:
+                            return "PRACTICE FLOODING — Watch your Buoyancy Monitor! Board your raft & ready [P] Basalt Bomb!";
+                        case FloodPhase.Fight:
+                            return "PRACTICE BATTLE — Test your raft vs AI rival bots! Use [P] Basalt Bomb & open [N] to try weapons!";
+                        case FloodPhase.RoundEnd:
+                            return "PRACTICE ROUND OVER — Adjust bots or balance anytime in [F7] Host Menu!";
+                        case FloodPhase.MatchOver:
+                            return "PRACTICE COMPLETE — Press [F7] Host Menu to tune balance or start another drill!";
+                        default:
+                            return "PRACTICE DOCKYARD — Press [F7] Host Menu to launch a solo AI-bot raft practice drill!";
+                    }
+
+                default:
+                    switch (phase)
+                    {
+                        case FloodPhase.Lobby:
+                            return "CLASSIC FLOOD — Free-for-all raft survival! Press [N] for Haldor Shop & ready your Hammer!";
+                        case FloodPhase.Build:
+                            return "BUILD PHASE — Spend Gold with your Hammer to build a buoyant raft! Press [N] for the Armory Shop!";
+                        case FloodPhase.FloodRise:
+                            return "FLOODING — Get aboard your raft now! Keep Net Buoyancy green & ready [P] Basalt Bomb!";
+                        case FloodPhase.Fight:
+                            return "NAVAL BATTLE — Smash enemy rafts into the rising tide! Use [P] Basalt Bomb & grab Flotsam crates!";
+                        case FloodPhase.RoundEnd:
+                            return "ROUND OVER — Surviving Vikings earn bonus Gold! Press [O] Scoreboard & [N] Shop between rounds!";
+                        case FloodPhase.MatchOver:
+                            return "MATCH COMPLETE — Check the Podium & [O] Scoreboard, or press [F7] to start a new match!";
+                        default:
+                            return "CLASSIC FLOOD — Press [F7] Host Menu to start a coastal harbor raft survival match!";
+                    }
+            }
         }
     }
 

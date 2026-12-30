@@ -87,6 +87,18 @@ namespace ValheimFlood.UI
         private static bool _feedbackOk = true;
         private static float _feedbackUntilTime;
 
+        // Throttled (2.0s cached) Live Biome & Nearest Harbor Coast Readiness state
+        private const float CoastReadinessRefreshIntervalSec = 2.0f;
+        private static float _nextCoastReadinessRefreshTime;
+        private static bool _hasCoastScanSample;
+        private static Vector3 _lastCoastScanPos;
+        private static string _cachedBiomeName = "Unknown";
+        private static float _cachedElevationY;
+        private static bool _cachedHasNearbyCoast;
+        private static float _cachedNearestCoastDistMeters;
+        private static string _cachedCoastPlacementMode = string.Empty;
+        private static string _cachedCoastReadinessRichText = string.Empty;
+
         // Cached IMGUI resources
         private static bool _stylesReady;
         private static Texture2D _bgTex;
@@ -151,6 +163,7 @@ namespace ValheimFlood.UI
             EnsureDefaultsLoaded();
             RefreshProfiles();
             RefreshAvailableBasins();
+            _nextCoastReadinessRefreshTime = 0f;
             _isOpen = true;
             SetInputBlocked(true);
         }
@@ -200,6 +213,10 @@ namespace ValheimFlood.UI
         public static void Dispose()
         {
             Close();
+            _nextCoastReadinessRefreshTime = 0f;
+            _hasCoastScanSample = false;
+            _cachedCoastPlacementMode = string.Empty;
+            _cachedCoastReadinessRichText = string.Empty;
             DestroyTex(ref _bgTex);
             DestroyTex(ref _sectionTex);
             DestroyTex(ref _btnNormalTex);
@@ -217,6 +234,11 @@ namespace ValheimFlood.UI
         public static void OnGuiDraw()
         {
             if (GUIManager.IsHeadless() || !_isOpen || ZNet.instance == null || Player.m_localPlayer == null)
+            {
+                return;
+            }
+
+            if (FloodHudOverlay.IsExternalUiCapturingInput())
             {
                 return;
             }
@@ -303,6 +325,10 @@ namespace ValheimFlood.UI
                 string placementMode = FloodConfig.GetEffectiveBasinPlacementMode();
                 string arenaHeader = BuildCoastalHarborSectionHeader(placementMode);
                 GUILayout.Label(arenaHeader, _headerStyle, OptNone);
+                GUILayout.Space(4f);
+
+                // Throttled (2.0s cached) Live Biome & Nearest Harbor Coast Readiness Strip
+                DrawLiveCoastReadinessBadge(placementMode);
                 GUILayout.Space(4f);
 
                 // 1-click Coastal / Open-World Coast controls
@@ -523,6 +549,80 @@ namespace ValheimFlood.UI
             finally
             {
                 FloodHudOverlay.EndGuiScale(prevMatrix);
+            }
+        }
+
+        private static void DrawLiveCoastReadinessBadge(string placementMode)
+        {
+            RefreshLiveCoastReadinessIfDue(placementMode);
+
+            GUIStyle badgeStyle = _cachedHasNearbyCoast ? _mutexActiveStyle : _mutexOkStyle;
+            GUILayout.BeginHorizontal(badgeStyle, OptNone);
+            GUILayout.Label(_cachedCoastReadinessRichText, _subStyle, OptNone);
+            GUILayout.EndHorizontal();
+        }
+
+        private static void RefreshLiveCoastReadinessIfDue(string placementMode)
+        {
+            float now = Time.unscaledTime;
+            string effectivePlacement = string.IsNullOrWhiteSpace(placementMode) ? "CoastalOcean" : placementMode;
+            bool sampleUpdated = false;
+
+            if (now >= _nextCoastReadinessRefreshTime)
+            {
+                _nextCoastReadinessRefreshTime = now + CoastReadinessRefreshIntervalSec;
+                Player local = Player.m_localPlayer;
+                if (local != null)
+                {
+                    Vector3 pos = local.transform.position;
+                    Heightmap.Biome biome = local.GetCurrentBiome();
+                    if (biome == Heightmap.Biome.None && WorldGenerator.instance != null)
+                    {
+                        biome = WorldGenerator.instance.GetBiome(pos);
+                    }
+
+                    _cachedBiomeName = biome == Heightmap.Biome.None ? "Unknown" : biome.ToString();
+                    _cachedElevationY = pos.y;
+
+                    float movedSq = (_lastCoastScanPos.x - pos.x) * (_lastCoastScanPos.x - pos.x) +
+                                    (_lastCoastScanPos.z - pos.z) * (_lastCoastScanPos.z - pos.z);
+                    if (!_hasCoastScanSample || movedSq >= 4.0f)
+                    {
+                        _lastCoastScanPos = pos;
+                        if (OceanLocatorService.TryLocateOpenWorldCoastNear(pos, out Vector3 harborOrigin))
+                        {
+                            float distMeters = Vector2.Distance(
+                                new Vector2(pos.x, pos.z),
+                                new Vector2(harborOrigin.x, harborOrigin.z));
+                            _cachedHasNearbyCoast = distMeters <= CoastalHarborMath.OpenWorldCoastMaxRadius + 0.5f;
+                            _cachedNearestCoastDistMeters = distMeters;
+                            _hasCoastScanSample = true;
+                        }
+                        else
+                        {
+                            _cachedHasNearbyCoast = false;
+                            _cachedNearestCoastDistMeters = 0f;
+                            _hasCoastScanSample = WorldGenerator.instance != null;
+                        }
+                    }
+
+                    sampleUpdated = true;
+                }
+            }
+
+            if (sampleUpdated ||
+                string.IsNullOrEmpty(_cachedCoastReadinessRichText) ||
+                !string.Equals(_cachedCoastPlacementMode, effectivePlacement, StringComparison.Ordinal))
+            {
+                _cachedCoastPlacementMode = effectivePlacement;
+                string line = CoastalHarborMath.FormatLiveCoastReadinessLine(
+                    _cachedBiomeName,
+                    _cachedElevationY,
+                    _cachedHasNearbyCoast,
+                    _cachedNearestCoastDistMeters,
+                    effectivePlacement);
+                string hex = _cachedHasNearbyCoast ? "#C6FFD4" : "#C6DCFF";
+                _cachedCoastReadinessRichText = $"<color={hex}><b>{line}</b></color>";
             }
         }
 

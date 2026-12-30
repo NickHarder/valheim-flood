@@ -984,6 +984,11 @@ namespace ValheimFlood.Match
             }
 
             // Hotkey polling (blocked while typing in chat/console/menus)
+            if (IsUiCapturingTextInput())
+            {
+                return;
+            }
+
             if (Input.GetKeyDown(KeyCode.Escape))
             {
                 if (FloodHostMenuModal.IsOpen)
@@ -996,21 +1001,27 @@ namespace ValheimFlood.Match
                 }
             }
 
-            if (IsUiCapturingTextInput())
-            {
-                return;
-            }
-
             KeyCode menuKey = FloodConfig.MenuKey != null ? FloodConfig.MenuKey.Value : KeyCode.F7;
             if (Input.GetKeyDown(menuKey))
             {
                 FloodHostMenuModal.Toggle();
             }
 
+            // Suppress letter hotkeys while [F7] Host Menu is open (protects profile/harbor TextFields)
+            if (FloodHostMenuModal.IsOpen)
+            {
+                return;
+            }
+
             KeyCode shopKey = FloodConfig.ShopKey != null ? FloodConfig.ShopKey.Value : KeyCode.N;
             if (Input.GetKeyDown(shopKey))
             {
                 FloodShopModal.Toggle();
+            }
+
+            if (FloodShopModal.IsOpen)
+            {
+                return;
             }
 
             KeyCode scoreKey = FloodConfig.ScoreboardKey != null ? FloodConfig.ScoreboardKey.Value : KeyCode.O;
@@ -5903,20 +5914,7 @@ namespace ValheimFlood.Match
 
         private static bool IsUiCapturingTextInput()
         {
-            if (Chat.instance != null && Chat.instance.HasFocus())
-            {
-                return true;
-            }
-
-            if (global::Console.IsVisible() ||
-                TextInput.IsVisible() ||
-                Menu.IsVisible() ||
-                Minimap.IsOpen())
-            {
-                return true;
-            }
-
-            return false;
+            return FloodHudOverlay.IsExternalUiCapturingInput();
         }
 
         private static string JoinHashSetCsv(HashSet<string> items)

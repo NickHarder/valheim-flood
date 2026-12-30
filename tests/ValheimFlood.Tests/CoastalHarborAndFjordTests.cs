@@ -647,6 +647,205 @@ namespace ValheimFlood.Tests
             }
         }
 
+        // =================================================================
+        // 8. Milestone M4 UX-FLOOD: Live Coast Readiness Strip & Objective Cues
+        // =================================================================
+
+        [Fact]
+        public void LiveCoastReadinessLine_FormatsNearbyCoastInlandAndSanitizesInputs()
+        {
+            string readyLine = CoastalHarborMath.FormatLiveCoastReadinessLine(
+                biomeName: "Meadows",
+                elevationY: 32.4f,
+                hasNearbyCoast: true,
+                nearestCoastDistMeters: 48.2f,
+                placementMode: "CoastalOcean");
+
+            Assert.Contains("Meadows", readyLine, StringComparison.Ordinal);
+            Assert.Contains("32.4m", readyLine, StringComparison.Ordinal);
+            Assert.Contains("48m", readyLine, StringComparison.Ordinal);
+            Assert.Contains("Play Here Ready", readyLine, StringComparison.Ordinal);
+            Assert.Contains("CoastalOcean", readyLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("\n", readyLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("\r", readyLine, StringComparison.Ordinal);
+
+            string inlandLine = CoastalHarborMath.FormatLiveCoastReadinessLine(
+                biomeName: "Mountain",
+                elevationY: 118.6f,
+                hasNearbyCoast: false,
+                nearestCoastDistMeters: 2450f,
+                placementMode: "OpenWorldCoast");
+
+            Assert.Contains("Mountain", inlandLine, StringComparison.Ordinal);
+            Assert.Contains("118.6m", inlandLine, StringComparison.Ordinal);
+            Assert.Contains("Inland", inlandLine, StringComparison.Ordinal);
+            Assert.Contains("NW Harbor", inlandLine, StringComparison.Ordinal);
+            Assert.Contains("OpenWorldCoast", inlandLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("\n", inlandLine, StringComparison.Ordinal);
+
+            string skyLine = CoastalHarborMath.FormatLiveCoastReadinessLine(
+                biomeName: "BlackForest",
+                elevationY: 34.0f,
+                hasNearbyCoast: true,
+                nearestCoastDistMeters: 19.7f,
+                placementMode: "SkyBasinFallback");
+
+            Assert.Contains("BlackForest", skyLine, StringComparison.Ordinal);
+            Assert.Contains("20m", skyLine, StringComparison.Ordinal);
+            Assert.Contains("SkyBasinFallback", skyLine, StringComparison.Ordinal);
+
+            // Non-finite, negative, and null/whitespace inputs degrade cleanly without throwing
+            string sanitized = CoastalHarborMath.FormatLiveCoastReadinessLine(
+                biomeName: "   ",
+                elevationY: float.NaN,
+                hasNearbyCoast: true,
+                nearestCoastDistMeters: -12f,
+                placementMode: string.Empty);
+
+            Assert.Contains("Unknown", sanitized, StringComparison.Ordinal);
+            Assert.Contains("0.0m", sanitized, StringComparison.Ordinal);
+            Assert.Contains("0m", sanitized, StringComparison.Ordinal);
+            Assert.Contains("CoastalOcean", sanitized, StringComparison.Ordinal);
+            Assert.DoesNotContain("NaN", sanitized, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void PhaseObjectiveCue_CoversAllModesAndPhasesWithCrispOneLineNewcomerGuidance()
+        {
+            FloodGameMode[] allModes =
+            {
+                FloodGameMode.ClassicFlood,
+                FloodGameMode.TeamFlood,
+                FloodGameMode.PracticeDockyard,
+                FloodGameMode.DrakkarWars,
+                FloodGameMode.RagnarokArmada
+            };
+
+            FloodPhase[] allPhases =
+            {
+                FloodPhase.Idle,
+                FloodPhase.Lobby,
+                FloodPhase.Build,
+                FloodPhase.FloodRise,
+                FloodPhase.Fight,
+                FloodPhase.RoundEnd,
+                FloodPhase.MatchOver
+            };
+
+            foreach (FloodGameMode mode in allModes)
+            {
+                foreach (FloodPhase phase in allPhases)
+                {
+                    string cue = FloodHudObjectiveHelper.FormatPhaseObjectiveCue(mode, phase);
+                    Assert.False(string.IsNullOrWhiteSpace(cue), $"Empty cue for {mode}/{phase}");
+                    Assert.DoesNotContain("\n", cue, StringComparison.Ordinal);
+                    Assert.DoesNotContain("\r", cue, StringComparison.Ordinal);
+                    Assert.InRange(cue.Length, 24, 145);
+
+                    bool hasActionableHint =
+                        cue.Contains("[N]", StringComparison.Ordinal) ||
+                        cue.Contains("[P]", StringComparison.Ordinal) ||
+                        cue.Contains("[O]", StringComparison.Ordinal) ||
+                        cue.Contains("[F7]", StringComparison.Ordinal) ||
+                        cue.Contains("Catapult", StringComparison.OrdinalIgnoreCase) ||
+                        cue.Contains("broadside", StringComparison.OrdinalIgnoreCase);
+                    Assert.True(hasActionableHint, $"Expected actionable hotkey or naval role cue for {mode}/{phase}: '{cue}'");
+                }
+            }
+
+            // Spot-check key newcomer clarity cues for Build, FloodRise, Fight, Lobby across modes
+            string classicBuild = FloodHudObjectiveHelper.FormatPhaseObjectiveCue(FloodGameMode.ClassicFlood, FloodPhase.Build);
+            Assert.Contains("Hammer", classicBuild, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[N]", classicBuild, StringComparison.Ordinal);
+
+            string classicFight = FloodHudObjectiveHelper.FormatPhaseObjectiveCue(FloodGameMode.ClassicFlood, FloodPhase.Fight);
+            Assert.Contains("raft", classicFight, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[P]", classicFight, StringComparison.Ordinal);
+            Assert.Contains("Flotsam", classicFight, StringComparison.OrdinalIgnoreCase);
+
+            string teamBuild = FloodHudObjectiveHelper.FormatPhaseObjectiveCue(FloodGameMode.TeamFlood, FloodPhase.Build);
+            Assert.Contains("team", teamBuild, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[N]", teamBuild, StringComparison.Ordinal);
+
+            string practiceFight = FloodHudObjectiveHelper.FormatPhaseObjectiveCue(FloodGameMode.PracticeDockyard, FloodPhase.Fight);
+            Assert.Contains("bot", practiceFight, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[P]", practiceFight, StringComparison.Ordinal);
+
+            string drakkarFight = FloodHudObjectiveHelper.FormatPhaseObjectiveCue(FloodGameMode.DrakkarWars, FloodPhase.Fight);
+            Assert.Contains("Catapult", drakkarFight, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Powder Keg", drakkarFight, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[P]", drakkarFight, StringComparison.Ordinal);
+
+            string armadaFight = FloodHudObjectiveHelper.FormatPhaseObjectiveCue(FloodGameMode.RagnarokArmada, FloodPhase.Fight);
+            Assert.Contains("5-Wave", armadaFight, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Catapult", armadaFight, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Flagship", armadaFight, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("[P]", armadaFight, StringComparison.Ordinal);
+
+            // Unknown enum values degrade safely to valid 1-line guidance
+            string unknownFallback = FloodHudObjectiveHelper.FormatPhaseObjectiveCue((FloodGameMode)999, (FloodPhase)999);
+            Assert.False(string.IsNullOrWhiteSpace(unknownFallback));
+            Assert.DoesNotContain("\n", unknownFallback, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void CompiledModAssembly_WiresLiveCoastReadinessObjectiveCueAndFiveUiSuppressionGates()
+        {
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            TypeDefinition? hostModalType = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodHostMenuModal");
+            TypeDefinition? hudOverlayType = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodHudOverlay");
+
+            Assert.NotNull(hostModalType);
+            Assert.NotNull(hudOverlayType);
+
+            // FloodHostMenuModal wires throttled (Time.unscaledTime) TryLocateOpenWorldCoastNear + FormatLiveCoastReadinessLine
+            var hostCalls = hostModalType!.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand)
+                .OfType<MethodReference>()
+                .Select(mr => $"{mr.DeclaringType.Name}.{mr.Name}")
+                .ToHashSet(StringComparer.Ordinal);
+
+            Assert.Contains("CoastalHarborMath.FormatLiveCoastReadinessLine", hostCalls);
+            Assert.Contains("OceanLocatorService.TryLocateOpenWorldCoastNear", hostCalls);
+            Assert.Contains("Time.get_unscaledTime", hostCalls);
+            Assert.Contains("FloodHudOverlay.IsExternalUiCapturingInput", hostCalls);
+
+            // FloodHudOverlay wires FormatPhaseObjectiveCue and checks all 5 Valheim UI suppression gates
+            var hudCalls = hudOverlayType!.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand)
+                .OfType<MethodReference>()
+                .Select(mr => $"{mr.DeclaringType.Name}.{mr.Name}")
+                .ToHashSet(StringComparer.Ordinal);
+
+            Assert.Contains("FloodHudObjectiveHelper.FormatPhaseObjectiveCue", hudCalls);
+
+            MethodDefinition? uiGateMethod = hudOverlayType.Methods.FirstOrDefault(m => m.Name == "IsExternalUiCapturingInput");
+            Assert.NotNull(uiGateMethod);
+            var gateCalls = uiGateMethod!.Body.Instructions
+                .Select(i => i.Operand)
+                .OfType<MethodReference>()
+                .Select(mr => $"{mr.DeclaringType.Name}.{mr.Name}")
+                .ToHashSet(StringComparer.Ordinal);
+
+            Assert.Contains("Console.IsVisible", gateCalls);
+            Assert.Contains("Chat.HasFocus", gateCalls);
+            Assert.Contains("TextInput.IsVisible", gateCalls);
+            Assert.Contains("Minimap.IsOpen", gateCalls);
+            Assert.Contains("Menu.IsVisible", gateCalls);
+        }
+
         private static byte[] BuildPacketWithTrailingOrigin(int baseLen, float ox, float oy, float oz)
         {
             using var ms = new MemoryStream(baseLen + 12);

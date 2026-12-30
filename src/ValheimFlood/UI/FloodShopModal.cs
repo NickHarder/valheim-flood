@@ -145,6 +145,11 @@ namespace ValheimFlood.UI
                 return;
             }
 
+            if (FloodHudOverlay.IsExternalUiCapturingInput())
+            {
+                return;
+            }
+
             EnsureStyles();
 
             Matrix4x4 prevMatrix = FloodHudOverlay.BeginGuiScale(out float vw, out float vh);

@@ -83,6 +83,11 @@ namespace ValheimFlood.UI
         private static int _lastLivingHumanCount = -1;
         private static string _cachedReadyLine = string.Empty;
 
+        // FL-5 Dirty-checked string cache: 3-Second Newcomer Objective Strip
+        private static FloodGameMode _lastObjectiveMode = (FloodGameMode)(-1);
+        private static FloodPhase _lastObjectivePhase = (FloodPhase)(-1);
+        private static string _cachedObjectiveCueLine = string.Empty;
+
         // FL-5 Dirty-checked string cache: Raft Buoyancy Panel
         private static int _lastBuoyPieces = -1;
         private static int _lastBuoyHulls = -1;
@@ -296,9 +301,53 @@ namespace ValheimFlood.UI
             _toastUntilTime = Time.unscaledTime + Mathf.Max(0.5f, durationSec);
         }
 
+        public static bool IsExternalUiCapturingInput()
+        {
+            if (Chat.instance != null && Chat.instance.HasFocus())
+            {
+                return true;
+            }
+
+            if (global::Console.IsVisible() ||
+                TextInput.IsVisible() ||
+                Minimap.IsOpen() ||
+                Menu.IsVisible())
+            {
+                return true;
+            }
+
+            return false;
+        }
+
         public static void UpdateInput()
         {
             if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            // Input & cursor hygiene: release modal input locks cleanly on disconnect or when Pause Menu / Minimap opens
+            if (ZNet.instance == null || Player.m_localPlayer == null || Menu.IsVisible() || Minimap.IsOpen())
+            {
+                if (FloodHostMenuModal.IsOpen)
+                {
+                    FloodHostMenuModal.Close();
+                }
+
+                if (FloodShopModal.IsOpen)
+                {
+                    FloodShopModal.Close();
+                }
+
+                if (_scoreboardOpen && (ZNet.instance == null || Player.m_localPlayer == null || Menu.IsVisible()))
+                {
+                    _scoreboardOpen = false;
+                }
+
+                return;
+            }
+
+            if (IsExternalUiCapturingInput())
             {
                 return;
             }
@@ -343,12 +392,14 @@ namespace ValheimFlood.UI
                     DrawSubmergedVignette(vw, vh);
                 }
 
-                // 2. Top Phase / Timer / WaterY / Ready Bar (+ RagnarokArmada Wave Banner)
-                DrawTopPhaseAndWaterBar(vw);
+                // 2. Top Phase / Timer / WaterY / Ready Bar (+ RagnarokArmada Wave Banner + Newcomer Objective Cue)
+                float topStackBottom = DrawTopPhaseAndWaterBar(vw);
                 if (FloodStateMachine.CurrentMode == FloodGameMode.RagnarokArmada)
                 {
-                    DrawRagnarokArmadaWaveBanner(vw);
+                    topStackBottom = DrawRagnarokArmadaWaveBanner(vw, topStackBottom);
                 }
+
+                float objectiveBottom = DrawPhaseObjectiveCueStrip(vw, topStackBottom);
 
                 // 3. Tactical Status Panel (Drakkar Fleet / Armada Flagship / Raft Buoyancy)
                 if (FloodStateMachine.CurrentMode == FloodGameMode.DrakkarWars)
@@ -375,7 +426,7 @@ namespace ValheimFlood.UI
                 {
                     float toastW = 540f;
                     float toastX = (vw - toastW) * 0.5f;
-                    float toastY = FloodStateMachine.CurrentPhase == FloodPhase.Build ? 116f : 94f;
+                    float toastY = objectiveBottom + 6f;
                     GUI.Box(new Rect(toastX, toastY, toastW, 34f), GUIContent.none, _panelStyle);
                     GUI.Label(new Rect(toastX + 8f, toastY + 6f, toastW - 16f, 24f), _cachedToastFormatted, _centerWarnStyle);
                 }
@@ -383,7 +434,12 @@ namespace ValheimFlood.UI
                 // 7. 3.5s Remote Phase Banner (with fade-out)
                 if (FloodStateMachine.ActivePhaseBanner != null && FloodStateMachine.ActivePhaseBannerRemainingSec > 0f)
                 {
-                    DrawRemotePhaseBanner(FloodStateMachine.ActivePhaseBanner, FloodStateMachine.ActivePhaseBannerRemainingSec, vw, vh);
+                    DrawRemotePhaseBanner(
+                        FloodStateMachine.ActivePhaseBanner,
+                        FloodStateMachine.ActivePhaseBannerRemainingSec,
+                        vw,
+                        vh,
+                        objectiveBottom + 12f);
                 }
 
                 // 8. MatchOver Podium Superlatives Card
@@ -394,8 +450,8 @@ namespace ValheimFlood.UI
                     DrawMatchOverPodium(FloodStateMachine.LatestMatchAwards, vw, vh);
                 }
 
-                // 9. [O] Scoreboard Overlay
-                if (_scoreboardOpen)
+                // 9. [O] Scoreboard Overlay (suppressed when Console/Chat/TextInput/Minimap/Menu active)
+                if (_scoreboardOpen && !IsExternalUiCapturingInput())
                 {
                     DrawScoreboardOverlay(vw, vh);
                 }
@@ -410,7 +466,7 @@ namespace ValheimFlood.UI
         // HUD Sections (FL-5 Dirty-Checked Zero-GC String Caching)
         // -----------------------------------------------------------------
 
-        private static void DrawTopPhaseAndWaterBar(float vw)
+        private static float DrawTopPhaseAndWaterBar(float vw)
         {
             FloodGameMode mode = FloodStateMachine.CurrentMode;
             FloodPhase phase = FloodStateMachine.CurrentPhase;
@@ -512,6 +568,35 @@ namespace ValheimFlood.UI
 
                 GUI.Label(new Rect(x + 10f, nextY, w - 20f, 20f), _cachedReadyLine, _centerWarnStyle);
             }
+
+            return y + h;
+        }
+
+        private static float DrawPhaseObjectiveCueStrip(float vw, float topStackBottom)
+        {
+            FloodGameMode mode = FloodStateMachine.CurrentMode;
+            FloodPhase phase = FloodStateMachine.CurrentPhase;
+            if (mode != _lastObjectiveMode || phase != _lastObjectivePhase)
+            {
+                _lastObjectiveMode = mode;
+                _lastObjectivePhase = phase;
+                string cue = FloodHudObjectiveHelper.FormatPhaseObjectiveCue(mode, phase);
+                _cachedObjectiveCueLine = $"<color=#E6F4FF><b>{cue}</b></color>";
+            }
+
+            if (string.IsNullOrEmpty(_cachedObjectiveCueLine))
+            {
+                return topStackBottom;
+            }
+
+            float w = Mathf.Clamp(vw - 700f, 510f, 760f);
+            float h = 24f;
+            float x = (vw - w) * 0.5f;
+            float y = topStackBottom + 4f;
+
+            GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
+            GUI.Label(new Rect(x + 10f, y + 2f, w - 20f, 20f), _cachedObjectiveCueLine, _centerWarnStyle);
+            return y + h;
         }
 
         private static void DrawRaftBuoyancyPanel()
@@ -603,13 +688,13 @@ namespace ValheimFlood.UI
             DrawSingleShipZoneBlock(1, new Rect(x + 10f, y + 124f, w - 20f, 66f), "BLUE WOLVES", "#6EC4FF", DrakkarShipEngine.BlueShipState);
         }
 
-        private static void DrawRagnarokArmadaWaveBanner(float vw)
+        private static float DrawRagnarokArmadaWaveBanner(float vw, float topBarBottom)
         {
             float w = 510f;
             bool hasHazards = ArmadaActiveHazardsBitmask != 0;
             float h = hasHazards ? 72f : 50f;
             float x = (vw - w) * 0.5f;
-            float y = 76f;
+            float y = Mathf.Max(76f, topBarBottom + 4f);
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
             FloodIconAtlas.DrawIcon(new Rect(x + 10f, y + 10f, 28f, 28f), FloodIconAtlas.KeyHudArmadaWave);
@@ -648,6 +733,8 @@ namespace ValheimFlood.UI
                     GUI.Label(new Rect(px + 20f, py - 1f, 96f, 18f), "<color=#FFE066><b>LEVIATHAN</b></color>", _subLabelStyle);
                 }
             }
+
+            return y + h;
         }
 
         private static void DrawArmadaFlagshipPanel()
@@ -846,7 +933,7 @@ namespace ValheimFlood.UI
                 _subLabelStyle);
         }
 
-        private static void DrawRemotePhaseBanner(FloodPhaseBannerData banner, float remainingSec, float vw, float vh)
+        private static void DrawRemotePhaseBanner(FloodPhaseBannerData banner, float remainingSec, float vw, float vh, float minBannerY)
         {
             if (!ReferenceEquals(banner, _lastBannerRef))
             {
@@ -876,7 +963,7 @@ namespace ValheimFlood.UI
             float w = Mathf.Min(600f, vw - 48f);
             float h = string.IsNullOrEmpty(banner.Subtitle) ? 58f : 86f;
             float x = (vw - w) * 0.5f;
-            float y = Mathf.Max(128f, vh * 0.21f);
+            float y = Mathf.Max(minBannerY, Mathf.Max(128f, vh * 0.21f));
 
             Color prevColor = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, alpha);
@@ -1069,6 +1156,10 @@ namespace ValheimFlood.UI
             _lastReadyCount = -1;
             _lastLivingHumanCount = -1;
             _cachedReadyLine = string.Empty;
+
+            _lastObjectiveMode = (FloodGameMode)(-1);
+            _lastObjectivePhase = (FloodPhase)(-1);
+            _cachedObjectiveCueLine = string.Empty;
 
             _buoyCacheValid = false;
             _lastBuoyPieces = -1;
