@@ -1874,6 +1874,8 @@ namespace ValheimFlood.Match
             CancelLocalPlankRepair(applyPenalty: false);
             ResetHeadlessReferencePositionServer();
             FloodBasinManager.RestoreHiddenBuildBayClutter();
+            FloodBasinManager.ClearBuildBayCornerLanterns();
+            FloodBasinManager.ClearCoastalHarborDressing();
             FloodBotController.ClearBotsServer();
             FloodBotController.DisposeMaterials();
             FloodBotController.ResetMatchProgression();
@@ -5183,6 +5185,10 @@ namespace ValheimFlood.Match
             }
 
             Vector3 perchPos;
+            bool hasLookRot = false;
+            Quaternion lookRot = Quaternion.identity;
+            string toastMessage = "Spectator Balcony — watching the rest of the round!";
+
             if (IsOceanShipMode(CurrentMode))
             {
                 Vector3 center = _activeOceanCenter.sqrMagnitude > 1f ? _activeOceanCenter : local.transform.position;
@@ -5190,13 +5196,53 @@ namespace ValheimFlood.Match
                 EnsureOceanSpectatorPlatform(perchPos);
                 perchPos += Vector3.up * 1.2f;
             }
+            else if (FloodBasinManager.IsCoastalOceanMode &&
+                     OceanLocatorService.TryResolveShorelineSpectatorPerch(
+                         FloodBasinManager.ActiveBasinOrigin,
+                         out Vector3 shorelinePerch,
+                         out Quaternion shorelineLookRot))
+            {
+                FloodBasinManager.SpawnCoastalHarborDressingClient();
+                perchPos = shorelinePerch + Vector3.up * 0.45f;
+                lookRot = shorelineLookRot;
+                hasLookRot = true;
+                toastMessage = "Shoreline Campfire Overlook — watching the harbor battle!";
+            }
             else
             {
                 perchPos = FloodBasinManager.GetSpectatorSpawnPoint() + Vector3.up * 0.6f;
             }
 
             TeleportLocalPlayer(local, perchPos);
-            FloodHudOverlay.ShowToast("Spectator Balcony — watching the rest of the round!", 3.5f);
+            if (hasLookRot)
+            {
+                ApplyLocalPlayerLookRotation(local, lookRot);
+            }
+
+            FloodHudOverlay.ShowToast(toastMessage, 3.5f);
+        }
+
+        private static void ApplyLocalPlayerLookRotation(Player local, Quaternion lookRot)
+        {
+            if (local == null)
+            {
+                return;
+            }
+
+            local.transform.rotation = lookRot;
+            if (local.m_body != null)
+            {
+                local.m_body.rotation = lookRot;
+            }
+
+            local.m_lookYaw = lookRot;
+            local.SetLookDir(lookRot * Vector3.forward);
+
+            ZDO playerZdo = local.m_nview != null ? local.m_nview.GetZDO() : null;
+            if (playerZdo != null)
+            {
+                playerZdo.SetRotation(lookRot);
+            }
         }
 
         private static void EnsureOceanSpectatorPlatform(Vector3 platformPos)

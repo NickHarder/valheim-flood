@@ -933,6 +933,13 @@ namespace ValheimFlood.Core
         public const float BuildBayCenterOffsetXZ = 22.0f;
         public const float BuildBayClutterHalfExtentMeters = 5.0f;
 
+        // Shoreline Viking Campfire Spectator Overlook geometry
+        public const int ShorelineOverlookAzimuthCount = 24;
+        public const float ShorelineOverlookMinGroundY = 31.4f;
+        public const float ShorelineOverlookMaxGroundY = 44.0f;
+        public const float ShorelineOverlookIdealGroundY = 35.0f;
+        public static readonly float[] ShorelineOverlookRadii = { 48f, 62f, 78f };
+
         // Scenic fjord / archipelago sound thresholds for DrakkarWars & RagnarokArmada
         public const float ScenicFjordNavigableRadius = 125f;
         public const float ScenicFjordInnerMaxHeight = 15.0f;
@@ -1320,6 +1327,88 @@ namespace ValheimFlood.Core
             originX = x;
             originY = y;
             originZ = z;
+            return true;
+        }
+
+        /// <summary>
+        /// Scans 24 azimuths at 48m, 62m, and 78m around a CoastalOcean / OpenWorldCoast harbor center,
+        /// selecting the best dry-land coastal bluff (31.4m &lt;= groundY &lt;= 44.0m) facing back toward
+        /// the water basin. Returns false when only deep ocean or cliffs &gt; 44m surround the harbor.
+        /// </summary>
+        public static bool TrySelectShorelineOverlookPoint(
+            float basinOriginX,
+            float basinOriginZ,
+            Func<float, float, float> sampleHeight,
+            out float overlookX,
+            out float overlookY,
+            out float overlookZ,
+            out float lookYawDeg)
+        {
+            overlookX = 0f;
+            overlookY = 0f;
+            overlookZ = 0f;
+            lookYawDeg = 0f;
+
+            if (sampleHeight == null || !IsFinite(basinOriginX) || !IsFinite(basinOriginZ))
+            {
+                return false;
+            }
+
+            float bestScore = float.NegativeInfinity;
+            float bestX = 0f;
+            float bestY = 0f;
+            float bestZ = 0f;
+            double angleStep = (Math.PI * 2.0) / ShorelineOverlookAzimuthCount;
+
+            for (int rIdx = 0; rIdx < ShorelineOverlookRadii.Length; rIdx++)
+            {
+                float radius = ShorelineOverlookRadii[rIdx];
+                float proximityScore = (90f - radius) * 2.5f;
+
+                for (int a = 0; a < ShorelineOverlookAzimuthCount; a++)
+                {
+                    double angle = a * angleStep;
+                    float px = basinOriginX + ((float)Math.Cos(angle) * radius);
+                    float pz = basinOriginZ + ((float)Math.Sin(angle) * radius);
+                    float groundY = sampleHeight(px, pz);
+
+                    if (!IsFinite(groundY) ||
+                        groundY < ShorelineOverlookMinGroundY ||
+                        groundY > ShorelineOverlookMaxGroundY)
+                    {
+                        continue;
+                    }
+
+                    float elevationScore = 100f - (Math.Abs(groundY - ShorelineOverlookIdealGroundY) * 6.0f);
+                    float score = proximityScore + elevationScore;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestX = px;
+                        bestY = groundY;
+                        bestZ = pz;
+                    }
+                }
+            }
+
+            if (float.IsNegativeInfinity(bestScore))
+            {
+                return false;
+            }
+
+            overlookX = bestX;
+            overlookY = bestY;
+            overlookZ = bestZ;
+
+            float toBasinX = basinOriginX - bestX;
+            float toBasinZ = basinOriginZ - bestZ;
+            float yaw = (float)(Math.Atan2(toBasinX, toBasinZ) * (180.0 / Math.PI));
+            if (yaw < 0f)
+            {
+                yaw += 360f;
+            }
+
+            lookYawDeg = yaw;
             return true;
         }
 

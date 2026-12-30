@@ -483,6 +483,170 @@ namespace ValheimFlood.Tests
             Assert.Contains("StaticPhysics", audioTypeRefs);
         }
 
+        // =================================================================
+        // 7. Shoreline Viking Campfire Spectator Overlook & Harbor Dressing
+        // =================================================================
+
+        [Fact]
+        public void ShorelineOverlookMath_SelectsDryBluffFacingHarborAndRejectsOceanAndSteepCliffs()
+        {
+            const float ox = -3840f;
+            const float oz = 4224f;
+
+            // Open ocean everywhere -> returns false cleanly (keeps sky/balcony fallback)
+            Assert.False(CoastalHarborMath.TrySelectShorelineOverlookPoint(
+                ox,
+                oz,
+                (_, _) => 22.0f,
+                out _,
+                out _,
+                out _,
+                out _));
+
+            // Steep sheer cliffs (> 44m) everywhere -> rejected
+            Assert.False(CoastalHarborMath.TrySelectShorelineOverlookPoint(
+                ox,
+                oz,
+                (_, _) => 46.5f,
+                out _,
+                out _,
+                out _,
+                out _));
+
+            // Mixed coast: deep ocean south/east, steep >44m cliff north, dry 35.5m bluff west at ~48m
+            bool found = CoastalHarborMath.TrySelectShorelineOverlookPoint(
+                ox,
+                oz,
+                (x, z) =>
+                {
+                    float dx = x - ox;
+                    float dz = z - oz;
+                    if (dz > 30f) return 49.0f; // steep cliff north (> 44m)
+                    if (dx < -40f && Math.Abs(dz) < 12f) return 35.5f; // ideal dry bluff west
+                    if (dx > 55f && Math.Abs(dz) < 12f) return 32.0f; // lower farther beach east
+                    return 21.0f; // deep ocean
+                },
+                out float overlookX,
+                out float overlookY,
+                out float overlookZ,
+                out float lookYawDeg);
+
+            Assert.True(found);
+            Assert.InRange(overlookY, CoastalHarborMath.ShorelineOverlookMinGroundY, CoastalHarborMath.ShorelineOverlookMaxGroundY);
+            Assert.Equal(35.5f, overlookY, precision: 3);
+            Assert.True(overlookX < ox - 45f, $"Expected dry bluff to the west of basin, got overlookX={overlookX}");
+            Assert.InRange(Math.Abs(overlookZ - oz), 0f, 12f);
+
+            // Facing back east toward harbor (+X direction -> yaw ~90 deg)
+            Assert.InRange(lookYawDeg, 75f, 105f);
+
+            // Verify boundary thresholds: 31.39f rejected, 44.01f rejected, exact 31.4f & 44.0f accepted
+            Assert.False(CoastalHarborMath.TrySelectShorelineOverlookPoint(ox, oz, (_, _) => 31.39f, out _, out _, out _, out _));
+            Assert.False(CoastalHarborMath.TrySelectShorelineOverlookPoint(ox, oz, (_, _) => 44.01f, out _, out _, out _, out _));
+            Assert.True(CoastalHarborMath.TrySelectShorelineOverlookPoint(ox, oz, (_, _) => 31.4f, out _, out float minY, out _, out _));
+            Assert.Equal(31.4f, minY, precision: 3);
+            Assert.True(CoastalHarborMath.TrySelectShorelineOverlookPoint(ox, oz, (_, _) => 44.0f, out _, out float maxY, out _, out _));
+            Assert.Equal(44.0f, maxY, precision: 3);
+        }
+
+        [Fact]
+        public void CompiledModAssembly_ShorelineDressingStripsEffectAreaRandomMaterialValuesAndPreservesZeroQueue()
+        {
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            TypeDefinition? basinType = modAssembly.MainModule.GetType("ValheimFlood.Arena.FloodBasinManager");
+            TypeDefinition? locatorType = modAssembly.MainModule.GetType("ValheimFlood.Arena.OceanLocatorService");
+            TypeDefinition? smType = modAssembly.MainModule.GetType("ValheimFlood.Match.FloodStateMachine");
+
+            Assert.NotNull(basinType);
+            Assert.NotNull(locatorType);
+            Assert.NotNull(smType);
+
+            // OceanLocatorService exposes live shoreline perch wrapper
+            Assert.Contains(locatorType!.Methods, m => m.Name == "TryResolveShorelineSpectatorPerch");
+
+            // FloodStateMachine spectator warp wires TryResolveShorelineSpectatorPerch
+            MethodDefinition? warpSpec = smType!.Methods.FirstOrDefault(m => m.Name == "WarpLocalPlayerToSpectatorBalcony");
+            Assert.NotNull(warpSpec);
+            Assert.Contains(
+                warpSpec!.Body.Instructions,
+                i => i.Operand is MethodReference mr && mr.Name == "TryResolveShorelineSpectatorPerch");
+
+            // FloodBasinManager shoreline/dockyard dressing exists and sets ZNetView.m_forceDisableInit + strips required components
+            MethodDefinition? spawnDressing = basinType!.Methods.FirstOrDefault(m => m.Name == "SpawnCoastalHarborDressingClient");
+            MethodDefinition? clearDressing = basinType.Methods.FirstOrDefault(m => m.Name == "ClearCoastalHarborDressing");
+            MethodDefinition? stripMethod = basinType.Methods.FirstOrDefault(m => m.Name == "StripZeroZdoDecorativeComponents");
+            MethodDefinition? instantiateHelper = basinType.Methods.FirstOrDefault(m => m.Name == "InstantiateZeroZdoDecorativeVisual");
+
+            Assert.NotNull(spawnDressing);
+            Assert.NotNull(clearDressing);
+            Assert.NotNull(stripMethod);
+            Assert.NotNull(instantiateHelper);
+
+            Assert.Contains(
+                instantiateHelper!.Body.Instructions,
+                i => i.Operand is FieldReference fr && fr.Name == "m_forceDisableInit");
+
+            var strippedTypes = stripMethod!.Body.Instructions
+                .Select(i => i.Operand)
+                .OfType<GenericInstanceMethod>()
+                .SelectMany(g => g.GenericArguments)
+                .Select(t => t.Name)
+                .ToHashSet(StringComparer.Ordinal);
+
+            string[] requiredStripped =
+            {
+                "EffectArea",
+                "RandomMaterialValues",
+                "MaterialVariation",
+                "StaticPhysics",
+                "Fireplace",
+                "SmokeSpawner",
+                "Piece",
+                "WearNTear",
+                "ZNetView",
+                "Collider",
+                "Rigidbody"
+            };
+            foreach (string req in requiredStripped)
+            {
+                Assert.Contains(req, strippedTypes);
+            }
+
+            // Confirm zero System.Collections.Generic.Queue<T> references across the entire mod assembly
+            foreach (TypeDefinition type in modAssembly.MainModule.GetTypes())
+            {
+                foreach (FieldDefinition f in type.Fields)
+                {
+                    Assert.DoesNotContain("System.Collections.Generic.Queue", f.FieldType.FullName, StringComparison.Ordinal);
+                }
+
+                foreach (MethodDefinition m in type.Methods)
+                {
+                    if (!m.HasBody) continue;
+                    foreach (VariableDefinition v in m.Body.Variables)
+                    {
+                        Assert.DoesNotContain("System.Collections.Generic.Queue", v.VariableType.FullName, StringComparison.Ordinal);
+                    }
+
+                    foreach (Instruction instr in m.Body.Instructions)
+                    {
+                        if (instr.Operand is MemberReference mr && mr.DeclaringType != null)
+                        {
+                            Assert.DoesNotContain("System.Collections.Generic.Queue", mr.DeclaringType.FullName, StringComparison.Ordinal);
+                        }
+                    }
+                }
+            }
+        }
+
         private static byte[] BuildPacketWithTrailingOrigin(int baseLen, float ox, float oy, float oz)
         {
             using var ms = new MemoryStream(baseLen + 12);

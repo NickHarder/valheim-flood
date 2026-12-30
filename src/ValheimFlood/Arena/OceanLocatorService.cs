@@ -339,6 +339,56 @@ namespace ValheimFlood.Arena
         }
 
         /// <summary>
+        /// Resolves a real dry-land coastal bluff overlooking a CoastalOcean / OpenWorldCoast harbor
+        /// (scanning 24 azimuths at 48m, 62m, and 78m for 31.4m &lt;= groundY &lt;= 44.0m) with rotation
+        /// facing back toward the water basin. Returns false for SkyBasinFallback or deep open ocean.
+        /// </summary>
+        public static bool TryResolveShorelineSpectatorPerch(
+            Vector3 basinOrigin,
+            out Vector3 perchPos,
+            out Quaternion lookRot)
+        {
+            perchPos = Vector3.zero;
+            lookRot = Quaternion.identity;
+
+            WorldGenerator wg = WorldGenerator.instance;
+            if (wg == null || basinOrigin.y >= CoastalHarborMath.SkyBasinAltitudeThresholdY)
+            {
+                return false;
+            }
+
+            if (!CoastalHarborMath.TrySelectShorelineOverlookPoint(
+                    basinOrigin.x,
+                    basinOrigin.z,
+                    wg.GetHeight,
+                    out float ox,
+                    out float oy,
+                    out float oz,
+                    out float lookYawDeg))
+            {
+                return false;
+            }
+
+            float resolvedY = oy;
+            if (ZoneSystem.instance != null &&
+                ZoneSystem.instance.GetGroundHeight(new Vector3(ox, oy, oz), out float loadedGroundY) &&
+                !float.IsNaN(loadedGroundY) &&
+                !float.IsInfinity(loadedGroundY) &&
+                loadedGroundY >= CoastalHarborMath.ShorelineOverlookMinGroundY &&
+                loadedGroundY <= CoastalHarborMath.ShorelineOverlookMaxGroundY)
+            {
+                resolvedY = loadedGroundY;
+            }
+
+            perchPos = new Vector3(ox, resolvedY, oz);
+            Vector3 toBasin = new Vector3(basinOrigin.x - ox, 0f, basinOrigin.z - oz);
+            lookRot = toBasin.sqrMagnitude > 0.001f
+                ? Quaternion.LookRotation(toBasin.normalized, Vector3.up)
+                : Quaternion.Euler(0f, lookYawDeg, 0f);
+            return true;
+        }
+
+        /// <summary>
         /// Locates the naval battleground for DrakkarWars &amp; RagnarokArmada in the NW quadrant.
         /// Prefers a scenic coastal fjord / archipelago sound (125m deep navigable center &lt; 15m framed
         /// by islands/cliffs &gt;= 33m across &gt;= 3 azimuth sectors at 160m-320m), falling back to a

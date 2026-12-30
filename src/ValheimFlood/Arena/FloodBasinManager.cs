@@ -66,6 +66,22 @@ namespace ValheimFlood.Arena
         private static GameObject _cornerLanternRoot;
         private static readonly List<Material> CornerLanternFallbackMaterials = new List<Material>();
 
+        private static GameObject _coastalHarborDressingRoot;
+        private static readonly List<Material> CoastalDressingFallbackMaterials = new List<Material>();
+        private static bool _hasCoastalDressingOrigin;
+        private static Vector3 _coastalDressingOrigin;
+        private static bool _hasCachedShorelineOverlook;
+        private static Vector3 _cachedShorelineOverlookPos;
+        private static Quaternion _cachedShorelineOverlookRot = Quaternion.identity;
+
+        private static readonly Vector2[] HarborOuterPierCornerOffsetsXZ =
+        {
+            new Vector2(-36f, -36f),
+            new Vector2(36f, -36f),
+            new Vector2(-36f, 36f),
+            new Vector2(36f, 36f)
+        };
+
         private const float BuildBayClutterSweepIntervalSec = 1.0f;
         private static float _nextBuildBayClutterSweepTime;
         private static readonly List<GameObject> HiddenBuildBayClutter = new List<GameObject>(32);
@@ -115,6 +131,7 @@ namespace ValheimFlood.Arena
         {
             _hasActiveBasinOrigin = false;
             _activeBasinOrigin = Vector3.zero;
+            ClearCoastalHarborDressing();
         }
 
         public static bool IsSkyBasinActive { get; private set; }
@@ -150,6 +167,41 @@ namespace ValheimFlood.Arena
         }
 
         /// <summary>
+        /// Resolves (and caches per active CoastalOcean basin origin) the dry-land Shoreline Spectator
+        /// Overlook position and look rotation facing the harbor battle.
+        /// </summary>
+        public static bool TryGetShorelineSpectatorOverlook(out Vector3 perchPos, out Quaternion lookRot)
+        {
+            perchPos = Vector3.zero;
+            lookRot = Quaternion.identity;
+
+            if (!IsCoastalOceanMode)
+            {
+                return false;
+            }
+
+            Vector3 origin = ActiveBasinOrigin;
+            if (_hasCachedShorelineOverlook &&
+                _hasCoastalDressingOrigin &&
+                (origin - _coastalDressingOrigin).sqrMagnitude <= 0.25f)
+            {
+                perchPos = _cachedShorelineOverlookPos;
+                lookRot = _cachedShorelineOverlookRot;
+                return true;
+            }
+
+            if (OceanLocatorService.TryResolveShorelineSpectatorPerch(origin, out perchPos, out lookRot))
+            {
+                _hasCachedShorelineOverlook = true;
+                _cachedShorelineOverlookPos = perchPos;
+                _cachedShorelineOverlookRot = lookRot;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// Allows client-side RPC handlers to mirror whether the Flood Basin is active
         /// so sky daylight overrides / safety floors apply only in SkyBasinFallback mode.
         /// </summary>
@@ -162,18 +214,21 @@ namespace ValheimFlood.Arena
             {
                 if (!IsCoastalOceanMode)
                 {
+                    ClearCoastalHarborDressing();
                     DynamicWaterController.EnsureBasinSafetyFloor();
                 }
                 else
                 {
                     DynamicWaterController.DestroyBasinSafetyFloor();
                     _nextBuildBayClutterSweepTime = 0f;
+                    SpawnCoastalHarborDressingClient();
                 }
             }
             else
             {
                 RestoreHiddenBuildBayClutter();
                 ClearBuildBayCornerLanterns();
+                ClearCoastalHarborDressing();
                 DynamicWaterController.DestroyBasinSafetyFloor();
                 ResetActiveBasinOrigin();
             }
@@ -437,6 +492,7 @@ namespace ValheimFlood.Arena
             if (lanternPrefab != null)
             {
                 stagingHolder = new GameObject("ValheimFlood_LanternStaging");
+                stagingHolder.hideFlags = HideFlags.HideAndDontSave;
                 stagingHolder.SetActive(false);
             }
 
@@ -500,6 +556,489 @@ namespace ValheimFlood.Arena
             }
 
             CornerLanternFallbackMaterials.Clear();
+        }
+
+        /// <summary>
+        /// Spawns zero-ZDO client-side CoastalOcean harbor dressing (headless-gated):
+        /// 1. At the resolved dry-land Shoreline Spectator Overlook: Viking Beach Campfire &amp; Mead Bench
+        ///    Overlook (warm campfire flame/light, wooden bench, and Viking banner facing the harbor).
+        /// 2. Around the CoastalOcean outer pier corners: Norse mooring posts &amp; fluttering Viking banner pennants.
+        /// Every decorative prefab is instantiated under an inactive HideFlags.HideAndDontSave staging holder
+        /// with ZNetView.m_forceDisableInit = true in try/finally and stripped of gameplay/ZDO components
+        /// before reparenting and activation.
+        /// </summary>
+        public static void SpawnCoastalHarborDressingClient()
+        {
+            if (GUIManager.IsHeadless() || !IsCoastalOceanMode)
+            {
+                return;
+            }
+
+            Vector3 origin = ActiveBasinOrigin;
+            if (_coastalHarborDressingRoot != null &&
+                _hasCoastalDressingOrigin &&
+                (origin - _coastalDressingOrigin).sqrMagnitude <= 0.25f)
+            {
+                return;
+            }
+
+            ClearCoastalHarborDressing();
+
+            _coastalHarborDressingRoot = new GameObject("ValheimFlood_CoastalHarborDressing");
+            _coastalHarborDressingRoot.hideFlags = HideFlags.HideAndDontSave;
+            _hasCoastalDressingOrigin = true;
+            _coastalDressingOrigin = origin;
+
+            GameObject stagingHolder = new GameObject("ValheimFlood_CoastalDressingStaging");
+            stagingHolder.hideFlags = HideFlags.HideAndDontSave;
+            stagingHolder.SetActive(false);
+
+            try
+            {
+                ZNetScene netScene = ZNetScene.instance;
+
+                // 1. CoastalOcean outer pier corners: Norse mooring posts & fluttering Viking banner pennants
+                GameObject mooringPrefab = netScene != null
+                    ? (netScene.GetPrefab("wood_pole_log_4") ?? netScene.GetPrefab("wood_pole2") ?? netScene.GetPrefab("wood_pole"))
+                    : null;
+                GameObject bannerPrimary = netScene != null
+                    ? (netScene.GetPrefab("piece_banner01") ?? netScene.GetPrefab("piece_banner04") ?? netScene.GetPrefab("wood_pole"))
+                    : null;
+                GameObject bannerSecondary = netScene != null
+                    ? (netScene.GetPrefab("piece_banner04") ?? netScene.GetPrefab("piece_banner01") ?? netScene.GetPrefab("wood_pole"))
+                    : null;
+
+                float mooringBaseY = BuildDeckWorldY - 1.2f;
+                float bannerBaseY = BuildDeckWorldY + 1.5f;
+
+                for (int i = 0; i < HarborOuterPierCornerOffsetsXZ.Length; i++)
+                {
+                    Vector2 corner = HarborOuterPierCornerOffsetsXZ[i];
+                    Vector3 cornerWorld = new Vector3(origin.x + corner.x, BuildDeckWorldY, origin.z + corner.y);
+                    Vector3 toHarbor = new Vector3(origin.x - cornerWorld.x, 0f, origin.z - cornerWorld.z);
+                    Quaternion faceHarbor = toHarbor.sqrMagnitude > 0.001f
+                        ? Quaternion.LookRotation(toHarbor.normalized, Vector3.up)
+                        : Quaternion.identity;
+                    Vector3 outward = toHarbor.sqrMagnitude > 0.001f ? -toHarbor.normalized : Vector3.forward;
+
+                    // Outer mooring post flanking the sea-wall corner
+                    Vector3 postPos = new Vector3(
+                        cornerWorld.x + outward.x * 1.4f,
+                        mooringBaseY,
+                        cornerWorld.z + outward.z * 1.4f);
+                    GameObject post = InstantiateZeroZdoDecorativeVisual(
+                        mooringPrefab,
+                        stagingHolder.transform,
+                        postPos,
+                        faceHarbor,
+                        $"ValheimFlood_HarborMooringPost_{i + 1}");
+
+                    if (post == null)
+                    {
+                        post = CreateFallbackTimberPost(
+                            $"ValheimFlood_HarborMooringPost_{i + 1}",
+                            postPos + Vector3.up * 1.5f,
+                            faceHarbor,
+                            new Vector3(0.32f, 3.6f, 0.32f),
+                            new Color(0.32f, 0.21f, 0.13f, 1f));
+                    }
+
+                    if (post != null)
+                    {
+                        post.transform.SetParent(_coastalHarborDressingRoot.transform, true);
+                        post.SetActive(true);
+                    }
+
+                    // Fluttering Viking banner pennant on the pier corner facing the harbor basin
+                    GameObject bannerPrefab = (i % 2 == 0) ? bannerPrimary : bannerSecondary;
+                    Vector3 bannerPos = new Vector3(
+                        cornerWorld.x - outward.x * 0.6f,
+                        bannerBaseY,
+                        cornerWorld.z - outward.z * 0.6f);
+                    GameObject banner = InstantiateZeroZdoDecorativeVisual(
+                        bannerPrefab,
+                        stagingHolder.transform,
+                        bannerPos,
+                        faceHarbor,
+                        $"ValheimFlood_HarborBanner_{i + 1}");
+
+                    if (banner == null)
+                    {
+                        Color pennantColor = (i % 2 == 0)
+                            ? new Color(0.74f, 0.16f, 0.14f, 1f)
+                            : new Color(0.16f, 0.38f, 0.72f, 1f);
+                        banner = CreateFallbackBannerVisual(
+                            $"ValheimFlood_HarborBanner_{i + 1}",
+                            bannerPos,
+                            faceHarbor,
+                            pennantColor);
+                    }
+
+                    if (banner != null)
+                    {
+                        banner.transform.SetParent(_coastalHarborDressingRoot.transform, true);
+                        banner.SetActive(true);
+                    }
+                }
+
+                // 2. Shoreline Spectator Overlook: Cozy Viking Beach Campfire & Mead Bench Overlook
+                if (OceanLocatorService.TryResolveShorelineSpectatorPerch(origin, out Vector3 perchPos, out Quaternion lookRot))
+                {
+                    _hasCachedShorelineOverlook = true;
+                    _cachedShorelineOverlookPos = perchPos;
+                    _cachedShorelineOverlookRot = lookRot;
+
+                    SpawnShorelineCampfireOverlookDressing(
+                        netScene,
+                        stagingHolder.transform,
+                        _coastalHarborDressingRoot.transform,
+                        perchPos,
+                        lookRot);
+                }
+            }
+            finally
+            {
+                if (stagingHolder != null)
+                {
+                    UnityEngine.Object.Destroy(stagingHolder);
+                }
+            }
+        }
+
+        public static void ClearCoastalHarborDressing()
+        {
+            if (_coastalHarborDressingRoot != null)
+            {
+                UnityEngine.Object.Destroy(_coastalHarborDressingRoot);
+                _coastalHarborDressingRoot = null;
+            }
+
+            for (int i = 0; i < CoastalDressingFallbackMaterials.Count; i++)
+            {
+                if (CoastalDressingFallbackMaterials[i] != null)
+                {
+                    UnityEngine.Object.Destroy(CoastalDressingFallbackMaterials[i]);
+                }
+            }
+
+            CoastalDressingFallbackMaterials.Clear();
+            _hasCoastalDressingOrigin = false;
+            _coastalDressingOrigin = Vector3.zero;
+            _hasCachedShorelineOverlook = false;
+            _cachedShorelineOverlookPos = Vector3.zero;
+            _cachedShorelineOverlookRot = Quaternion.identity;
+        }
+
+        private static void SpawnShorelineCampfireOverlookDressing(
+            ZNetScene netScene,
+            Transform stagingParent,
+            Transform dressingRoot,
+            Vector3 perchPos,
+            Quaternion lookRot)
+        {
+            Vector3 forward = lookRot * Vector3.forward;
+            Vector3 right = lookRot * Vector3.right;
+
+            // Warm Viking Beach Campfire slightly forward-right of the spectator landing spot
+            Vector3 firePos = perchPos + (forward * 1.9f) + (right * 1.35f);
+            firePos.y = SampleShorelineGroundY(firePos.x, firePos.z, perchPos.y);
+
+            GameObject firePrefab = netScene != null
+                ? (netScene.GetPrefab("fire_pit") ?? netScene.GetPrefab("bonfire"))
+                : null;
+            GameObject campfire = InstantiateZeroZdoDecorativeVisual(
+                firePrefab,
+                stagingParent,
+                firePos,
+                lookRot,
+                "ValheimFlood_OverlookCampfire");
+
+            if (campfire != null)
+            {
+                ActivateCampfireFlameVisuals(campfire);
+            }
+            else
+            {
+                campfire = CreateFallbackCampfireVisual("ValheimFlood_OverlookCampfire", firePos);
+            }
+
+            if (campfire != null)
+            {
+                EnsureWarmCampfirePointLight(campfire);
+                campfire.transform.SetParent(dressingRoot, true);
+                campfire.SetActive(true);
+            }
+
+            // Wooden Viking Mead Bench facing the harbor battle
+            Vector3 benchPos = perchPos - (forward * 1.0f) - (right * 1.45f);
+            benchPos.y = SampleShorelineGroundY(benchPos.x, benchPos.z, perchPos.y);
+
+            GameObject benchPrefab = netScene != null
+                ? (netScene.GetPrefab("piece_bench01") ?? netScene.GetPrefab("wood_bench") ?? netScene.GetPrefab("piece_logbench"))
+                : null;
+            GameObject bench = InstantiateZeroZdoDecorativeVisual(
+                benchPrefab,
+                stagingParent,
+                benchPos,
+                lookRot,
+                "ValheimFlood_OverlookMeadBench");
+
+            if (bench == null)
+            {
+                bench = CreateFallbackTimberPost(
+                    "ValheimFlood_OverlookMeadBench",
+                    benchPos + Vector3.up * 0.35f,
+                    lookRot,
+                    new Vector3(1.85f, 0.55f, 0.55f),
+                    new Color(0.42f, 0.27f, 0.14f, 1f));
+            }
+
+            if (bench != null)
+            {
+                bench.transform.SetParent(dressingRoot, true);
+                bench.SetActive(true);
+            }
+
+            // Viking Shoreline Banner facing the harbor
+            Vector3 bannerPos = perchPos + (forward * 1.15f) - (right * 2.35f);
+            bannerPos.y = SampleShorelineGroundY(bannerPos.x, bannerPos.z, perchPos.y) + 1.85f;
+
+            GameObject bannerPrefab = netScene != null
+                ? (netScene.GetPrefab("piece_banner01") ?? netScene.GetPrefab("piece_banner04") ?? netScene.GetPrefab("wood_pole"))
+                : null;
+            GameObject banner = InstantiateZeroZdoDecorativeVisual(
+                bannerPrefab,
+                stagingParent,
+                bannerPos,
+                lookRot,
+                "ValheimFlood_OverlookBanner");
+
+            if (banner == null)
+            {
+                banner = CreateFallbackBannerVisual(
+                    "ValheimFlood_OverlookBanner",
+                    bannerPos,
+                    lookRot,
+                    new Color(0.82f, 0.22f, 0.15f, 1f));
+            }
+
+            if (banner != null)
+            {
+                banner.transform.SetParent(dressingRoot, true);
+                banner.SetActive(true);
+            }
+        }
+
+        private static GameObject InstantiateZeroZdoDecorativeVisual(
+            GameObject prefab,
+            Transform stagingParent,
+            Vector3 pos,
+            Quaternion rot,
+            string objectName)
+        {
+            if (prefab == null || stagingParent == null)
+            {
+                return null;
+            }
+
+            GameObject clone = null;
+            bool prevForceDisable = ZNetView.m_forceDisableInit;
+            ZNetView.m_forceDisableInit = true;
+            try
+            {
+                clone = UnityEngine.Object.Instantiate(prefab, pos, rot, stagingParent);
+            }
+            finally
+            {
+                ZNetView.m_forceDisableInit = prevForceDisable;
+            }
+
+            if (clone == null)
+            {
+                return null;
+            }
+
+            clone.name = objectName;
+            StripZeroZdoDecorativeComponents(clone);
+            return clone;
+        }
+
+        private static void StripZeroZdoDecorativeComponents(GameObject root)
+        {
+            if (root == null)
+            {
+                return;
+            }
+
+            DestroyComponentsImmediate<EffectArea>(root);
+            DestroyComponentsImmediate<RandomMaterialValues>(root);
+            DestroyComponentsImmediate<MaterialVariation>(root);
+            DestroyComponentsImmediate<StaticPhysics>(root);
+            DestroyComponentsImmediate<Fireplace>(root);
+            DestroyComponentsImmediate<SmokeSpawner>(root);
+            DestroyComponentsImmediate<Piece>(root);
+            DestroyComponentsImmediate<WearNTear>(root);
+            DestroyComponentsImmediate<ZSyncTransform>(root);
+            DestroyComponentsImmediate<ZNetView>(root);
+            DestroyComponentsImmediate<Collider>(root);
+            DestroyComponentsImmediate<Rigidbody>(root);
+        }
+
+        private static void ActivateCampfireFlameVisuals(GameObject campfireRoot)
+        {
+            Transform[] children = campfireRoot.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < children.Length; i++)
+            {
+                Transform child = children[i];
+                if (child == null || child == campfireRoot.transform)
+                {
+                    continue;
+                }
+
+                string lower = child.name.ToLowerInvariant();
+                if (lower.Contains("_enabled") || lower.Contains("flame") || lower.Contains("fire") || lower.Contains("ember"))
+                {
+                    child.gameObject.SetActive(true);
+                }
+            }
+        }
+
+        private static void EnsureWarmCampfirePointLight(GameObject campfireRoot)
+        {
+            Color warmAmber = new Color(1.0f, 0.58f, 0.20f, 1f);
+            Light[] existingLights = campfireRoot.GetComponentsInChildren<Light>(true);
+            if (existingLights != null && existingLights.Length > 0)
+            {
+                for (int i = 0; i < existingLights.Length; i++)
+                {
+                    if (existingLights[i] != null)
+                    {
+                        existingLights[i].enabled = true;
+                        existingLights[i].color = warmAmber;
+                        existingLights[i].range = Mathf.Max(existingLights[i].range, 12.0f);
+                        existingLights[i].intensity = Mathf.Max(existingLights[i].intensity, 1.85f);
+                    }
+                }
+
+                return;
+            }
+
+            var lightHolder = new GameObject("CampfireLight");
+            lightHolder.transform.SetParent(campfireRoot.transform, false);
+            lightHolder.transform.localPosition = new Vector3(0f, 0.85f, 0f);
+            Light point = lightHolder.AddComponent<Light>();
+            point.type = LightType.Point;
+            point.color = warmAmber;
+            point.range = 13.5f;
+            point.intensity = 2.1f;
+        }
+
+        private static float SampleShorelineGroundY(float worldX, float worldZ, float fallbackY)
+        {
+            if (ZoneSystem.instance != null &&
+                ZoneSystem.instance.GetGroundHeight(new Vector3(worldX, fallbackY, worldZ), out float groundY) &&
+                !float.IsNaN(groundY) &&
+                !float.IsInfinity(groundY))
+            {
+                return groundY;
+            }
+
+            if (WorldGenerator.instance != null)
+            {
+                float wgY = WorldGenerator.instance.GetHeight(worldX, worldZ);
+                if (!float.IsNaN(wgY) && !float.IsInfinity(wgY))
+                {
+                    return wgY;
+                }
+            }
+
+            return fallbackY;
+        }
+
+        private static GameObject CreateFallbackCampfireVisual(string name, Vector3 pos)
+        {
+            var root = new GameObject(name);
+            root.transform.position = pos;
+
+            GameObject embers = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            embers.name = "EmberCore";
+            embers.transform.SetParent(root.transform, false);
+            embers.transform.localPosition = new Vector3(0f, 0.18f, 0f);
+            embers.transform.localScale = new Vector3(1.1f, 0.25f, 1.1f);
+            DestroyComponentsImmediate<Collider>(embers);
+            ApplyFallbackDressingMaterial(embers, new Color(0.95f, 0.42f, 0.12f, 1f), emissive: true);
+
+            return root;
+        }
+
+        private static GameObject CreateFallbackTimberPost(
+            string name,
+            Vector3 pos,
+            Quaternion rot,
+            Vector3 scale,
+            Color color)
+        {
+            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = name;
+            go.transform.SetPositionAndRotation(pos, rot);
+            go.transform.localScale = scale;
+            DestroyComponentsImmediate<Collider>(go);
+            ApplyFallbackDressingMaterial(go, color, emissive: false);
+            return go;
+        }
+
+        private static GameObject CreateFallbackBannerVisual(
+            string name,
+            Vector3 pos,
+            Quaternion rot,
+            Color clothColor)
+        {
+            var root = new GameObject(name);
+            root.transform.SetPositionAndRotation(pos, rot);
+
+            GameObject pole = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            pole.name = "BannerPole";
+            pole.transform.SetParent(root.transform, false);
+            pole.transform.localPosition = Vector3.zero;
+            pole.transform.localScale = new Vector3(0.12f, 1.85f, 0.12f);
+            DestroyComponentsImmediate<Collider>(pole);
+            ApplyFallbackDressingMaterial(pole, new Color(0.35f, 0.22f, 0.12f, 1f), emissive: false);
+
+            GameObject cloth = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            cloth.name = "BannerPennant";
+            cloth.transform.SetParent(root.transform, false);
+            cloth.transform.localPosition = new Vector3(0f, 0.55f, 0.25f);
+            cloth.transform.localScale = new Vector3(0.75f, 1.45f, 0.06f);
+            DestroyComponentsImmediate<Collider>(cloth);
+            ApplyFallbackDressingMaterial(cloth, clothColor, emissive: false);
+
+            return root;
+        }
+
+        private static void ApplyFallbackDressingMaterial(GameObject target, Color color, bool emissive)
+        {
+            Renderer renderer = target != null ? target.GetComponent<Renderer>() : null;
+            if (renderer == null)
+            {
+                return;
+            }
+
+            Shader shader = Shader.Find("Standard") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+            if (shader == null)
+            {
+                return;
+            }
+
+            var mat = new Material(shader);
+            mat.color = color;
+            if (emissive && mat.HasProperty("_EmissionColor"))
+            {
+                mat.EnableKeyword("_EMISSION");
+                mat.SetColor("_EmissionColor", color * 1.6f);
+            }
+
+            renderer.sharedMaterial = mat;
+            CoastalDressingFallbackMaterials.Add(mat);
         }
 
         public static bool SpawnBasinServer(string basinName)
@@ -630,6 +1169,7 @@ namespace ValheimFlood.Arena
 
             if (!coastalMode)
             {
+                ClearCoastalHarborDressing();
                 DynamicWaterController.EnsureBasinSafetyFloor();
             }
             else
@@ -637,6 +1177,7 @@ namespace ValheimFlood.Arena
                 DynamicWaterController.DestroyBasinSafetyFloor();
                 _nextBuildBayClutterSweepTime = 0f;
                 SweepBuildBayClutterNow();
+                SpawnCoastalHarborDressingClient();
             }
 
             SkyArenaPathfindingPatches.PokeArenaNavMesh(origin);
@@ -849,6 +1390,7 @@ namespace ValheimFlood.Arena
             ActiveBasinName = string.Empty;
             RestoreHiddenBuildBayClutter();
             ClearBuildBayCornerLanterns();
+            ClearCoastalHarborDressing();
             DynamicWaterController.DestroyBasinSafetyFloor();
 
             if (ZNet.instance == null || !ZNet.instance.IsServer() || ZDOMan.instance == null)
@@ -1091,18 +1633,7 @@ namespace ValheimFlood.Arena
 
         private static void StripVisualLanternComponents(GameObject root)
         {
-            DestroyComponentsImmediate<EffectArea>(root);
-            DestroyComponentsImmediate<RandomMaterialValues>(root);
-            DestroyComponentsImmediate<Fireplace>(root);
-            DestroyComponentsImmediate<SmokeSpawner>(root);
-            DestroyComponentsImmediate<MaterialVariation>(root);
-            DestroyComponentsImmediate<StaticPhysics>(root);
-            DestroyComponentsImmediate<ZSyncTransform>(root);
-            DestroyComponentsImmediate<WearNTear>(root);
-            DestroyComponentsImmediate<Piece>(root);
-            DestroyComponentsImmediate<ZNetView>(root);
-            DestroyComponentsImmediate<Rigidbody>(root);
-            DestroyComponentsImmediate<Collider>(root);
+            StripZeroZdoDecorativeComponents(root);
         }
 
         private static void DestroyComponentsImmediate<T>(GameObject root) where T : Component
