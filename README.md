@@ -18,6 +18,15 @@ Built for Steam PC friend groups (`1–16` players, listen-server and headless d
 
 ---
 
+## Seamless Coastal Ocean, Open-World Coast & Survival-Safe Integration
+
+- **Real Coastal Ocean Harbors (Default)**: Built harbors (`MeadhallBasin`, `DvergrAtoll`, `AshlandsCaldera`, `DeepNorthIceFjord`, `SunkenSwampCrypts`, and `PlainsFulingLagoon`) scout scenic Valheim coastal coves with `Y=32.2m` dry-dock slipways set over real `Y=30m` Valheim `WaterVolume` Gerstner waves, smooth slipway launches, Viking pier banners, and a dry-land **Shoreline Campfire Spectator Overlook** (legacy `SkyBasinFallback` remains available via `BasinPlacementMode`).
+- **Open-World Coast & Scenic Naval Fjords**: Launch immediately with 1-click **`Play Right Here (Nearby Coast)`** (`/flood here` / `OpenWorldCoast`) inside **`[F7]`** backed by a live `2.0s`-cached biome & nearest-coast readiness badge, plus scenic fjord and archipelago arenas for `DrakkarWars` and 5-wave co-op `RagnarokArmada`.
+- **100% Survival-Safe World Sandbox**: Automatic vanilla `RandEventSystem` raid suppression, zero death pins, skill drain, or tombstones, crash-safe inventory, food, and status-effect restoration, and full protection for tamed survival pets alongside vanilla shoreline ships and carts.
+- **Grounded & Naval Bot AI 3.0**: `ObjectDB`-validated `VisEquipment` AI Jarls and 3-role Drakkar/Armada crew featuring dual-layer deck/raft snapping, 3-ray whisker obstacle steering, and ocean swim/re-board recovery.
+
+---
+
 ## What's New in `v1.2.0`
 
 - **6 Built-In Sky Basins (`+3` New Biome Arenas)**: Added **`DeepNorthIceFjord`**, **`SunkenSwampCrypts`**, and **`PlainsFulingLagoon`** alongside `MeadhallBasin`, `DvergrAtoll`, and `AshlandsCaldera`, with Valheim 1.0 case-sensitive `Piece_grausten_*` & `woodwall` prefab alias hardening.
@@ -122,6 +131,7 @@ Toggle any twist with 1 click in **`[F7]` Host Menu -> Valheim 1.0 Twists & Poli
 
 - `/flood menu` (or **`F7`**) — Open the Host Control Panel.
 - `/flood start` / `/flood stop` / `/flood ready` — Start match, abort match, or vote to skip remaining Build time.
+- `/flood here` — Launch an instant `OpenWorldCoast` match right on the nearest scenic coastline (`Play Right Here (Nearby Coast)`).
 - `/flood mode <classic|team|drakkar|practice|armada>` — Select game mode.
 - `/flood arena <BasinName>` — Select built-in or captured Flood sky basin.
 - `/flood ship <drakkar|karve>` — Select Drakkar Ship Wars vessel class.
