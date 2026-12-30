@@ -2763,7 +2763,7 @@ namespace ValheimFlood.Match
 
         private static Material CreateSolidMaterial(Color color)
         {
-            Shader shader = Shader.Find("Standard") ?? Shader.Find("Unlit/Color");
+            Shader shader = Shader.Find("Standard") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Hidden/Internal-Colored");
             if (shader == null)
             {
                 return null;
