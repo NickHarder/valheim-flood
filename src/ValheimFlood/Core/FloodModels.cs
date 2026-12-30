@@ -32,7 +32,9 @@ namespace ValheimFlood.Core
 
         public bool IsAllowedInMode(FloodGameMode mode)
         {
-            return mode == FloodGameMode.DrakkarWars ? AllowInDrakkar : AllowInFlood;
+            return (mode == FloodGameMode.DrakkarWars || mode == FloodGameMode.RagnarokArmada)
+                ? AllowInDrakkar
+                : AllowInFlood;
         }
     }
 
@@ -365,6 +367,9 @@ namespace ValheimFlood.Core
         public const byte FlagSwimming = 1 << 2;
         public const byte FlagRepairing = 1 << 3;
         public const byte FlagBombLavaThrow = 1 << 4;
+        public const byte FlagGrappling = 1 << 5;
+        public const byte FlagStaggered = 1 << 6;
+        public const byte FlagWaveRoar = 1 << 7;
 
         public int BotId { get; set; }
         public int TeamId { get; set; }
@@ -421,7 +426,27 @@ namespace ValheimFlood.Core
         public int PowderKegsAndCatapultHits { get; set; }
         public int WaterDunkCount { get; set; }
         public int RoundWins { get; set; }
+        public int RepairsCompleted { get; set; }
+        public int ArmadaKills { get; set; }
         public bool IsBot { get; set; }
+    }
+
+    public sealed class ArmadaWaveSyncData
+    {
+        public const byte HazardSquall = 1 << 0;
+        public const byte HazardMaelstrom = 1 << 1;
+        public const byte HazardLeviathan = 1 << 2;
+
+        public int WaveNumber { get; set; }
+        public int TotalWaves { get; set; } = 5;
+        public string WaveTitle { get; set; } = string.Empty;
+        public int EnemiesRemaining { get; set; }
+        public float WaveTimerSec { get; set; }
+        public bool IsIntermission { get; set; }
+        public byte ActiveHazardsBitmask { get; set; }
+        public float FlagshipHullPct { get; set; } = 1f;
+        public int TotalKills { get; set; }
+        public int TotalRepairs { get; set; }
     }
 
     public sealed class FloodSunkPieceVisualInfo

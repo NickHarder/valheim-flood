@@ -50,6 +50,7 @@ namespace ValheimFlood.Match
         public static event Action<string, byte[]> OnCustomBasinClient;
         public static event Action<FloodWindSquallData> OnWindSquallClient;
         public static event Action<FloodPhaseBannerData> OnPhaseBannerClient;
+        public static event Action<ArmadaWaveSyncData> OnArmadaWaveSyncClient;
 
         public static void RegisterRpcs()
         {
@@ -85,6 +86,7 @@ namespace ValheimFlood.Match
             rpc.Register<ZPackage>(FloodRpcNames.WindSquallSync, RPC_WindSquallSync);
             rpc.Register<ZPackage>(FloodRpcNames.PhaseBanner, RPC_PhaseBanner);
             rpc.Register<ZPackage>(FloodRpcNames.HarpoonWinchReq, RPC_HarpoonWinchReq);
+            rpc.Register<ZPackage>(FloodRpcNames.ArmadaWaveSync, RPC_ArmadaWaveSync);
         }
 
         public static void ResetRegistration()
@@ -721,6 +723,28 @@ namespace ValheimFlood.Match
             pkg.Write(banner.DurationSec > 0f ? banner.DurationSec : 3.5f);
 
             InvokeBroadcast(FloodRpcNames.PhaseBanner, pkg);
+        }
+
+        public static void BroadcastArmadaWaveSync(ArmadaWaveSyncData data)
+        {
+            if (data == null || ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            var pkg = new ZPackage();
+            pkg.Write(data.WaveNumber);
+            pkg.Write(data.TotalWaves);
+            pkg.Write(data.WaveTitle ?? string.Empty);
+            pkg.Write(data.EnemiesRemaining);
+            pkg.Write(data.WaveTimerSec);
+            pkg.Write(data.IsIntermission);
+            pkg.Write(data.ActiveHazardsBitmask);
+            pkg.Write(data.FlagshipHullPct);
+            pkg.Write(data.TotalKills);
+            pkg.Write(data.TotalRepairs);
+
+            InvokeBroadcast(FloodRpcNames.ArmadaWaveSync, pkg);
         }
 
         // -----------------------------------------------------------------
@@ -1722,6 +1746,39 @@ namespace ValheimFlood.Match
             catch (Exception ex)
             {
                 Jotunn.Logger.LogWarning($"[FloodRpcBus] Failed to read VF_HarpoonWinchReq: {ex.Message}");
+            }
+        }
+
+        private static void RPC_ArmadaWaveSync(long sender, ZPackage pkg)
+        {
+            if (!IsFromAuthoritativeServer(sender)) return;
+            if (pkg == null)
+            {
+                return;
+            }
+
+            try
+            {
+                var data = new ArmadaWaveSyncData
+                {
+                    WaveNumber = pkg.ReadInt(),
+                    TotalWaves = pkg.ReadInt(),
+                    WaveTitle = pkg.ReadString(),
+                    EnemiesRemaining = pkg.ReadInt(),
+                    WaveTimerSec = pkg.ReadSingle(),
+                    IsIntermission = pkg.ReadBool(),
+                    ActiveHazardsBitmask = pkg.ReadByte(),
+                    FlagshipHullPct = pkg.ReadSingle(),
+                    TotalKills = pkg.ReadInt(),
+                    TotalRepairs = pkg.ReadInt()
+                };
+
+                OnArmadaWaveSyncClient?.Invoke(data);
+                FloodStateMachine.ApplySyncedArmadaWave(data);
+            }
+            catch (Exception ex)
+            {
+                Jotunn.Logger.LogWarning($"[FloodRpcBus] Failed to read VF_ArmadaWaveSync: {ex.Message}");
             }
         }
     }

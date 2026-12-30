@@ -41,8 +41,18 @@ namespace ValheimFlood.UI
         private static readonly GUILayoutOption[] OptSaveProfileInput = { GUILayout.Width(150f), GUILayout.Height(26f) };
         private static readonly GUILayoutOption[] OptCaptureInput = { GUILayout.Width(160f), GUILayout.Height(26f) };
         private static readonly GUILayoutOption[] OptCaptureBtn = { GUILayout.Width(96f), GUILayout.Height(28f) };
-        private static readonly GUILayoutOption[] OptToggleCol = { GUILayout.Width(385f), GUILayout.Height(24f) };
+        private static readonly GUILayoutOption[] OptToggleCol = { GUILayout.Width(360f), GUILayout.Height(24f) };
+        private static readonly GUILayoutOption[] OptIcon18 = { GUILayout.Width(18f), GUILayout.Height(18f) };
         private static readonly GUILayoutOption[] OptFooterAction = { GUILayout.Height(38f) };
+        private static readonly string[] SixBuiltInBasinFallbackNames =
+        {
+            "MeadhallBasin",
+            "DvergrAtoll",
+            "AshlandsCaldera",
+            "DeepNorthIceFjord",
+            "SunkenSwampCrypts",
+            "PlainsFulingLagoon"
+        };
         private static readonly string HostTitleText =
             $"<color=#FFD466><b>VALHEIM FLOOD v{FloodConstants.PluginVersion} — HOST CONTROL PANEL</b></color>  <size=12><color=#C0C8D0>[F7]</color></size>";
 
@@ -158,10 +168,31 @@ namespace ValheimFlood.UI
 
         public static void RefreshAvailableBasins()
         {
+            var merged = new List<string>(12);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             string[] discovered = FloodBasinManager.ListAvailableBasins();
-            _availableBasins = discovered != null && discovered.Length > 0
-                ? discovered
-                : FloodBasinManager.BuiltInBasinNames;
+            if (discovered != null)
+            {
+                for (int i = 0; i < discovered.Length; i++)
+                {
+                    if (!string.IsNullOrWhiteSpace(discovered[i]) && seen.Add(discovered[i]))
+                    {
+                        merged.Add(discovered[i]);
+                    }
+                }
+            }
+
+            // Ensure all 6 Phase-3 built-in Sky Basins are always selectable in the Host Control Panel.
+            for (int i = 0; i < SixBuiltInBasinFallbackNames.Length; i++)
+            {
+                if (seen.Add(SixBuiltInBasinFallbackNames[i]))
+                {
+                    merged.Add(SixBuiltInBasinFallbackNames[i]);
+                }
+            }
+
+            _availableBasins = merged.ToArray();
         }
 
         public static void Dispose()
@@ -231,7 +262,7 @@ namespace ValheimFlood.UI
 
             _scrollPos = GUILayout.BeginScrollView(_scrollPos, OptScrollExpand);
 
-            // Section 1: Mode Picker
+            // Section 1: Mode Picker (5 Modes including RagnarokArmada Co-op)
             GUILayout.BeginVertical(_sectionStyle, OptNone);
             GUILayout.Label("<color=#FFD466><b>1. GAME MODE</b></color>", _headerStyle, OptNone);
             GUILayout.Space(4f);
@@ -239,17 +270,25 @@ namespace ValheimFlood.UI
             DrawModeButton("Classic Flood", FloodGameMode.ClassicFlood);
             DrawModeButton("Team Flood", FloodGameMode.TeamFlood);
             DrawModeButton("Drakkar Wars", FloodGameMode.DrakkarWars);
+            GUILayout.EndHorizontal();
+            GUILayout.Space(3f);
+            GUILayout.BeginHorizontal(OptNone);
             DrawModeButton("Practice Dockyard", FloodGameMode.PracticeDockyard);
+            DrawModeButton("Ragnarok Armada (Co-op)", FloodGameMode.RagnarokArmada);
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
 
             GUILayout.Space(6f);
 
             // Section 2: Arena / Ship Class, Capture Nearby Harbor, & AI Bots
+            bool isWarshipMode = _selectedMode == FloodGameMode.DrakkarWars || _selectedMode == FloodGameMode.RagnarokArmada;
             GUILayout.BeginVertical(_sectionStyle, OptNone);
-            if (_selectedMode == FloodGameMode.DrakkarWars)
+            if (isWarshipMode)
             {
-                GUILayout.Label("<color=#FFD466><b>2. WARSHIP CLASS (NW Deep Ocean)</b></color>", _headerStyle, OptNone);
+                string shipHeader = _selectedMode == FloodGameMode.RagnarokArmada
+                    ? "<color=#FFD466><b>2. CO-OP FLAGSHIP CLASS (NW Deep Ocean — 5-Wave Ragnarok Armada)</b></color>"
+                    : "<color=#FFD466><b>2. WARSHIP CLASS (NW Deep Ocean)</b></color>";
+                GUILayout.Label(shipHeader, _headerStyle, OptNone);
                 GUILayout.Space(4f);
                 GUILayout.BeginHorizontal(OptNone);
                 DrawShipButton("Drakkar (Ashlands Warship)", FloodShipClass.Drakkar);
@@ -258,7 +297,7 @@ namespace ValheimFlood.UI
             }
             else
             {
-                GUILayout.Label("<color=#FFD466><b>2. SKY BASIN ARENA (-4096, 5600, 4096) — BUILT-IN &amp; CAPTURED HARBORS</b></color>", _headerStyle, OptNone);
+                GUILayout.Label("<color=#FFD466><b>2. SKY BASIN ARENA (-4096, 5600, 4096) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>", _headerStyle, OptNone);
                 GUILayout.Space(4f);
                 DrawBasinPickerGrid();
 
@@ -412,7 +451,7 @@ namespace ValheimFlood.UI
             if (GUILayout.Button("START MATCH", _btnStartStyle, OptFooterAction))
             {
                 FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
-                string arenaOrShip = _selectedMode == FloodGameMode.DrakkarWars
+                string arenaOrShip = isWarshipMode
                     ? _selectedShip.ToString()
                     : _selectedBasin;
                 DispatchHostCommand("start", _selectedMode.ToString(), arenaOrShip);
@@ -526,49 +565,52 @@ namespace ValheimFlood.UI
 
             // Row 1
             GUILayout.BeginHorizontal(OptNone);
-            DrawMutatorToggle("Dynamic Music & Indoor Audio", bal.EnableDynamicMusicAndIndoorAudio,
+            DrawMutatorToggle("Dynamic Music & Indoor Audio", FloodIconAtlas.KeyTwistDynamicAudio, bal.EnableDynamicMusicAndIndoorAudio,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableDynamicMusicAndIndoorAudio = v));
-            DrawMutatorToggle("Tactical Minimap Radar", bal.EnableTacticalMinimapRadar,
+            DrawMutatorToggle("Tactical Minimap Radar", FloodIconAtlas.KeyTwistTacticalRadar, bal.EnableTacticalMinimapRadar,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableTacticalMinimapRadar = v));
             GUILayout.EndHorizontal();
 
             // Row 2
             GUILayout.BeginHorizontal(OptNone);
-            DrawMutatorToggle("Starter Raft Blueprints ([N] Shop)", bal.EnableStarterRaftBlueprints,
+            DrawMutatorToggle("Starter Raft Blueprints ([N] Shop)", FloodIconAtlas.KeyTwistStarterBlueprints, bal.EnableStarterRaftBlueprints,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableStarterRaftBlueprints = v));
-            DrawMutatorToggle("Auto Life-Raft Safety Net (80g)", bal.EnableAutoLifeRaftSafetyNet,
+            DrawMutatorToggle("Auto Life-Raft Safety Net (80g)", FloodIconAtlas.KeyTwistAutoLifeRaft, bal.EnableAutoLifeRaftSafetyNet,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableAutoLifeRaftSafetyNet = v));
             GUILayout.EndHorizontal();
 
             // Row 3
             GUILayout.BeginHorizontal(OptNone);
-            DrawMutatorToggle("Leviathan Island Breach (Gold Barnacles)", bal.EnableLeviathanIslandTwist,
+            DrawMutatorToggle("Leviathan Island Breach (Gold Barnacles)", FloodIconAtlas.KeyTwistLeviathan, bal.EnableLeviathanIslandTwist,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableLeviathanIslandTwist = v));
-            DrawMutatorToggle("Yardarm Grapple & Harpoon Winch", bal.EnableYardarmGrappleAndHarpoonWinch,
+            DrawMutatorToggle("Yardarm Grapple & Harpoon Winch", FloodIconAtlas.KeyTwistYardarmWinch, bal.EnableYardarmGrappleAndHarpoonWinch,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableYardarmGrappleAndHarpoonWinch = v));
             GUILayout.EndHorizontal();
 
             // Row 4
             GUILayout.BeginHorizontal(OptNone);
-            DrawMutatorToggle("Maelstrom Whirlpool (Sudden Tide / Ocean)", bal.EnableMaelstromWhirlpool,
+            DrawMutatorToggle("Maelstrom Whirlpool (Sudden Tide / Ocean)", FloodIconAtlas.KeyTwistMaelstrom, bal.EnableMaelstromWhirlpool,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableMaelstromWhirlpool = v));
-            DrawMutatorToggle("Ashlands Boiling Scald Tide", bal.EnableBoilingScaldTide,
+            DrawMutatorToggle("Ashlands Boiling Scald Tide", FloodIconAtlas.KeyTwistBoilingTide, bal.EnableBoilingScaldTide,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableBoilingScaldTide = v));
             GUILayout.EndHorizontal();
 
             // Row 5
             GUILayout.BeginHorizontal(OptNone);
-            DrawMutatorToggle("Flotsam Crates & Gjall Overtime", bal.EnableFlotsamAndGjallOvertime,
+            DrawMutatorToggle("Flotsam Crates & Gjall Overtime", FloodIconAtlas.KeyTwistFlotsamGjall, bal.EnableFlotsamAndGjallOvertime,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableFlotsamAndGjallOvertime = v));
-            DrawMutatorToggle("Odin's Wind Squalls (Drakkar Wars)", bal.EnableOdinWindSqualls,
+            DrawMutatorToggle("Odin's Wind Squalls (Drakkar Wars)", FloodIconAtlas.KeyTwistWindSqualls, bal.EnableOdinWindSqualls,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableOdinWindSqualls = v));
             GUILayout.EndHorizontal();
 
             GUILayout.EndVertical();
         }
 
-        private static void DrawMutatorToggle(string label, bool current, Action<bool> onChanged)
+        private static void DrawMutatorToggle(string label, string iconKey, bool current, Action<bool> onChanged)
         {
+            Rect iconRect = GUILayoutUtility.GetRect(18f, 18f, OptIcon18);
+            FloodIconAtlas.DrawIcon(iconRect, iconKey);
+            GUILayout.Space(4f);
             bool next = GUILayout.Toggle(current, " " + label, _toggleStyle, OptToggleCol);
             if (next != current)
             {
@@ -612,7 +654,17 @@ namespace ValheimFlood.UI
         private static void DrawModeButton(string label, FloodGameMode mode)
         {
             GUIStyle style = _selectedMode == mode ? _btnSelectedStyle : _btnStyle;
-            if (GUILayout.Button(_selectedMode == mode ? "★ " + label : label, style, OptModeButton))
+            string caption = _selectedMode == mode ? "      ★ " + label : "      " + label;
+            bool clicked = GUILayout.Button(caption, style, OptModeButton);
+            Rect btnRect = GUILayoutUtility.GetLastRect();
+            if (Event.current.type == EventType.Repaint && btnRect.width > 26f)
+            {
+                FloodIconAtlas.DrawIcon(
+                    new Rect(btnRect.x + 8f, btnRect.y + ((btnRect.height - 20f) * 0.5f), 20f, 20f),
+                    FloodIconAtlas.GetModeKey(mode));
+            }
+
+            if (clicked)
             {
                 FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 _selectedMode = mode;
@@ -877,7 +929,10 @@ namespace ValheimFlood.UI
 
         private static Texture2D MakeTex(Color color)
         {
-            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
             tex.SetPixel(0, 0, color);
             tex.Apply();
             return tex;

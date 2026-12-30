@@ -258,6 +258,7 @@ namespace ValheimFlood.Tests
             Assert.Contains("Player.FixedUpdate", verifiedTargetNames);
             Assert.Contains("Pathfinding.GetTilePos", verifiedTargetNames);
             Assert.Contains("Pathfinding.IsUnderTerrain", verifiedTargetNames);
+            Assert.Contains("Catapult.RPC_Shoot", verifiedTargetNames);
             Assert.True(errors.Count == 0, "Harmony patch verification failed:\n" + string.Join("\n", errors));
         }
 
@@ -280,7 +281,8 @@ namespace ValheimFlood.Tests
                 ("AudioMan", "SetIndoor"),
                 ("Player", "FixedUpdate"),
                 ("Pathfinding", "GetTilePos"),
-                ("Pathfinding", "IsUnderTerrain")
+                ("Pathfinding", "IsUnderTerrain"),
+                ("Catapult", "RPC_Shoot")
             };
 
             var missing = new List<string>();
@@ -824,10 +826,333 @@ namespace ValheimFlood.Tests
             Assert.True(tomlMatch.Success, "Could not locate versionNumber in packaging/thunderstore.toml.");
             string tomlVer = tomlMatch.Groups[1].Value.Trim();
 
-            Assert.Equal("1.1.2", manifestVer);
+            Assert.Equal("1.2.0", manifestVer);
             Assert.Equal(manifestVer, csprojVer);
             Assert.Equal(manifestVer, pluginVer);
             Assert.Equal(manifestVer, tomlVer);
+        }
+
+        [Fact]
+        public void VikingVisualCloneFactory_UsesVerifiedValheim10AnimatorParametersAndZeroOngroundTypo()
+        {
+            var (modPath, managedDir) = LocateArtifacts();
+            using var resolver = new ValheimAssemblyResolver(BuildResolverSearchDirs(modPath, managedDir));
+            var readerParams = new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false };
+            using var modAssembly = AssemblyDefinition.ReadAssembly(modPath, readerParams);
+
+            var badOnground = new List<string>();
+            var factoryLiterals = new HashSet<string>(StringComparer.Ordinal);
+            TypeDefinition? factoryType = null;
+
+            foreach (TypeDefinition type in CollectAllTypes(modAssembly.MainModule))
+            {
+                bool isFactory = string.Equals(type.FullName, "ValheimFlood.Visuals.VikingVisualCloneFactory", StringComparison.Ordinal) ||
+                                 type.FullName.StartsWith("ValheimFlood.Visuals.VikingVisualCloneFactory/", StringComparison.Ordinal);
+                if (string.Equals(type.FullName, "ValheimFlood.Visuals.VikingVisualCloneFactory", StringComparison.Ordinal))
+                {
+                    factoryType = type;
+                }
+
+                foreach (MethodDefinition method in type.Methods)
+                {
+                    if (!method.HasBody) continue;
+                    foreach (Instruction instr in method.Body.Instructions)
+                    {
+                        if (instr.OpCode != OpCodes.Ldstr || instr.Operand is not string literal)
+                        {
+                            continue;
+                        }
+
+                        if (string.Equals(literal, "onground", StringComparison.Ordinal))
+                        {
+                            badOnground.Add($"{type.FullName}.{method.Name} IL_{instr.Offset:X4}");
+                        }
+
+                        if (isFactory)
+                        {
+                            factoryLiterals.Add(literal);
+                        }
+                    }
+                }
+            }
+
+            Assert.NotNull(factoryType);
+            Assert.Empty(badOnground);
+            Assert.Contains("onGround", factoryLiterals);
+            Assert.Contains("swing_longsword0", factoryLiterals);
+            Assert.Contains("knife_stab0", factoryLiterals);
+            Assert.Contains("throw_bomb", factoryLiterals);
+            Assert.Contains("swing_hammer", factoryLiterals);
+            Assert.Contains("statei", factoryLiterals);
+            Assert.Contains("statef", factoryLiterals);
+            Assert.DoesNotContain("swing_longsword", factoryLiterals);
+            Assert.DoesNotContain("knife_stab", factoryLiterals);
+            Assert.DoesNotContain("throw", factoryLiterals);
+        }
+
+        [Fact]
+        public void AllModTypes_ContainZeroClapEmoteStrings()
+        {
+            var (modPath, managedDir) = LocateArtifacts();
+            using var resolver = new ValheimAssemblyResolver(BuildResolverSearchDirs(modPath, managedDir));
+            var readerParams = new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false };
+            using var modAssembly = AssemblyDefinition.ReadAssembly(modPath, readerParams);
+
+            var violations = new List<string>();
+            foreach (TypeDefinition type in CollectAllTypes(modAssembly.MainModule))
+            {
+                foreach (MethodDefinition method in type.Methods)
+                {
+                    if (!method.HasBody) continue;
+                    foreach (Instruction instr in method.Body.Instructions)
+                    {
+                        if (instr.OpCode == OpCodes.Ldstr && instr.Operand is string s)
+                        {
+                            if (string.Equals(s, "clap", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(s, "emote_clap", StringComparison.OrdinalIgnoreCase))
+                            {
+                                violations.Add($"{type.FullName}.{method.Name} IL_{instr.Offset:X4}: '{s}'");
+                            }
+                        }
+                    }
+                }
+            }
+
+            Assert.True(
+                violations.Count == 0,
+                "Valheim 1.0 Emotes table has no 'clap' emote. Violations:\n" + string.Join("\n", violations));
+        }
+
+        [Fact]
+        public void FloodIconAtlas_GatesTextureCreationWithIsHeadlessAndSetsHideAndDontSave()
+        {
+            var (modPath, managedDir) = LocateArtifacts();
+            using var resolver = new ValheimAssemblyResolver(BuildResolverSearchDirs(modPath, managedDir));
+            var readerParams = new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false };
+            using var modAssembly = AssemblyDefinition.ReadAssembly(modPath, readerParams);
+
+            TypeDefinition? atlas = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodIconAtlas");
+            Assert.NotNull(atlas);
+
+            MethodDefinition? buildAtlas = atlas!.Methods.FirstOrDefault(m => m.Name == "BuildAtlas");
+            MethodDefinition? ensureInit = atlas.Methods.FirstOrDefault(m => m.Name == "EnsureInitialized");
+            MethodDefinition? drawIcon = atlas.Methods.FirstOrDefault(m => m.Name == "DrawIcon" && m.Parameters.Count == 2);
+            MethodDefinition? dispose = atlas.Methods.FirstOrDefault(m => m.Name == "Dispose");
+            Assert.NotNull(buildAtlas);
+            Assert.NotNull(ensureInit);
+            Assert.NotNull(drawIcon);
+            Assert.NotNull(dispose);
+
+            // Headless guard before Texture2D allocation
+            var buildInstrs = buildAtlas!.Body.Instructions;
+            int headlessIdx = -1;
+            int newTexIdx = -1;
+            bool setsHideAndDontSave = false;
+            bool setsFilterBilinear = false;
+            bool setsWrapClamp = false;
+
+            for (int i = 0; i < buildInstrs.Count; i++)
+            {
+                Instruction instr = buildInstrs[i];
+                if (instr.Operand is MethodReference mr)
+                {
+                    if (mr.DeclaringType?.Name == "GUIManager" && mr.Name == "IsHeadless" && headlessIdx < 0)
+                    {
+                        headlessIdx = i;
+                    }
+                    else if (instr.OpCode == OpCodes.Newobj && mr.DeclaringType?.Name == "Texture2D" && newTexIdx < 0)
+                    {
+                        newTexIdx = i;
+                    }
+                    else if (mr.Name == "set_hideFlags")
+                    {
+                        setsHideAndDontSave = true;
+                    }
+                    else if (mr.Name == "set_filterMode")
+                    {
+                        setsFilterBilinear = true;
+                    }
+                    else if (mr.Name == "set_wrapMode")
+                    {
+                        setsWrapClamp = true;
+                    }
+                }
+            }
+
+            Assert.True(headlessIdx >= 0, "FloodIconAtlas.BuildAtlas must check GUIManager.IsHeadless().");
+            Assert.True(newTexIdx > headlessIdx, "FloodIconAtlas.BuildAtlas must check GUIManager.IsHeadless() BEFORE new Texture2D(...).");
+            Assert.True(setsHideAndDontSave, "FloodIconAtlas.BuildAtlas must set HideFlags.HideAndDontSave on the atlas Texture2D.");
+            Assert.True(setsFilterBilinear, "FloodIconAtlas.BuildAtlas must configure FilterMode.Bilinear.");
+            Assert.True(setsWrapClamp, "FloodIconAtlas.BuildAtlas must configure TextureWrapMode.Clamp.");
+
+            Assert.True(
+                ensureInit!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.DeclaringType?.Name == "GUIManager" && mr.Name == "IsHeadless"),
+                "FloodIconAtlas.EnsureInitialized must check GUIManager.IsHeadless().");
+
+            Assert.True(
+                drawIcon!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.DeclaringType?.Name == "GUIManager" && mr.Name == "IsHeadless"),
+                "FloodIconAtlas.DrawIcon must check GUIManager.IsHeadless().");
+
+            Assert.True(
+                drawIcon.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.DeclaringType?.Name == "GUI" && mr.Name == "DrawTextureWithTexCoords"),
+                "FloodIconAtlas.DrawIcon must render via zero-GC GUI.DrawTextureWithTexCoords.");
+        }
+
+        [Fact]
+        public void AllModTypes_NeverMutateVanillaItemSharedIcons()
+        {
+            var (modPath, managedDir) = LocateArtifacts();
+            using var resolver = new ValheimAssemblyResolver(BuildResolverSearchDirs(modPath, managedDir));
+            var readerParams = new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false };
+            using var modAssembly = AssemblyDefinition.ReadAssembly(modPath, readerParams);
+
+            var violations = new List<string>();
+            foreach (TypeDefinition type in CollectAllTypes(modAssembly.MainModule))
+            {
+                foreach (MethodDefinition method in type.Methods)
+                {
+                    if (!method.HasBody) continue;
+                    foreach (Instruction instr in method.Body.Instructions)
+                    {
+                        if ((instr.OpCode == OpCodes.Stfld || instr.OpCode == OpCodes.Ldflda) &&
+                            instr.Operand is FieldReference fr &&
+                            string.Equals(fr.Name, "m_icons", StringComparison.Ordinal))
+                        {
+                            violations.Add($"{type.FullName}.{method.Name} IL_{instr.Offset:X4} -> {fr.FullName}");
+                        }
+                    }
+                }
+            }
+
+            Assert.True(
+                violations.Count == 0,
+                "ValheimFlood must never mutate vanilla ObjectDB SharedData.m_icons. Violations:\n" + string.Join("\n", violations));
+        }
+
+        [Fact]
+        public void CatapultRpcShoot_ExistsInValheim10AndIsPatchedByDrakkarShipEngine()
+        {
+            var (modPath, managedDir) = LocateArtifacts();
+            using var resolver = new ValheimAssemblyResolver(BuildResolverSearchDirs(modPath, managedDir));
+            var readerParams = new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false };
+            using var valheimAsm = AssemblyDefinition.ReadAssembly(Path.Combine(managedDir, "assembly_valheim.dll"), readerParams);
+            using var modAsm = AssemblyDefinition.ReadAssembly(modPath, readerParams);
+
+            TypeDefinition? catapultType = valheimAsm.MainModule.GetType("Catapult");
+            Assert.NotNull(catapultType);
+
+            MethodDefinition? rpcShoot = catapultType!.Methods.FirstOrDefault(m =>
+                string.Equals(m.Name, "RPC_Shoot", StringComparison.Ordinal) &&
+                m.Parameters.Count == 1 &&
+                m.Parameters[0].ParameterType.FullName == "System.Int64");
+            Assert.NotNull(rpcShoot);
+
+            TypeDefinition? drakkarEngine = modAsm.MainModule.GetType("ValheimFlood.Combat.DrakkarShipEngine");
+            Assert.NotNull(drakkarEngine);
+
+            MethodDefinition? shootPostfix = drakkarEngine!.Methods.FirstOrDefault(m => m.Name == "Catapult_RPC_Shoot_Postfix");
+            Assert.NotNull(shootPostfix);
+            Assert.True(HasAttribute(shootPostfix!, "HarmonyLib.HarmonyPostfix"));
+        }
+
+        [Fact]
+        public void AllFloodRpcNames_HaveStrictVfPrefixAndIncludeArmadaWaveSync()
+        {
+            var (modPath, managedDir) = LocateArtifacts();
+            using var resolver = new ValheimAssemblyResolver(BuildResolverSearchDirs(modPath, managedDir));
+            var readerParams = new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false };
+            using var modAsm = AssemblyDefinition.ReadAssembly(modPath, readerParams);
+
+            TypeDefinition? rpcNamesType = modAsm.MainModule.GetType("ValheimFlood.Core.FloodRpcNames");
+            TypeDefinition? rpcBusType = modAsm.MainModule.GetType("ValheimFlood.Match.FloodRpcBus");
+            Assert.NotNull(rpcNamesType);
+            Assert.NotNull(rpcBusType);
+
+            var allRpcConstants = rpcNamesType!.Fields
+                .Where(f => f.IsLiteral && f.Constant is string)
+                .Select(f => (string)f.Constant)
+                .ToList();
+
+            Assert.True(allRpcConstants.Count >= 23, $"Expected >= 23 VF_* RPC channels, found {allRpcConstants.Count}.");
+            Assert.All(allRpcConstants, rpc => Assert.StartsWith("VF_", rpc, StringComparison.Ordinal));
+            Assert.Equal(allRpcConstants.Count, allRpcConstants.Distinct(StringComparer.Ordinal).Count());
+            Assert.Contains(FloodRpcNames.ArmadaWaveSync, allRpcConstants);
+
+            MethodDefinition? registerRpcs = rpcBusType!.Methods.FirstOrDefault(m => m.Name == "RegisterRpcs");
+            Assert.NotNull(registerRpcs);
+            var registeredLiterals = registerRpcs!.Body.Instructions
+                .Where(i => i.OpCode == OpCodes.Ldstr && i.Operand is string)
+                .Select(i => (string)i.Operand)
+                .ToHashSet(StringComparer.Ordinal);
+
+            foreach (string rpcName in allRpcConstants)
+            {
+                Assert.Contains(rpcName, registeredLiterals);
+            }
+        }
+
+        [Fact]
+        public void AllClientRpcHandlers_GuardWithIsFromAuthoritativeServer()
+        {
+            var (modPath, managedDir) = LocateArtifacts();
+            using var resolver = new ValheimAssemblyResolver(BuildResolverSearchDirs(modPath, managedDir));
+            var readerParams = new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false };
+            using var modAsm = AssemblyDefinition.ReadAssembly(modPath, readerParams);
+
+            TypeDefinition? rpcBusType = modAsm.MainModule.GetType("ValheimFlood.Match.FloodRpcBus");
+            Assert.NotNull(rpcBusType);
+
+            var clientHandlers = rpcBusType!.Methods
+                .Where(m => m.Name.StartsWith("RPC_", StringComparison.Ordinal) &&
+                            !m.Name.EndsWith("Req", StringComparison.Ordinal))
+                .ToList();
+
+            Assert.True(clientHandlers.Count >= 16, $"Expected >= 16 client-facing RPC_* handlers, found {clientHandlers.Count}.");
+
+            var unguarded = new List<string>();
+            foreach (MethodDefinition handler in clientHandlers)
+            {
+                bool checksServer = handler.HasBody && handler.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr &&
+                    string.Equals(mr.Name, "IsFromAuthoritativeServer", StringComparison.Ordinal));
+                if (!checksServer)
+                {
+                    unguarded.Add(handler.Name);
+                }
+            }
+
+            Assert.True(
+                unguarded.Count == 0,
+                "Client-facing FloodRpcBus handlers missing IsFromAuthoritativeServer guard: " + string.Join(", ", unguarded));
+        }
+
+        [Fact]
+        public void FloodIconAtlas_PureMetadataConstants_CoverAllModesShopRaftsTwistsAndHud()
+        {
+            var (modPath, managedDir) = LocateArtifacts();
+            using var resolver = new ValheimAssemblyResolver(BuildResolverSearchDirs(modPath, managedDir));
+            var readerParams = new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false };
+            using var modAsm = AssemblyDefinition.ReadAssembly(modPath, readerParams);
+
+            TypeDefinition? atlas = modAsm.MainModule.GetType("ValheimFlood.UI.FloodIconAtlas");
+            Assert.NotNull(atlas);
+
+            var keyConstants = atlas!.Fields
+                .Where(f => f.IsLiteral && f.Constant is string && f.Name.StartsWith("Key", StringComparison.Ordinal))
+                .Select(f => (string)f.Constant)
+                .ToList();
+
+            Assert.True(keyConstants.Count >= 48, $"Expected >= 48 FloodIconAtlas key constants, found {keyConstants.Count}.");
+            Assert.Equal(keyConstants.Count, keyConstants.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            Assert.Contains("mode_ragnarok_armada", keyConstants);
+            Assert.Contains("hud_armada_wave", keyConstants);
+            Assert.Contains("hud_gold", keyConstants);
+            Assert.Contains("hud_buoyancy", keyConstants);
+            Assert.Contains("hud_drakkar_hull", keyConstants);
+            Assert.Contains("hud_drakkar_mast", keyConstants);
+            Assert.Contains("hud_drakkar_rudder", keyConstants);
+            Assert.Contains("hud_drakkar_keg", keyConstants);
+            Assert.NotNull(atlas.Properties.FirstOrDefault(p => p.Name == "AllIconKeys"));
         }
 
         private static Instruction? FindArgumentProducer(

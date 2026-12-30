@@ -71,6 +71,8 @@ namespace ValheimFlood.Match
             public float FireTimer;
             public float FiringVisualTimer;
             public float BombThrowVisualTimer;
+            public float GrapplingVisualTimer;
+            public float WaveRoarVisualTimer;
             public float RepairChannelRemaining;
             public float RepairCooldown;
             public float CatapultReloadTimer;
@@ -117,7 +119,9 @@ namespace ValheimFlood.Match
             public float Elapsed;
             public float Damage;
             public bool IsDrakkarShot;
+            public bool IsArmadaShot;
             public bool IsExplosive;
+            public Character DirectTargetCreature;
             public GameObject VisualObj;
         }
 
@@ -266,6 +270,16 @@ namespace ValheimFlood.Match
         /// Server callback invoked when a bot's arcing shot hits an enemy raft piece: (botPeerId, pieceId, damage).
         /// </summary>
         public static Action<string, int, float> OnBotDealtRaftDamageServer;
+
+        /// <summary>
+        /// Server callback wired by FloodStateMachine to resolve the highest-priority live RagnarokArmada creature target.
+        /// </summary>
+        public static Func<Vector3, float, (bool Found, Vector3 Pos, Character Target)> ResolvePriorityArmadaTargetServer;
+
+        /// <summary>
+        /// Server callback wired by FloodStateMachine when a friendly Armada Bosun bot completes a Plank Repair.
+        /// </summary>
+        public static Action<string> OnArmadaBotRepairCompletedServer;
 
         public static bool HasActiveBots => ActiveBots.Count > 0;
 
@@ -590,6 +604,104 @@ namespace ValheimFlood.Match
             Jotunn.Logger.LogInfo($"[ValheimFlood] Spawned 3-role Drakkar AI crew for Team {aiTeamId}.");
         }
 
+        /// <summary>
+        /// Spawns up to 2 friendly Team 1 AI crewmates (Bosun Bjorn + Gunner Astrid) aboard the
+        /// RagnarokArmada co-op flagship whenever human crew count &lt; 4.
+        /// </summary>
+        public static void SpawnArmadaFriendlyCrewServer(
+            int humanCount,
+            Vector3 flagshipPos,
+            Vector3 oceanCenter,
+            FloodEconomyEngine economy,
+            FloodBalanceData balance)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            ClearBotsServer();
+            _trackedEconomy = economy;
+            _trackedOceanCenter = oceanCenter;
+            _hasPrevEnemyShipPos = false;
+            _enemyShipVelocity = Vector3.zero;
+
+            int desiredCrew = Math.Min(2, Math.Max(0, 4 - Math.Max(0, humanCount)));
+            if (desiredCrew <= 0)
+            {
+                return;
+            }
+
+            float baseFireInterval = balance != null ? Mathf.Max(0.5f, balance.BotFireIntervalSec) : 3.2f;
+            bool isKarve = DrakkarShipEngine.RedShipState?.ShipClass == FloodShipClass.Karve;
+
+            Vector3 shipPos = flagshipPos;
+            Vector3 shipFwd = Vector3.forward;
+            if (DrakkarShipEngine.TryGetShipTransform(1, out Vector3 livePos, out Vector3 liveFwd))
+            {
+                shipPos = livePos;
+                shipFwd = liveFwd;
+            }
+
+            // Friendly Bosun Bjorn (takes helm when unmanned + channels [P] Plank Repair + repels boarders)
+            Vector3 bosunOffset = isKarve ? new Vector3(0f, 1.25f, -2.2f) : new Vector3(0f, 1.60f, -4.6f);
+            AddDrakkarCrewMember(
+                botId: 101,
+                index: 0,
+                teamId: 1,
+                role: RoleDrakkarBosun,
+                peerId: "bot_armada_bosun",
+                displayName: "Bosun Bjorn",
+                shipPos: shipPos,
+                shipFwd: shipFwd,
+                localOffset: bosunOffset,
+                fireInterval: baseFireInterval * 0.85f,
+                economy: economy);
+
+            if (desiredCrew >= 2)
+            {
+                // Friendly Gunner Astrid (fires broadside Catapults + targets priority mythic waves)
+                Vector3 gunnerOffset = isKarve ? new Vector3(1.0f, 1.15f, 0.7f) : new Vector3(1.9f, 1.55f, 2.0f);
+                AddDrakkarCrewMember(
+                    botId: 102,
+                    index: 1,
+                    teamId: 1,
+                    role: RoleDrakkarGunner,
+                    peerId: "bot_armada_gunner",
+                    displayName: "Gunner Astrid",
+                    shipPos: shipPos,
+                    shipFwd: shipFwd,
+                    localOffset: gunnerOffset,
+                    fireInterval: baseFireInterval * 0.80f,
+                    economy: economy);
+            }
+
+            BroadcastBotSyncNowServer();
+            Jotunn.Logger.LogInfo($"[ValheimFlood] Spawned {ActiveBots.Count} friendly RagnarokArmada AI crewmate(s) on Team 1.");
+        }
+
+        /// <summary>
+        /// Triggers the "emote_roar" wave warhorn animation across all active AI crew bots.
+        /// </summary>
+        public static void TriggerWaveRoarServer(float durationSec = 2.2f)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            float safeDur = Mathf.Clamp(durationSec, 0.5f, 5.0f);
+            for (int i = 0; i < ActiveBots.Count; i++)
+            {
+                if (ActiveBots[i] != null && ActiveBots[i].IsAlive)
+                {
+                    ActiveBots[i].WaveRoarVisualTimer = safeDur;
+                }
+            }
+
+            BroadcastBotSyncNowServer();
+        }
+
         public static void TickServer(
             float dt,
             FloodPhase phase,
@@ -612,6 +724,10 @@ namespace ValheimFlood.Match
             if (mode == FloodGameMode.DrakkarWars)
             {
                 TickDrakkarCrewServer(dt, phase, playerTargetPos, balance);
+            }
+            else if (mode == FloodGameMode.RagnarokArmada)
+            {
+                TickArmadaFriendlyCrewServer(dt, phase, balance);
             }
             else
             {
@@ -749,6 +865,9 @@ namespace ValheimFlood.Match
                 bool swimming = (state.ActionFlags & FloodBotSyncEntry.FlagSwimming) != 0;
                 bool repairing = (state.ActionFlags & FloodBotSyncEntry.FlagRepairing) != 0;
                 bool throwingBomb = (state.ActionFlags & FloodBotSyncEntry.FlagBombLavaThrow) != 0;
+                bool grappling = (state.ActionFlags & FloodBotSyncEntry.FlagGrappling) != 0;
+                bool staggered = (state.ActionFlags & FloodBotSyncEntry.FlagStaggered) != 0;
+                bool waveRoar = (state.ActionFlags & FloodBotSyncEntry.FlagWaveRoar) != 0;
 
                 state.Proxy.ApplyPose(
                     state.TargetPos,
@@ -759,6 +878,9 @@ namespace ValheimFlood.Match
                     firing,
                     repairing,
                     throwingBomb,
+                    grappling,
+                    staggered,
+                    waveRoar,
                     dt);
             }
         }
@@ -912,6 +1034,16 @@ namespace ValheimFlood.Match
                 if (bot.BombThrowVisualTimer > 0f)
                 {
                     bot.BombThrowVisualTimer = Mathf.Max(0f, bot.BombThrowVisualTimer - dt);
+                }
+
+                if (bot.GrapplingVisualTimer > 0f)
+                {
+                    bot.GrapplingVisualTimer = Mathf.Max(0f, bot.GrapplingVisualTimer - dt);
+                }
+
+                if (bot.WaveRoarVisualTimer > 0f)
+                {
+                    bot.WaveRoarVisualTimer = Mathf.Max(0f, bot.WaveRoarVisualTimer - dt);
                 }
 
                 // 1. Find highest-net-buoyancy connected component for this bot's raft.
@@ -1317,6 +1449,239 @@ namespace ValheimFlood.Match
         }
 
         // -----------------------------------------------------------------
+        // RagnarokArmada Friendly Team 1 AI Crew Tick (Bosun Bjorn + Gunner Astrid)
+        // -----------------------------------------------------------------
+
+        private static void TickArmadaFriendlyCrewServer(
+            float dt,
+            FloodPhase phase,
+            FloodBalanceData balance)
+        {
+            if (ActiveBots.Count == 0)
+            {
+                return;
+            }
+
+            ShipZoneState flagshipState = DrakkarShipEngine.RedShipState;
+            if (flagshipState != null && flagshipState.IsSunk)
+            {
+                for (int i = 0; i < ActiveBots.Count; i++)
+                {
+                    if (ActiveBots[i].IsAlive)
+                    {
+                        KillBotAgentServer(ActiveBots[i]);
+                    }
+                }
+
+                return;
+            }
+
+            bool hasShipTransform = DrakkarShipEngine.TryGetShipTransform(1, out Vector3 shipPos, out Vector3 shipFwd);
+            Vector3 forwardFlat = new Vector3(shipFwd.x, 0f, shipFwd.z);
+            if (forwardFlat.sqrMagnitude < 0.0001f)
+            {
+                forwardFlat = Vector3.forward;
+            }
+            else
+            {
+                forwardFlat.Normalize();
+            }
+
+            Quaternion shipYawRot = Quaternion.LookRotation(forwardFlat, Vector3.up);
+            float catapultReloadSec = balance != null ? Mathf.Clamp(balance.CatapultReloadSec, 1.0f, 5.0f) : 5.0f;
+            float repairDurSec = balance != null ? Mathf.Max(0.5f, balance.PlankRepairDurationSec) : 2.5f;
+            float repairCdSec = balance != null ? Mathf.Clamp(balance.PlankRepairCooldownSec, 2.0f, 12.0f) : 12.0f;
+            float fireInterval = balance != null ? Mathf.Max(0.5f, balance.BotFireIntervalSec * 0.8f) : 2.4f;
+
+            bool hasPriorityTarget = false;
+            Vector3 priorityTargetPos = _trackedOceanCenter;
+            Character priorityCreature = null;
+            if (ResolvePriorityArmadaTargetServer != null)
+            {
+                (bool found, Vector3 tPos, Character tChar) = ResolvePriorityArmadaTargetServer(shipPos, 150f);
+                hasPriorityTarget = found;
+                if (found)
+                {
+                    priorityTargetPos = tPos;
+                    priorityCreature = tChar;
+                }
+            }
+
+            bool boarderClose = hasPriorityTarget && (priorityTargetPos - shipPos).sqrMagnitude <= (11f * 11f);
+            bool helmUnmanned = !DrakkarShipEngine.HasControllingPlayer(1);
+
+            for (int i = 0; i < ActiveBots.Count; i++)
+            {
+                BotAgent bot = ActiveBots[i];
+                if (!bot.IsAlive)
+                {
+                    continue;
+                }
+
+                if (bot.FiringVisualTimer > 0f) bot.FiringVisualTimer = Mathf.Max(0f, bot.FiringVisualTimer - dt);
+                if (bot.WaveRoarVisualTimer > 0f) bot.WaveRoarVisualTimer = Mathf.Max(0f, bot.WaveRoarVisualTimer - dt);
+                if (bot.GrapplingVisualTimer > 0f) bot.GrapplingVisualTimer = Mathf.Max(0f, bot.GrapplingVisualTimer - dt);
+                if (bot.RepairCooldown > 0f) bot.RepairCooldown = Mathf.Max(0f, bot.RepairCooldown - dt);
+                if (bot.CatapultReloadTimer > 0f) bot.CatapultReloadTimer = Mathf.Max(0f, bot.CatapultReloadTimer - dt);
+
+                if (hasShipTransform)
+                {
+                    Vector3 offset = bot.ShipLocalOffset;
+                    if (bot.Role == RoleDrakkarBosun && bot.RepairChannelRemaining <= 0f)
+                    {
+                        bot.BosunPatrolPhase += dt * 1.3f;
+                        offset.x += Mathf.Sin(bot.BosunPatrolPhase) * 1.1f;
+                    }
+
+                    bot.Pos = shipPos + (shipYawRot * offset);
+                    bot.Speed = bot.Role == RoleDrakkarBosun && bot.RepairChannelRemaining <= 0f ? 1.2f : 0f;
+                }
+
+                if (phase != FloodPhase.Fight)
+                {
+                    bot.YawDeg = shipYawRot.eulerAngles.y;
+                    continue;
+                }
+
+                if (bot.Role == RoleDrakkarBosun)
+                {
+                    // Take helm automatically if no human player is steering the flagship!
+                    if (helmUnmanned && hasShipTransform)
+                    {
+                        int mastStages = flagshipState != null ? flagshipState.MastStagesRemaining : 2;
+                        float rudderHp = flagshipState != null ? flagshipState.RudderHp : 450f;
+                        // Orbit safely around ocean center (radius ~70m) so Wave 4 Maelstrom eye (14m) is avoided!
+                        (float steerInput, int sailStage) = DrakkarCrewTactics.ComputeHelmsmanControl(
+                            shipPos.x,
+                            shipPos.z,
+                            forwardFlat.x,
+                            forwardFlat.z,
+                            _trackedOceanCenter.x,
+                            _trackedOceanCenter.z,
+                            _trackedOceanCenter.x,
+                            _trackedOceanCenter.z,
+                            245f,
+                            mastStages,
+                            rudderHp);
+                        DrakkarShipEngine.SetAiShipControlInput(1, steerInput, Math.Max(1, sailStage));
+                    }
+
+                    if (bot.RepairChannelRemaining > 0f)
+                    {
+                        bot.RepairChannelRemaining -= dt;
+                        if (bot.RepairChannelRemaining <= 0f)
+                        {
+                            bot.RepairChannelRemaining = 0f;
+                            bot.RepairCooldown = repairCdSec;
+                            if (DrakkarShipEngine.TryCompletePlankRepairServer(1, balance))
+                            {
+                                OnArmadaBotRepairCompletedServer?.Invoke(bot.PeerId);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        float hullRatio = flagshipState != null && flagshipState.HullMaxHp > 0f
+                            ? flagshipState.HullHp / flagshipState.HullMaxHp
+                            : 1f;
+                        int mastStages = flagshipState != null ? flagshipState.MastStagesRemaining : 2;
+
+                        if ((hullRatio < 0.75f || mastStages < 2) && bot.RepairCooldown <= 0f)
+                        {
+                            bot.RepairChannelRemaining = repairDurSec;
+                        }
+                        else if (boarderClose && priorityCreature != null)
+                        {
+                            bot.YawDeg = ComputeYawToward(bot.Pos, priorityTargetPos);
+                            bot.FireTimer -= dt;
+                            if (bot.FireTimer <= 0f)
+                            {
+                                bot.FireTimer = Mathf.Max(0.85f, fireInterval * 0.75f);
+                                bot.FiringVisualTimer = 0.55f;
+                                FireArmadaCrewShot(bot, priorityTargetPos, priorityCreature, 52f);
+                            }
+                        }
+                        else
+                        {
+                            bot.YawDeg = shipYawRot.eulerAngles.y;
+                        }
+                    }
+                }
+                else if (bot.Role == RoleDrakkarGunner)
+                {
+                    if (!hasPriorityTarget)
+                    {
+                        bot.YawDeg = shipYawRot.eulerAngles.y;
+                        continue;
+                    }
+
+                    bot.YawDeg = ComputeYawToward(bot.Pos, priorityTargetPos);
+                    bool firedBroadside = false;
+
+                    if (bot.CatapultReloadTimer <= 0f)
+                    {
+                        Vector3 toTarget = priorityTargetPos - shipPos;
+                        toTarget.y = 0f;
+                        float distSq = toTarget.sqrMagnitude;
+                        if (distSq >= 12f * 12f && distSq <= 135f * 135f)
+                        {
+                            Vector3 starboardDir = new Vector3(forwardFlat.z, 0f, -forwardFlat.x);
+                            bool preferStarboard = Vector3.Dot(toTarget, starboardDir) >= 0f;
+                            if (DrakkarShipEngine.TryFireAiBroadsideCatapult(1, preferStarboard, priorityTargetPos))
+                            {
+                                bot.CatapultReloadTimer = catapultReloadSec;
+                                bot.FiringVisualTimer = 0.70f;
+                                firedBroadside = true;
+                            }
+                        }
+                    }
+
+                    if (!firedBroadside)
+                    {
+                        bot.FireTimer -= dt;
+                        if (bot.FireTimer <= 0f)
+                        {
+                            bot.FireTimer = fireInterval * UnityEngine.Random.Range(0.85f, 1.15f);
+                            bot.FiringVisualTimer = 0.55f;
+                            FireArmadaCrewShot(bot, priorityTargetPos, priorityCreature, 64f);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void FireArmadaCrewShot(BotAgent bot, Vector3 aimTarget, Character targetCreature, float damage)
+        {
+            Vector3 startPos = bot.Pos + new Vector3(0f, 1.7f, 0f);
+            float dist = Vector3.Distance(startPos, aimTarget);
+            float duration = Mathf.Clamp(dist / 36f, 0.25f, 1.35f);
+            float arcHeight = Mathf.Clamp(dist * 0.14f, 0.8f, 6.5f);
+
+            var shot = new ActiveArcShot
+            {
+                SourceTeamId = bot.TeamId,
+                SourcePeerId = bot.PeerId,
+                StartPos = startPos,
+                TargetPos = aimTarget + Vector3.up * 0.9f,
+                ArcHeight = arcHeight,
+                Duration = duration,
+                Elapsed = 0f,
+                Damage = damage,
+                IsDrakkarShot = false,
+                IsArmadaShot = true,
+                IsExplosive = false,
+                DirectTargetCreature = targetCreature
+            };
+
+            if (!GUIManager.IsHeadless())
+            {
+                shot.VisualObj = CreateZeroZdoArcShotVisual(startPos, false);
+            }
+
+            ActiveShots.Add(shot);
+        }
+
+        // -----------------------------------------------------------------
         // Connected-Component Best-Buoyancy Anchor (Zero-GC, List<int> BFS)
         // -----------------------------------------------------------------
 
@@ -1567,7 +1932,22 @@ namespace ValheimFlood.Match
 
         private static void ResolveArcShotImpact(ActiveArcShot shot)
         {
-            if (shot.IsDrakkarShot)
+            if (shot.IsArmadaShot)
+            {
+                Character victim = shot.DirectTargetCreature;
+                if (victim != null && !victim.IsDead())
+                {
+                    Vector3 dir = (shot.TargetPos - shot.StartPos).normalized;
+                    var hit = new HitData();
+                    hit.m_damage.m_pierce = shot.Damage * 0.7f;
+                    hit.m_damage.m_fire = shot.Damage * 0.3f;
+                    hit.m_point = victim.GetCenterPoint();
+                    hit.m_dir = dir;
+                    hit.m_toolTier = 2;
+                    victim.Damage(hit);
+                }
+            }
+            else if (shot.IsDrakkarShot)
             {
                 int victimTeam = shot.SourceTeamId == 1 ? 2 : 1;
                 DrakkarShipEngine.ApplyShipHitServer(victimTeam, shot.TargetPos, shot.Damage, shot.SourcePeerId, out _, out _);
@@ -1697,6 +2077,9 @@ namespace ValheimFlood.Match
                 if (bot.IsSwimming) flags |= FloodBotSyncEntry.FlagSwimming;
                 if (bot.RepairChannelRemaining > 0f) flags |= FloodBotSyncEntry.FlagRepairing;
                 if (bot.BombThrowVisualTimer > 0f) flags |= FloodBotSyncEntry.FlagBombLavaThrow;
+                if (bot.GrapplingVisualTimer > 0f) flags |= FloodBotSyncEntry.FlagGrappling;
+                if (bot.IsSwimming && bot.SwimElapsed > 0.1f) flags |= FloodBotSyncEntry.FlagStaggered;
+                if (bot.WaveRoarVisualTimer > 0f) flags |= FloodBotSyncEntry.FlagWaveRoar;
                 e.ActionFlags = flags;
 
                 e.WeaponHash = bot.WeaponHash;

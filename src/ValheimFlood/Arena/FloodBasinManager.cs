@@ -32,7 +32,10 @@ namespace ValheimFlood.Arena
         {
             "MeadhallBasin",
             "DvergrAtoll",
-            "AshlandsCaldera"
+            "AshlandsCaldera",
+            "DeepNorthIceFjord",
+            "SunkenSwampCrypts",
+            "PlainsFulingLagoon"
         };
 
         private static readonly Vector2[] BuildBayOffsetsXZ =
@@ -316,6 +319,24 @@ namespace ValheimFlood.Arena
                 string.Equals(trimmed, "OceanArena", StringComparison.OrdinalIgnoreCase))
             {
                 return "AshlandsCaldera";
+            }
+
+            if (string.Equals(trimmed, "IceFjord", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "DeepNorth", StringComparison.OrdinalIgnoreCase))
+            {
+                return "DeepNorthIceFjord";
+            }
+
+            if (string.Equals(trimmed, "SwampCrypts", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "SunkenCrypts", StringComparison.OrdinalIgnoreCase))
+            {
+                return "SunkenSwampCrypts";
+            }
+
+            if (string.Equals(trimmed, "FulingLagoon", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "PlainsLagoon", StringComparison.OrdinalIgnoreCase))
+            {
+                return "PlainsFulingLagoon";
             }
 
             return BuiltInBasinNames[0];
@@ -856,26 +877,74 @@ namespace ValheimFlood.Arena
             }
         }
 
+        /// <summary>
+        /// Pure C# case-sensitive Valheim 1.0 prefab alias helper for unit-testable mapping checks.
+        /// </summary>
+        internal static string ResolveStaticPrefabName(string blueprintPrefab)
+        {
+            return BasinBlueprintParser.ResolveStaticPrefabName(blueprintPrefab);
+        }
+
         private static GameObject ResolveStaticPrefab(string prefabName)
         {
-            GameObject prefab = ZNetScene.instance.GetPrefab(prefabName);
+            if (string.IsNullOrWhiteSpace(prefabName) || ZNetScene.instance == null)
+            {
+                return null;
+            }
+
+            string canonicalName = ResolveStaticPrefabName(prefabName);
+            GameObject prefab = ZNetScene.instance.GetPrefab(canonicalName);
             if (prefab != null)
             {
                 return prefab;
             }
 
-            // Safe runtime fallbacks for Valheim architectural prefab aliases
-            if (string.Equals(prefabName, "wood_pillar", StringComparison.Ordinal))
+            if (!string.Equals(canonicalName, prefabName, StringComparison.Ordinal))
+            {
+                prefab = ZNetScene.instance.GetPrefab(prefabName);
+                if (prefab != null)
+                {
+                    return prefab;
+                }
+            }
+
+            // Safe runtime fallbacks for Valheim 1.0 architectural prefab aliases
+            if (string.Equals(canonicalName, "Piece_grausten_floor_2x2", StringComparison.Ordinal))
+            {
+                return ZNetScene.instance.GetPrefab("stone_floor_2x2")
+                    ?? ZNetScene.instance.GetPrefab("stone_floor")
+                    ?? ZNetScene.instance.GetPrefab("wood_floor");
+            }
+
+            if (string.Equals(canonicalName, "Piece_grausten_wall_2x2", StringComparison.Ordinal))
+            {
+                return ZNetScene.instance.GetPrefab("stone_wall_4x2")
+                    ?? ZNetScene.instance.GetPrefab("stone_wall_2x1");
+            }
+
+            if (string.Equals(canonicalName, "Piece_grausten_pillarbase_medium", StringComparison.Ordinal))
+            {
+                return ZNetScene.instance.GetPrefab("Piece_grausten_pillar_medium")
+                    ?? ZNetScene.instance.GetPrefab("stone_pillar");
+            }
+
+            if (string.Equals(canonicalName, "woodwall", StringComparison.Ordinal))
+            {
+                return ZNetScene.instance.GetPrefab("wood_wall_half")
+                    ?? ZNetScene.instance.GetPrefab("stone_wall_2x1");
+            }
+
+            if (string.Equals(canonicalName, "wood_pillar", StringComparison.Ordinal))
             {
                 return ZNetScene.instance.GetPrefab("wood_pole2") ?? ZNetScene.instance.GetPrefab("wood_pole");
             }
 
-            if (string.Equals(prefabName, "stone_floor", StringComparison.Ordinal))
+            if (string.Equals(canonicalName, "stone_floor_2x2", StringComparison.Ordinal))
             {
-                return ZNetScene.instance.GetPrefab("stone_floor_2x2");
+                return ZNetScene.instance.GetPrefab("stone_floor");
             }
 
-            if (string.Equals(prefabName, "blackmarble_floor", StringComparison.Ordinal))
+            if (string.Equals(canonicalName, "blackmarble_floor", StringComparison.Ordinal))
             {
                 return ZNetScene.instance.GetPrefab("blackmarble_floor_large") ?? ZNetScene.instance.GetPrefab("blackmarble_2x2x1");
             }

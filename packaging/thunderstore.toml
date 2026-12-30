@@ -4,8 +4,8 @@ schemaVersion = "0.0.1"
 [package]
 namespace = "nharder"
 name = "ValheimFlood"
-versionNumber = "1.1.2"
-description = "Valheim 1.0 Viking Flood (Build-a-Raft with structural buoyancy physics & rising tide) and Drakkar Ship Wars (deck catapults, 4-zone ship damage, harpoons, powder kegs & boarding) with Haldor Gold shop, AI practice rafts, and 3 sky basins."
+versionNumber = "1.2.0"
+description = "Valheim 1.0 Viking Flood (6 Sky Basins, buoyancy physics & rising tide), Drakkar Ship Wars (catapults, 4-zone ship damage, harpoons & powder kegs), and 5-wave co-op Ragnarok Armada horde survival with Haldor shop & AI crews."
 websiteUrl = "https://github.com/NickHarder/valheim-flood"
 containsNsfwContent = false
 

@@ -143,7 +143,103 @@ namespace ValheimFlood.UI
         private static readonly string[] CachedPodiumWinners = new string[MaxPodiumAwards];
         private static readonly string[] CachedPodiumMetrics = new string[MaxPodiumAwards];
 
+        // RagnarokArmada Co-op Wave HUD State (dirty-checked zero-GC strings)
+        public const byte ArmadaHazardSquall = 1 << 0;
+        public const byte ArmadaHazardMaelstrom = 1 << 1;
+        public const byte ArmadaHazardLeviathan = 1 << 2;
+
+        public static int ArmadaWaveNumber { get; private set; }
+        public static int ArmadaTotalWaves { get; private set; } = 5;
+        public static string ArmadaWaveTitle { get; private set; } = string.Empty;
+        public static int ArmadaEnemiesRemaining { get; private set; }
+        public static float ArmadaWaveTimerSec { get; private set; }
+        public static bool ArmadaIsIntermission { get; private set; }
+        public static byte ArmadaActiveHazardsBitmask { get; private set; }
+        public static float ArmadaFlagshipHullPct { get; private set; } = 1.0f;
+        public static int ArmadaTotalKills { get; private set; }
+        public static int ArmadaTotalRepairs { get; private set; }
+
+        private static string _cachedArmadaBannerHeader = string.Empty;
+        private static string _cachedArmadaBannerSub = string.Empty;
+        private static string _cachedArmadaFlagshipHull = string.Empty;
+        private static int _lastArmadaFlagshipHullPct = -1;
+
         public static bool IsScoreboardOpen => _scoreboardOpen;
+
+        public static void UpdateArmadaWaveState(ArmadaWaveSyncData data)
+        {
+            if (data == null)
+            {
+                ResetArmadaWaveState();
+                return;
+            }
+
+            UpdateArmadaWaveState(
+                data.WaveNumber,
+                data.TotalWaves,
+                data.WaveTitle,
+                data.EnemiesRemaining,
+                data.WaveTimerSec,
+                data.IsIntermission,
+                data.ActiveHazardsBitmask,
+                data.FlagshipHullPct,
+                data.TotalKills,
+                data.TotalRepairs);
+        }
+
+        public static void UpdateArmadaWaveState(
+            int waveNumber,
+            int totalWaves,
+            string waveTitle,
+            int enemiesRemaining,
+            float waveTimerSec,
+            bool isIntermission,
+            byte activeHazardsBitmask,
+            float flagshipHullPct,
+            int totalKills,
+            int totalRepairs)
+        {
+            ArmadaWaveNumber = Math.Max(0, waveNumber);
+            ArmadaTotalWaves = Math.Max(1, totalWaves);
+            ArmadaWaveTitle = waveTitle ?? string.Empty;
+            ArmadaEnemiesRemaining = Math.Max(0, enemiesRemaining);
+            ArmadaWaveTimerSec = Mathf.Max(0f, waveTimerSec);
+            ArmadaIsIntermission = isIntermission;
+            ArmadaActiveHazardsBitmask = activeHazardsBitmask;
+            ArmadaFlagshipHullPct = Mathf.Clamp01(flagshipHullPct);
+            ArmadaTotalKills = Math.Max(0, totalKills);
+            ArmadaTotalRepairs = Math.Max(0, totalRepairs);
+
+            string titlePart = string.IsNullOrWhiteSpace(ArmadaWaveTitle)
+                ? $"WAVE {Math.Max(1, ArmadaWaveNumber)}/{ArmadaTotalWaves}"
+                : ArmadaWaveTitle.ToUpperInvariant();
+            string statusTag = ArmadaIsIntermission
+                ? $"<color=#72FF8C>INTERMISSION ({Mathf.CeilToInt(ArmadaWaveTimerSec)}s)</color>"
+                : $"<color=#FF7866>ENEMIES: {ArmadaEnemiesRemaining}</color>";
+
+            _cachedArmadaBannerHeader =
+                $"<color=#FFD466><b>RAGNAROK ARMADA — WAVE {Math.Max(1, ArmadaWaveNumber)}/{ArmadaTotalWaves}: {titlePart}</b></color>";
+            _cachedArmadaBannerSub =
+                $"{statusTag}  |  <color=#FFE066>Kills: {ArmadaTotalKills}</color>  |  <color=#8AE6FF>Repairs: {ArmadaTotalRepairs}</color>";
+        }
+
+        public static void ResetArmadaWaveState()
+        {
+            ArmadaWaveNumber = 0;
+            ArmadaTotalWaves = 5;
+            ArmadaWaveTitle = string.Empty;
+            ArmadaEnemiesRemaining = 0;
+            ArmadaWaveTimerSec = 0f;
+            ArmadaIsIntermission = false;
+            ArmadaActiveHazardsBitmask = 0;
+            ArmadaFlagshipHullPct = 1.0f;
+            ArmadaTotalKills = 0;
+            ArmadaTotalRepairs = 0;
+            _cachedArmadaBannerHeader = string.Empty;
+            _cachedArmadaBannerSub = string.Empty;
+            _cachedArmadaFlagshipHull = string.Empty;
+            _lastArmadaFlagshipHullPct = -1;
+        }
 
         public static void Initialize()
         {
@@ -153,15 +249,19 @@ namespace ValheimFlood.UI
             }
 
             _initialized = true;
+            FloodRpcBus.OnArmadaWaveSyncClient += UpdateArmadaWaveState;
         }
 
         public static void Dispose()
         {
+            FloodRpcBus.OnArmadaWaveSyncClient -= UpdateArmadaWaveState;
             _initialized = false;
             _scoreboardOpen = false;
             _toastMessage = string.Empty;
             _cachedToastFormatted = string.Empty;
             ResetStringCaches();
+            ResetArmadaWaveState();
+            FloodIconAtlas.Dispose();
             DestroyTex(ref _panelBgTex);
             DestroyTex(ref _bannerBgTex);
             DestroyTex(ref _podiumCardTex);
@@ -243,13 +343,21 @@ namespace ValheimFlood.UI
                     DrawSubmergedVignette(vw, vh);
                 }
 
-                // 2. Top Phase / Timer / WaterY / Ready Bar
+                // 2. Top Phase / Timer / WaterY / Ready Bar (+ RagnarokArmada Wave Banner)
                 DrawTopPhaseAndWaterBar(vw);
+                if (FloodStateMachine.CurrentMode == FloodGameMode.RagnarokArmada)
+                {
+                    DrawRagnarokArmadaWaveBanner(vw);
+                }
 
-                // 3. Tactical Status Panel (Raft Buoyancy in Flood, or 4-Zone Drakkar Fleet Panel in Drakkar Wars)
+                // 3. Tactical Status Panel (Drakkar Fleet / Armada Flagship / Raft Buoyancy)
                 if (FloodStateMachine.CurrentMode == FloodGameMode.DrakkarWars)
                 {
                     DrawDrakkarFleetPanel();
+                }
+                else if (FloodStateMachine.CurrentMode == FloodGameMode.RagnarokArmada)
+                {
+                    DrawArmadaFlagshipPanel();
                 }
                 else
                 {
@@ -307,10 +415,10 @@ namespace ValheimFlood.UI
             FloodGameMode mode = FloodStateMachine.CurrentMode;
             FloodPhase phase = FloodStateMachine.CurrentPhase;
             bool isBuild = phase == FloodPhase.Build;
-            bool isDrakkar = mode == FloodGameMode.DrakkarWars;
+            bool isWarship = mode == FloodGameMode.DrakkarWars || mode == FloodGameMode.RagnarokArmada;
 
-            float w = 490f;
-            float h = isDrakkar ? 58f : 76f;
+            float w = 510f;
+            float h = isWarship ? 58f : 76f;
             if (isBuild)
             {
                 h += 22f;
@@ -320,6 +428,7 @@ namespace ValheimFlood.UI
             float y = 12f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
+            FloodIconAtlas.DrawIcon(new Rect(x + 10f, y + 7f, 22f, 22f), FloodIconAtlas.GetModeKey(mode));
 
             int round = FloodStateMachine.CurrentRound;
             int maxRounds = Math.Max(1, FloodStateMachine.MaxRounds);
@@ -345,7 +454,7 @@ namespace ValheimFlood.UI
                     $"<color=#8AE6FF><b>{phase}</b></color>  —  <b>{mins:00}:{secs:00}</b>";
             }
 
-            GUI.Label(new Rect(x + 10f, y + 6f, w - 20f, 24f), _cachedTopHeader, _topTitleStyle);
+            GUI.Label(new Rect(x + 36f, y + 6f, w - 46f, 24f), _cachedTopHeader, _topTitleStyle);
 
             string arenaLabel = FloodStateMachine.ActiveArenaOrShipLabel ?? string.Empty;
             int teamId = Math.Max(1, FloodStateMachine.LocalTeamId);
@@ -353,14 +462,15 @@ namespace ValheimFlood.UI
             {
                 _lastArenaLabel = arenaLabel;
                 _lastLocalTeamId = teamId;
-                _cachedArenaSubLine =
-                    $"<color=#C6CFD8>Arena / Fleet: <b>{arenaLabel}</b>  |  Team #{teamId}</color>";
+                _cachedArenaSubLine = mode == FloodGameMode.RagnarokArmada
+                    ? $"<color=#C6CFD8>Co-op Flagship: <b>{arenaLabel}</b>  |  Allied Crew (Team #1)</color>"
+                    : $"<color=#C6CFD8>Arena / Fleet: <b>{arenaLabel}</b>  |  Team #{teamId}</color>";
             }
 
             GUI.Label(new Rect(x + 10f, y + 30f, w - 20f, 20f), _cachedArenaSubLine, _subLabelStyle);
 
             float nextY = y + 52f;
-            if (!isDrakkar)
+            if (!isWarship)
             {
                 float dryY = FloodBasinManager.DryWaterWorldY;
                 float floodY = FloodBasinManager.FloodTargetWorldY;
@@ -412,7 +522,8 @@ namespace ValheimFlood.UI
             float y = 108f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
-            GUI.Label(new Rect(x + 10f, y + 8f, w - 20f, 20f), "<color=#FFD466><b>RAFT BUOYANCY MONITOR</b></color>", _labelStyle);
+            FloodIconAtlas.DrawIcon(new Rect(x + 10f, y + 7f, 20f, 20f), FloodIconAtlas.KeyHudBuoyancy);
+            GUI.Label(new Rect(x + 34f, y + 8f, w - 44f, 20f), "<color=#FFD466><b>RAFT BUOYANCY MONITOR</b></color>", _labelStyle);
 
             TeamBuoyancySummary s = FloodStateMachine.LocalBuoyancy;
             if (s == null || s.PieceCount == 0)
@@ -476,16 +587,121 @@ namespace ValheimFlood.UI
 
         private static void DrawDrakkarFleetPanel()
         {
-            float w = 310f;
-            float h = 178f;
+            float w = 324f;
+            float h = 196f;
             float x = 16f;
             float y = 108f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
-            GUI.Label(new Rect(x + 10f, y + 8f, w - 20f, 20f), "<color=#FFD466><b>DRAKKAR FLEET INTEGRITY (4-ZONE)</b></color>", _labelStyle);
+            FloodIconAtlas.DrawIcon(new Rect(x + 10f, y + 7f, 20f, 20f), FloodIconAtlas.KeyModeDrakkarWars);
+            GUI.Label(new Rect(x + 34f, y + 8f, w - 44f, 20f), "<color=#FFD466><b>DRAKKAR FLEET INTEGRITY (4-ZONE)</b></color>", _labelStyle);
 
-            DrawSingleShipZoneBlock(0, new Rect(x + 10f, y + 32f, w - 20f, 66f), "RED RAVENS", "#FF6E64", DrakkarShipEngine.RedShipState);
-            DrawSingleShipZoneBlock(1, new Rect(x + 10f, y + 104f, w - 20f, 66f), "BLUE WOLVES", "#6EC4FF", DrakkarShipEngine.BlueShipState);
+            // Compact 4-zone badge strip (Hull, Mast, Rudder, Keg)
+            DrawZoneLegendStrip(x + 10f, y + 30f);
+
+            DrawSingleShipZoneBlock(0, new Rect(x + 10f, y + 52f, w - 20f, 66f), "RED RAVENS", "#FF6E64", DrakkarShipEngine.RedShipState);
+            DrawSingleShipZoneBlock(1, new Rect(x + 10f, y + 124f, w - 20f, 66f), "BLUE WOLVES", "#6EC4FF", DrakkarShipEngine.BlueShipState);
+        }
+
+        private static void DrawRagnarokArmadaWaveBanner(float vw)
+        {
+            float w = 510f;
+            bool hasHazards = ArmadaActiveHazardsBitmask != 0;
+            float h = hasHazards ? 72f : 50f;
+            float x = (vw - w) * 0.5f;
+            float y = 76f;
+
+            GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
+            FloodIconAtlas.DrawIcon(new Rect(x + 10f, y + 10f, 28f, 28f), FloodIconAtlas.KeyHudArmadaWave);
+
+            string hdr = string.IsNullOrEmpty(_cachedArmadaBannerHeader)
+                ? "<color=#FFD466><b>RAGNAROK ARMADA — PREPARING CO-OP WAVE 1/5</b></color>"
+                : _cachedArmadaBannerHeader;
+            string sub = string.IsNullOrEmpty(_cachedArmadaBannerSub)
+                ? "<color=#C6CFD8>Station broadside catapults &amp; gear up via [N] Haldor Shop</color>"
+                : _cachedArmadaBannerSub;
+
+            GUI.Label(new Rect(x + 44f, y + 6f, w - 54f, 22f), hdr, _topTitleStyle);
+            GUI.Label(new Rect(x + 44f, y + 27f, w - 54f, 20f), sub, _centerWarnStyle);
+
+            if (hasHazards)
+            {
+                float px = x + 44f;
+                float py = y + 49f;
+                if ((ArmadaActiveHazardsBitmask & ArmadaHazardSquall) != 0)
+                {
+                    FloodIconAtlas.DrawIcon(new Rect(px, py, 16f, 16f), FloodIconAtlas.KeyTwistWindSqualls);
+                    GUI.Label(new Rect(px + 20f, py - 1f, 84f, 18f), "<color=#8AE6FF><b>SQUALL</b></color>", _subLabelStyle);
+                    px += 110f;
+                }
+
+                if ((ArmadaActiveHazardsBitmask & ArmadaHazardMaelstrom) != 0)
+                {
+                    FloodIconAtlas.DrawIcon(new Rect(px, py, 16f, 16f), FloodIconAtlas.KeyTwistMaelstrom);
+                    GUI.Label(new Rect(px + 20f, py - 1f, 96f, 18f), "<color=#54C6FF><b>MAELSTROM</b></color>", _subLabelStyle);
+                    px += 122f;
+                }
+
+                if ((ArmadaActiveHazardsBitmask & ArmadaHazardLeviathan) != 0)
+                {
+                    FloodIconAtlas.DrawIcon(new Rect(px, py, 16f, 16f), FloodIconAtlas.KeyTwistLeviathan);
+                    GUI.Label(new Rect(px + 20f, py - 1f, 96f, 18f), "<color=#FFE066><b>LEVIATHAN</b></color>", _subLabelStyle);
+                }
+            }
+        }
+
+        private static void DrawArmadaFlagshipPanel()
+        {
+            float w = 324f;
+            float h = 132f;
+            float x = 16f;
+            float y = 108f;
+
+            GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
+            FloodIconAtlas.DrawIcon(new Rect(x + 10f, y + 7f, 20f, 20f), FloodIconAtlas.KeyModeRagnarokArmada);
+            GUI.Label(new Rect(x + 34f, y + 8f, w - 44f, 20f), "<color=#FFD466><b>CO-OP FLAGSHIP INTEGRITY</b></color>", _labelStyle);
+
+            DrawZoneLegendStrip(x + 10f, y + 30f);
+
+            ShipZoneState flagship = DrakkarShipEngine.RedShipState;
+            if (flagship != null)
+            {
+                DrawSingleShipZoneBlock(0, new Rect(x + 10f, y + 52f, w - 20f, 68f), "ALLIED FLAGSHIP", "#72FF8C", flagship);
+            }
+            else
+            {
+                int pct = Mathf.RoundToInt(ArmadaFlagshipHullPct * 100f);
+                if (pct != _lastArmadaFlagshipHullPct)
+                {
+                    _lastArmadaFlagshipHullPct = pct;
+                    _cachedArmadaFlagshipHull = $"<color=#72FF8C><b>ALLIED FLAGSHIP</b></color>  —  Hull Integrity: <b>{pct}%</b>";
+                }
+
+                GUI.Label(new Rect(x + 10f, y + 54f, w - 20f, 20f), _cachedArmadaFlagshipHull, _subLabelStyle);
+                DrawProgressBar(
+                    new Rect(x + 10f, y + 76f, w - 20f, 16f),
+                    ArmadaFlagshipHullPct,
+                    ArmadaFlagshipHullPct > 0.35f ? _barGreenTex : _barRedTex);
+                GUI.Label(
+                    new Rect(x + 10f, y + 98f, w - 20f, 22f),
+                    "<color=#C6CFD8>Press [P] to repair hull/mast/rudder</color>",
+                    _subLabelStyle);
+            }
+        }
+
+        private static void DrawZoneLegendStrip(float x, float y)
+        {
+            FloodIconAtlas.DrawIcon(new Rect(x, y, 16f, 16f), FloodIconAtlas.KeyHudDrakkarHull);
+            GUI.Label(new Rect(x + 18f, y - 1f, 52f, 18f), "<color=#AEE8BA>Hull</color>", _subLabelStyle);
+
+            FloodIconAtlas.DrawIcon(new Rect(x + 70f, y, 16f, 16f), FloodIconAtlas.KeyHudDrakkarMast);
+            GUI.Label(new Rect(x + 88f, y - 1f, 54f, 18f), "<color=#F0E6C8>Mast</color>", _subLabelStyle);
+
+            FloodIconAtlas.DrawIcon(new Rect(x + 142f, y, 16f, 16f), FloodIconAtlas.KeyHudDrakkarRudder);
+            GUI.Label(new Rect(x + 160f, y - 1f, 66f, 18f), "<color=#9CE0FF>Rudder</color>", _subLabelStyle);
+
+            FloodIconAtlas.DrawIcon(new Rect(x + 228f, y, 16f, 16f), FloodIconAtlas.KeyHudDrakkarKeg);
+            GUI.Label(new Rect(x + 246f, y - 1f, 54f, 18f), "<color=#FF9E8A>Keg</color>", _subLabelStyle);
         }
 
         private static void DrawSingleShipZoneBlock(int slot, Rect rect, string fleetName, string hex, ShipZoneState state)
@@ -547,6 +763,7 @@ namespace ValheimFlood.UI
 
             KeyCode keyCode = FloodConfig.UtilityKey != null ? FloodConfig.UtilityKey.Value : KeyCode.P;
             FloodGameMode mode = FloodStateMachine.CurrentMode;
+            bool isWarshipUtility = mode == FloodGameMode.DrakkarWars || mode == FloodGameMode.RagnarokArmada;
             float cd = FloodStateMachine.LocalUtilityCooldownRemaining;
             int cdDeci = cd > 0.05f ? Mathf.RoundToInt(cd * 10f) : 0;
             int charges = FloodStateMachine.LocalBasaltCharges;
@@ -566,14 +783,17 @@ namespace ValheimFlood.UI
                     ? $"<color=#FF8866>CD {cdDeci * 0.1f:F1}s</color>"
                     : "<color=#72FF8C>READY</color>";
 
-                _cachedUtilLine = mode == FloodGameMode.DrakkarWars
+                _cachedUtilLine = isWarshipUtility
                     ? $"<color=#FFD466><b>[{keyName}] Deck Plank Repair</b></color>  •  {cdStr}"
                     : $"<color=#FFD466><b>[{keyName}] Basalt Bomb</b></color>  (x{charges})  •  {cdStr}";
             }
 
-            if (mode == FloodGameMode.DrakkarWars)
+            string utilIconKey = isWarshipUtility ? FloodIconAtlas.KeyHudPlankRepair : FloodIconAtlas.KeyShopBombLava;
+            FloodIconAtlas.DrawIcon(new Rect(x + 10f, y + 10f, 24f, 24f), utilIconKey);
+
+            if (isWarshipUtility)
             {
-                GUI.Label(new Rect(x + 10f, y + 8f, w - 20f, 28f), _cachedUtilLine, _labelStyle);
+                GUI.Label(new Rect(x + 40f, y + 8f, w - 50f, 28f), _cachedUtilLine, _labelStyle);
 
                 if (repairProgress > 0.001f)
                 {
@@ -590,7 +810,7 @@ namespace ValheimFlood.UI
             }
             else
             {
-                GUI.Label(new Rect(x + 10f, y + 10f, w - 20f, 28f), _cachedUtilLine, _labelStyle);
+                GUI.Label(new Rect(x + 40f, y + 10f, w - 50f, 28f), _cachedUtilLine, _labelStyle);
             }
         }
 
@@ -613,12 +833,13 @@ namespace ValheimFlood.UI
                 _lastPersonalGold = personal;
                 _lastTeamGold = team;
 
-                _cachedGoldLine = mode == FloodGameMode.TeamFlood
+                _cachedGoldLine = (mode == FloodGameMode.TeamFlood || mode == FloodGameMode.RagnarokArmada)
                     ? $"<color=#FFE066><b>Gold: {personal}g</b></color>  <color=#66D9FF>(Team: {team}g)</color>"
                     : $"<color=#FFE066><b>Haldor Gold: {personal}g</b></color>";
             }
 
-            GUI.Label(new Rect(x + 10f, y + 10f, w - 20f, 22f), _cachedGoldLine, _labelStyle);
+            FloodIconAtlas.DrawIcon(new Rect(x + 10f, y + 10f, 20f, 20f), FloodIconAtlas.KeyHudGold);
+            GUI.Label(new Rect(x + 34f, y + 10f, w - 44f, 22f), _cachedGoldLine, _labelStyle);
             GUI.Label(
                 new Rect(x + 10f, y + 36f, w - 20f, 40f),
                 "<color=#C6CFD8>[N] Haldor Shop   |   [O] Scoreboard\n[F7] Host Menu   |   [P] Utility</color>",
@@ -1088,7 +1309,10 @@ namespace ValheimFlood.UI
 
         private static Texture2D MakeTex(Color color)
         {
-            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
             tex.SetPixel(0, 0, color);
             tex.Apply();
             return tex;

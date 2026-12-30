@@ -525,8 +525,8 @@ namespace ValheimFlood.Tests
                     displayName: "Valheim Flood",
                     version: FloodConstants.PluginVersion,
                     menuKey: "F7",
-                    subModes: new[] { "ClassicFlood", "TeamFlood", "DrakkarWars", "PracticeDockyard" },
-                    getArenas: () => new[] { "MeadhallBasin", "DvergrAtoll", "AshlandsCaldera" },
+                    subModes: new[] { "ClassicFlood", "TeamFlood", "DrakkarWars", "PracticeDockyard", "RagnarokArmada" },
+                    getArenas: () => new[] { "MeadhallBasin", "DvergrAtoll", "AshlandsCaldera", "DeepNorthIceFjord", "SunkenSwampCrypts", "PlainsFulingLagoon" },
                     startLegServer: _ => true,
                     stopLegServer: _ => { },
                     isActive: () => false);
@@ -537,7 +537,7 @@ namespace ValheimFlood.Tests
                 Assert.True(providers!.TryGetValue("Flood", out IDictionary<string, object>? entry));
                 Assert.NotNull(entry);
                 Assert.Equal("Flood", entry!["ModId"]);
-                Assert.Equal("1.1.2", entry["Version"]);
+                Assert.Equal("1.2.0", entry["Version"]);
                 Assert.Equal("F7", entry["MenuKey"]);
 
                 IDictionary<string, object>? received = null;
@@ -590,9 +590,9 @@ namespace ValheimFlood.Tests
         // =================================================================
 
         [Fact]
-        public void PluginVersionConstant_IsV112()
+        public void PluginVersionConstant_IsV120()
         {
-            Assert.Equal("1.1.2", FloodConstants.PluginVersion);
+            Assert.Equal("1.2.0", FloodConstants.PluginVersion);
         }
 
         [Fact]
@@ -809,20 +809,20 @@ namespace ValheimFlood.Tests
             Assert.NotNull(lockMethod);
             Assert.NotNull(restoreMethod);
 
-            Assert.True(lockMethod!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "set_material"));
-            Assert.True(lockMethod.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "set_uvRect"));
-            Assert.True(restoreMethod!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "set_material"));
-            Assert.True(restoreMethod.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "set_uvRect"));
+            Assert.Contains(lockMethod!.Body.Instructions, i => i.Operand is MethodReference mr && mr.Name == "set_material");
+            Assert.Contains(lockMethod.Body.Instructions, i => i.Operand is MethodReference mr && mr.Name == "set_uvRect");
+            Assert.Contains(restoreMethod!.Body.Instructions, i => i.Operand is MethodReference mr && mr.Name == "set_material");
+            Assert.Contains(restoreMethod.Body.Instructions, i => i.Operand is MethodReference mr && mr.Name == "set_uvRect");
 
             MethodDefinition? spawnLev = twists!.Methods.FirstOrDefault(m => m.Name == "SpawnLeviathanServer");
             MethodDefinition? tickLev = twists.Methods.FirstOrDefault(m => m.Name == "TickLeviathanServer");
             Assert.NotNull(spawnLev);
             Assert.NotNull(tickLev);
 
-            Assert.True(spawnLev!.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "m_movementSpeed"));
-            Assert.True(spawnLev.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "m_maxSpeed"));
-            Assert.True(tickLev!.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "m_movementSpeed"));
-            Assert.True(tickLev.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "m_maxSpeed"));
+            Assert.Contains(spawnLev!.Body.Instructions, i => i.Operand is FieldReference fr && fr.Name == "m_movementSpeed");
+            Assert.Contains(spawnLev.Body.Instructions, i => i.Operand is FieldReference fr && fr.Name == "m_maxSpeed");
+            Assert.Contains(tickLev!.Body.Instructions, i => i.Operand is FieldReference fr && fr.Name == "m_movementSpeed");
+            Assert.Contains(tickLev.Body.Instructions, i => i.Operand is FieldReference fr && fr.Name == "m_maxSpeed");
         }
 
         [Fact]

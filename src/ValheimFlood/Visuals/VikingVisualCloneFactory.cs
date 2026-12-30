@@ -18,12 +18,70 @@ namespace ValheimFlood.Visuals
         private static readonly int HashForwardSpeed = Animator.StringToHash("forward_speed");
         private static readonly int HashSidewaySpeed = Animator.StringToHash("sideway_speed");
         private static readonly int HashTurnSpeed = Animator.StringToHash("turn_speed");
-        private static readonly int HashOnGround = Animator.StringToHash("onground");
+        private static readonly int HashOnGround = Animator.StringToHash("onGround");
         private static readonly int HashInWater = Animator.StringToHash("inWater");
+        private static readonly int HashCrouching = Animator.StringToHash("crouching");
+        private static readonly int HashGrappling = Animator.StringToHash("grappling");
+        private static readonly int HashStateI = Animator.StringToHash("statei");
+        private static readonly int HashStateF = Animator.StringToHash("statef");
         private static readonly int HashBowFire = Animator.StringToHash("bow_fire");
-        private static readonly int HashSwingLongsword = Animator.StringToHash("swing_longsword");
-        private static readonly int HashThrow = Animator.StringToHash("throw");
+        private static readonly int HashCrossbowFire = Animator.StringToHash("crossbow_fire");
+        private static readonly int HashSwingLongsword0 = Animator.StringToHash("swing_longsword0");
+        private static readonly int HashKnifeStab0 = Animator.StringToHash("knife_stab0");
+        private static readonly int HashSwingHammer = Animator.StringToHash("swing_hammer");
+        private static readonly int HashThrowBomb = Animator.StringToHash("throw_bomb");
+        private static readonly int HashStagger = Animator.StringToHash("stagger");
+        private static readonly int HashEat = Animator.StringToHash("eat");
+        private static readonly int HashEmoteRoar = Animator.StringToHash("emote_roar");
         private static readonly int HashEmoteCheer = Animator.StringToHash("emote_cheer");
+
+        private static readonly Dictionary<int, int> KnownWeaponHashStances = BuildKnownWeaponHashStances();
+
+        private static Dictionary<int, int> BuildKnownWeaponHashStances()
+        {
+            string[] prefabs =
+            {
+                "Bow", "BowFineWood", "BowHuntsman", "BowDraugrFang", "BowSpineSnap", "BowAshlands",
+                "CrossbowArbalest", "CrossbowRipper",
+                "KnifeCopper", "KnifeSilver", "KnifeChitin", "KnifeBlackMetal", "KnifeSkollAndHati",
+                "AtgeirBronze", "AtgeirIron", "AtgeirBlackmetal", "AtgeirHimminAfl",
+                "Battleaxe", "BattleaxeCrystal", "SledgeStagbreaker", "SledgeIron", "SledgeDemolisher",
+                "StaffFireball", "StaffIceShards", "StaffShield", "StaffSkeleton",
+                "Hammer", "AxeBronze", "AxeIron", "AxeBlackMetal", "SwordSilver", "SwordIron",
+                "SpearChitin", "SpearCarapace", "BombSiege", "BombLava", "BombOoze"
+            };
+
+            var map = new Dictionary<int, int>(prefabs.Length);
+            for (int i = 0; i < prefabs.Length; i++)
+            {
+                map[prefabs[i].GetStableHashCode()] = ResolveWeaponStance(prefabs[i]);
+            }
+
+            return map;
+        }
+
+        internal static int ResolveWeaponStance(string prefabName)
+        {
+            if (string.IsNullOrEmpty(prefabName)) return 0;
+            if (prefabName.IndexOf("Crossbow", StringComparison.OrdinalIgnoreCase) >= 0) return 10;
+            if (prefabName.IndexOf("Bow", StringComparison.OrdinalIgnoreCase) >= 0) return 3;
+            if (prefabName.IndexOf("Knife", StringComparison.OrdinalIgnoreCase) >= 0) return 11;
+            if (prefabName.IndexOf("Atgeir", StringComparison.OrdinalIgnoreCase) >= 0) return 7;
+            if (prefabName.IndexOf("Battleaxe", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                prefabName.IndexOf("Sledge", StringComparison.OrdinalIgnoreCase) >= 0) return 2;
+            if (prefabName.IndexOf("Staff", StringComparison.OrdinalIgnoreCase) >= 0) return 12;
+            return 1;
+        }
+
+        internal static int ResolveWeaponStanceByHash(int weaponHash)
+        {
+            if (weaponHash == 0)
+            {
+                return 0;
+            }
+
+            return KnownWeaponHashStances.TryGetValue(weaponHash, out int stance) ? stance : 1;
+        }
 
         private static readonly Color[] TeamCloakColors =
         {
@@ -85,7 +143,11 @@ namespace ValheimFlood.Visuals
             private float _actionCooldown;
             private bool _wasFiring;
             private bool _wasThrowingBomb;
+            private bool _wasRoaring;
             private float _repairSwingTimer;
+            private float _staggerTimer;
+            private int _weaponStance;
+            private float _smoothedStateF;
 
             public void ApplyPose(
                 Vector3 pos,
@@ -96,6 +158,35 @@ namespace ValheimFlood.Visuals
                 bool firing,
                 bool repairing,
                 bool throwingBomb,
+                float dt)
+            {
+                ApplyPose(
+                    pos,
+                    yawDeg,
+                    speed,
+                    inWater,
+                    swimming,
+                    firing,
+                    repairing,
+                    throwingBomb,
+                    grappling: false,
+                    staggered: false,
+                    waveRoar: false,
+                    dt);
+            }
+
+            public void ApplyPose(
+                Vector3 pos,
+                float yawDeg,
+                float speed,
+                bool inWater,
+                bool swimming,
+                bool firing,
+                bool repairing,
+                bool throwingBomb,
+                bool grappling,
+                bool staggered,
+                bool waveRoar,
                 float dt)
             {
                 if (Root == null || GUIManager.IsHeadless())
@@ -139,6 +230,11 @@ namespace ValheimFlood.Visuals
                     _actionCooldown = Mathf.Max(0f, _actionCooldown - safeDt);
                 }
 
+                if (_staggerTimer > 0f)
+                {
+                    _staggerTimer = Mathf.Max(0f, _staggerTimer - safeDt);
+                }
+
                 if (IsRealPlayerMesh && Animator != null && Animator.isActiveAndEnabled)
                 {
                     if (Animator.fireEvents)
@@ -168,7 +264,7 @@ namespace ValheimFlood.Visuals
 
                     if (valid.Contains(HashOnGround))
                     {
-                        Animator.SetBool(HashOnGround, !swimming);
+                        Animator.SetBool(HashOnGround, !swimming && !grappling);
                     }
 
                     if (valid.Contains(HashInWater))
@@ -176,10 +272,32 @@ namespace ValheimFlood.Visuals
                         Animator.SetBool(HashInWater, inWater || swimming);
                     }
 
+                    if (valid.Contains(HashGrappling))
+                    {
+                        Animator.SetBool(HashGrappling, grappling);
+                    }
+
+                    if (valid.Contains(HashCrouching))
+                    {
+                        Animator.SetBool(HashCrouching, repairing && !swimming && !grappling);
+                    }
+
+                    int activeStance = repairing ? 1 : _weaponStance;
+                    _smoothedStateF = Mathf.Lerp(_smoothedStateF, activeStance, Mathf.Clamp01(safeDt * 10f));
+                    if (valid.Contains(HashStateI))
+                    {
+                        Animator.SetInteger(HashStateI, activeStance);
+                    }
+
+                    if (valid.Contains(HashStateF))
+                    {
+                        Animator.SetFloat(HashStateF, _smoothedStateF);
+                    }
+
                     if (firing && (!_wasFiring || _actionCooldown <= 0f))
                     {
                         _actionCooldown = 0.65f;
-                        int trigger = valid.Contains(HashBowFire) ? HashBowFire : HashSwingLongsword;
+                        int trigger = SelectAttackTrigger(valid, _weaponStance);
                         if (valid.Contains(trigger))
                         {
                             Animator.SetTrigger(trigger);
@@ -188,7 +306,7 @@ namespace ValheimFlood.Visuals
 
                     if (throwingBomb && !_wasThrowingBomb)
                     {
-                        int throwTrigger = valid.Contains(HashThrow) ? HashThrow : HashSwingLongsword;
+                        int throwTrigger = valid.Contains(HashThrowBomb) ? HashThrowBomb : HashSwingLongsword0;
                         if (valid.Contains(throwTrigger))
                         {
                             Animator.SetTrigger(throwTrigger);
@@ -200,16 +318,37 @@ namespace ValheimFlood.Visuals
                         _repairSwingTimer -= safeDt;
                         if (_repairSwingTimer <= 0f)
                         {
-                            _repairSwingTimer = 0.65f;
-                            if (valid.Contains(HashSwingLongsword))
+                            _repairSwingTimer = 0.85f;
+                            int hammerTrigger = valid.Contains(HashSwingHammer) ? HashSwingHammer : HashSwingLongsword0;
+                            if (valid.Contains(hammerTrigger))
                             {
-                                Animator.SetTrigger(HashSwingLongsword);
+                                Animator.SetTrigger(hammerTrigger);
                             }
                         }
                     }
                     else
                     {
                         _repairSwingTimer = 0f;
+                    }
+
+                    if (staggered && _staggerTimer <= 0f)
+                    {
+                        _staggerTimer = 1.4f;
+                        if (valid.Contains(HashStagger))
+                        {
+                            Animator.SetTrigger(HashStagger);
+                        }
+                    }
+
+                    if (waveRoar && !_wasRoaring)
+                    {
+                        int roarTrigger = valid.Contains(HashEmoteRoar)
+                            ? HashEmoteRoar
+                            : (valid.Contains(HashEat) ? HashEat : HashEmoteCheer);
+                        if (valid.Contains(roarTrigger))
+                        {
+                            Animator.SetTrigger(roarTrigger);
+                        }
                     }
                 }
                 else if (FallbackArmPivot != null)
@@ -226,6 +365,27 @@ namespace ValheimFlood.Visuals
 
                 _wasFiring = firing;
                 _wasThrowingBomb = throwingBomb;
+                _wasRoaring = waveRoar;
+            }
+
+            private static int SelectAttackTrigger(HashSet<int> valid, int weaponStance)
+            {
+                if (weaponStance == 10 && valid.Contains(HashCrossbowFire))
+                {
+                    return HashCrossbowFire;
+                }
+
+                if (weaponStance == 3 && valid.Contains(HashBowFire))
+                {
+                    return HashBowFire;
+                }
+
+                if (weaponStance == 11 && valid.Contains(HashKnifeStab0))
+                {
+                    return HashKnifeStab0;
+                }
+
+                return HashSwingLongsword0;
             }
 
             public void ApplyEquipment(
@@ -280,6 +440,22 @@ namespace ValheimFlood.Visuals
                 VisEquipment.SetRightItem(weaponHash, 1);
                 VisEquipment.SetLeftItem(shieldHash, shieldVariant, 1);
                 VisEquipment.UpdateVisuals();
+
+                _weaponStance = ResolveWeaponStanceByHash(weaponHash);
+                _smoothedStateF = _weaponStance;
+                if (IsRealPlayerMesh && Animator != null && Animator.isActiveAndEnabled)
+                {
+                    HashSet<int> valid = EnsureAnimatorParams(this);
+                    if (valid.Contains(HashStateI))
+                    {
+                        Animator.SetInteger(HashStateI, _weaponStance);
+                    }
+
+                    if (valid.Contains(HashStateF))
+                    {
+                        Animator.SetFloat(HashStateF, _smoothedStateF);
+                    }
+                }
             }
 
             public void SetActive(bool active)

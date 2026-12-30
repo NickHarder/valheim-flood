@@ -4,6 +4,18 @@ All notable changes to **ValheimFlood** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0]
+
+### Added
+- **3 New Built-In Sky Basins (6 Total)**: Added embedded PlanBuild `.blueprint` arenas **`DeepNorthIceFjord`** (glacial lighthouse & ice monoliths), **`SunkenSwampCrypts`** (iron-grate catacomb arches & mossy watch-crypts), and **`PlainsFulingLagoon`** (totem atoll & darkwood war-gates), doubling Sky Basin variety and guaranteeing `>= 3` distinct vote choices for `ValheimPartyHub`.
+- **`RagnarokArmada` — 5-Wave Co-op Naval Horde Survival**: New playable `FloodGameMode.RagnarokArmada` aboard a shared Team-1 Ashlands Drakkar or Karve flagship (`3` auto-reloading broadside catapults, `[N]` Haldor naval arsenal, kneeling `[P]` Deck Plank Repair, friendly AI Bosun & Gunner crew, `VF_ArmadaWaveSync` HUD wave banner & active hazard badges, `vf_armada_enemy` zero-leak ephemeral ZDO teardown, and escalating waves from `Serpent` packs and `Draugr` boarding skiffs through `BonemawSerpent`, `Charred` boarders, `Gjall` air raids, and the `FallenValkyrie` + `Leviathan` finale).
+- **Procedural `4x-SSAA` `FloodIconAtlas` & UI Visual Upgrade**: Single zero-GC `512x512` `RGBA32` SDF icon atlas (`GUIManager.IsHeadless()`-gated, `HideFlags.HideAndDontSave`, `GUI.DrawTextureWithTexCoords`) covering all Shop Tabs, 9 Haldor Weapons, 9 Raft Build Pieces, 4 Starter Blueprints, 5 Game Modes, 10 Naval Twists, and HUD Gold / Buoyancy / 4-Zone Drakkar / Armada Wave badges across `FloodShopModal`, `FloodHudOverlay`, and `FloodHostMenuModal`.
+- **Signature Naval Animations & Broadside Recoil**: Added `Catapult.RPC_Shoot` postfix (`0.55m` carriage recoil kickback + owner-side broadside hull heel impulse), kneeling `[P]` Plank Repair with `"swing_hammer"`, raft-sink structural shudder & dunked `"stagger"` flails, Yardarm `"grappling"` posture, and fixed Valheim 1.0 `VikingVisualCloneFactory` Animator parameters (`"onGround"`, `"swing_longsword0"`, `"knife_stab0"`, `"throw_bomb"`, `"swing_hammer"`, `"statei"`/`"statef"`).
+- **Deep Verification & Fuzz Test Parity (`140+` Tests)**: Expanded `ValheimFlood.Tests` with seeded `RaftStructuralGraph` / `RaftTargetSelector` property fuzzing, `FloodEconomyEngine` overflow/atomicity invariants, 6-basin blueprint & `Piece_grausten_*`/`woodwall` alias checks, `RagnarokArmadaDirector` wave progression tests, malformed `ZPackage` RPC decode fuzzing, and `Mono.Cecil 0.11.6` static audits.
+
+### Fixed
+- **Valheim 1.0 Case-Sensitive Prefab Aliases**: Hardened `FloodBasinManager.ResolveStaticPrefab` and `BasinBlueprintParser.AllowedStaticPrefabs` to resolve `grausten_*` -> `Piece_grausten_*` (capital `P`) and `wood_wall` -> `woodwall` cleanly on Valheim 1.0.
+
 ## [1.1.2]
 
 ### Fixed

@@ -34,6 +34,9 @@ namespace ValheimFlood.UI
         private static readonly GUILayoutOption[] OptStarterBuildButton = { GUILayout.Width(116f), GUILayout.Height(34f) };
         private static readonly GUILayoutOption[] OptStarterReplaceButton = { GUILayout.Width(164f), GUILayout.Height(34f) };
         private static readonly GUILayoutOption[] OptScrollExpand = { GUILayout.ExpandHeight(true) };
+        private static readonly GUILayoutOption[] OptIcon20 = { GUILayout.Width(20f), GUILayout.Height(20f) };
+        private static readonly GUILayoutOption[] OptIcon28 = { GUILayout.Width(28f), GUILayout.Height(28f) };
+        private static readonly GUILayoutOption[] OptIcon36 = { GUILayout.Width(36f), GUILayout.Height(36f) };
 
         private static bool _isOpen;
         private static bool _isBlockingInput;
@@ -169,14 +172,18 @@ namespace ValheimFlood.UI
 
             // Gold balance strip
             GUILayout.BeginHorizontal(_cardStyle, OptNone);
+            Rect goldIconRect = GUILayoutUtility.GetRect(20f, 20f, OptIcon20);
+            FloodIconAtlas.DrawIcon(goldIconRect, FloodIconAtlas.KeyHudGold);
+            GUILayout.Space(4f);
             GUILayout.Label(
                 $"<color=#FFE066><b>Personal Gold:</b> {FloodStateMachine.LocalPersonalGold}g</color>",
                 _goldStyle,
                 OptNone);
 
-            if (FloodStateMachine.CurrentMode == FloodGameMode.TeamFlood)
+            if (FloodStateMachine.CurrentMode == FloodGameMode.TeamFlood ||
+                FloodStateMachine.CurrentMode == FloodGameMode.RagnarokArmada)
             {
-                GUILayout.Space(20f);
+                GUILayout.Space(18f);
                 GUILayout.Label(
                     $"<color=#66D9FF><b>Team Treasury:</b> {FloodStateMachine.LocalTeamGold}g</color>",
                     _goldStyle,
@@ -184,6 +191,9 @@ namespace ValheimFlood.UI
             }
 
             GUILayout.FlexibleSpace();
+            Rect modeIconRect = GUILayoutUtility.GetRect(20f, 20f, OptIcon20);
+            FloodIconAtlas.DrawIcon(modeIconRect, FloodIconAtlas.GetModeKey(FloodStateMachine.CurrentMode));
+            GUILayout.Space(4f);
             GUILayout.Label(
                 $"<color=#B8C4CC>Mode: <b>{FloodStateMachine.CurrentMode}</b>  |  Phase: <b>{FloodStateMachine.CurrentPhase}</b></color>",
                 _subStyle,
@@ -194,10 +204,10 @@ namespace ValheimFlood.UI
 
             // Category filter tabs
             GUILayout.BeginHorizontal(OptNone);
-            DrawCategoryButton("All", ShopCategoryFilter.All);
-            DrawCategoryButton("Weapons", ShopCategoryFilter.Weapon);
-            DrawCategoryButton("Siege", ShopCategoryFilter.Siege);
-            DrawCategoryButton("Utility", ShopCategoryFilter.Utility);
+            DrawCategoryButton("All", ShopCategoryFilter.All, FloodIconAtlas.KeyTabAll);
+            DrawCategoryButton("Weapons", ShopCategoryFilter.Weapon, FloodIconAtlas.KeyTabWeapons);
+            DrawCategoryButton("Siege", ShopCategoryFilter.Siege, FloodIconAtlas.KeyTabSiege);
+            DrawCategoryButton("Utility", ShopCategoryFilter.Utility, FloodIconAtlas.KeyTabUtility);
             GUILayout.EndHorizontal();
 
             if (!string.IsNullOrEmpty(_feedbackText) && Time.unscaledTime <= _feedbackUntilTime)
@@ -223,9 +233,13 @@ namespace ValheimFlood.UI
             }
 
             // Starter Raft Blueprints (1-click dry-dock spawn during Build Phase)
+            bool isWarshipMode =
+                FloodStateMachine.CurrentMode == FloodGameMode.DrakkarWars ||
+                FloodStateMachine.CurrentMode == FloodGameMode.RagnarokArmada;
+
             bool showStarterBlueprints =
                 FloodStateMachine.CurrentPhase == FloodPhase.Build &&
-                FloodStateMachine.CurrentMode != FloodGameMode.DrakkarWars &&
+                !isWarshipMode &&
                 (FloodBalanceConfig.Current == null || FloodBalanceConfig.Current.EnableStarterRaftBlueprints);
 
             if (showStarterBlueprints)
@@ -258,10 +272,15 @@ namespace ValheimFlood.UI
             }
 
             // Raft Piece Blueprint Cost Legend during Flood modes
-            if (FloodStateMachine.CurrentMode != FloodGameMode.DrakkarWars)
+            if (!isWarshipMode)
             {
                 GUILayout.Space(10f);
+                GUILayout.BeginHorizontal(OptNone);
+                Rect raftHdrIcon = GUILayoutUtility.GetRect(20f, 20f, OptIcon20);
+                FloodIconAtlas.DrawIcon(raftHdrIcon, FloodIconAtlas.KeyTabRaftPieces);
+                GUILayout.Space(4f);
                 GUILayout.Label("<color=#FFD466><b>RAFT BUILD PIECE CATALOG (Place with Hammer during Build Phase)</b></color>", _bodyStyle, OptNone);
+                GUILayout.EndHorizontal();
                 GUILayout.Space(4f);
 
                 IReadOnlyList<RaftPieceSpec> raftPieces = FloodCatalog.AllRaftPieces;
@@ -271,7 +290,11 @@ namespace ValheimFlood.UI
                     string hullTag = p.IsHullFoundation ? "<color=#66E68A>HULL</color>" : "<color=#A8B0B8>DECK</color>";
                     string capTag = p.TeamCap > 0 ? $"  <color=#FFBE55>(Max {p.TeamCap}/team)</color>" : string.Empty;
                     string funcDesc = GetSpecialRaftPieceDescription(p.PrefabName);
-                    GUILayout.BeginVertical(_cardStyle, OptNone);
+                    GUILayout.BeginHorizontal(_cardStyle, OptNone);
+                    Rect pieceIconRect = GUILayoutUtility.GetRect(28f, 28f, OptIcon28);
+                    FloodIconAtlas.DrawIcon(pieceIconRect, FloodIconAtlas.GetRaftPieceKey(p.PrefabName));
+                    GUILayout.Space(6f);
+                    GUILayout.BeginVertical(OptNone);
                     GUILayout.Label(
                         $"<b>{p.DisplayName}</b>  [{hullTag}]  <color=#FFE066>{p.CostGold}g</color>  |  HP: {p.MaxHp:F0}  |  Buoyancy: +{p.BuoyancyScore:F1}  |  Weight: {p.WeightScore:F1}{capTag}",
                         _subStyle,
@@ -281,6 +304,7 @@ namespace ValheimFlood.UI
                         GUILayout.Label($"<color=#9CE0FF>{funcDesc}</color>", _subStyle, OptNone);
                     }
                     GUILayout.EndVertical();
+                    GUILayout.EndHorizontal();
                 }
             }
 
@@ -317,10 +341,15 @@ namespace ValheimFlood.UI
 
         private static void DrawStarterRaftBlueprintsSection()
         {
+            GUILayout.BeginHorizontal(OptNone);
+            Rect bpHdrIcon = GUILayoutUtility.GetRect(20f, 20f, OptIcon20);
+            FloodIconAtlas.DrawIcon(bpHdrIcon, FloodIconAtlas.KeyTabStarterBlueprints);
+            GUILayout.Space(4f);
             GUILayout.Label(
                 "<color=#FFD466><b>STARTER RAFT BLUEPRINTS (1-Click Build in Your Dry-Dock Bay)</b></color>",
                 _bodyStyle,
                 OptNone);
+            GUILayout.EndHorizontal();
             GUILayout.Space(4f);
 
             int spendableGold = FloodStateMachine.CurrentMode == FloodGameMode.TeamFlood
@@ -343,6 +372,9 @@ namespace ValheimFlood.UI
                 string roundTag = tpl.MinRound > 1 ? $"  <color=#FFBE55>[Round {tpl.MinRound}+]</color>" : string.Empty;
 
                 GUILayout.BeginHorizontal(_blueprintCardStyle, OptNone);
+                Rect tplIconRect = GUILayoutUtility.GetRect(36f, 36f, OptIcon36);
+                FloodIconAtlas.DrawIcon(tplIconRect, FloodIconAtlas.GetStarterRaftKey(tpl.Id));
+                GUILayout.Space(8f);
 
                 GUILayout.BeginVertical(OptNone);
                 GUILayout.Label(
@@ -394,10 +426,19 @@ namespace ValheimFlood.UI
             }
         }
 
-        private static void DrawCategoryButton(string label, ShopCategoryFilter filter)
+        private static void DrawCategoryButton(string label, ShopCategoryFilter filter, string iconKey)
         {
             GUIStyle style = _selectedCategory == filter ? _tabActiveStyle : _tabStyle;
-            if (GUILayout.Button(label, style, OptTabButton))
+            bool clicked = GUILayout.Button("     " + label, style, OptTabButton);
+            Rect btnRect = GUILayoutUtility.GetLastRect();
+            if (Event.current.type == EventType.Repaint && btnRect.width > 24f)
+            {
+                FloodIconAtlas.DrawIcon(
+                    new Rect(btnRect.x + 8f, btnRect.y + ((btnRect.height - 18f) * 0.5f), 18f, 18f),
+                    iconKey);
+            }
+
+            if (clicked)
             {
                 _selectedCategory = filter;
                 FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
@@ -427,10 +468,16 @@ namespace ValheimFlood.UI
         private static void DrawShopItemRow(ShopItemSpec item)
         {
             bool owned = !item.IsConsumable && FloodStateMachine.LocalUnlockedItems.Contains(item.ItemId);
-            bool canAfford = FloodStateMachine.LocalPersonalGold >= item.CostGold;
+            int spendable = FloodStateMachine.CurrentMode == FloodGameMode.RagnarokArmada
+                ? FloodStateMachine.LocalPersonalGold + FloodStateMachine.LocalTeamGold
+                : FloodStateMachine.LocalPersonalGold;
+            bool canAfford = spendable >= item.CostGold;
             bool matchActive = FloodStateMachine.IsMatchActive;
 
             GUILayout.BeginHorizontal(_cardStyle, OptNone);
+            Rect itemIconRect = GUILayoutUtility.GetRect(36f, 36f, OptIcon36);
+            FloodIconAtlas.DrawIcon(itemIconRect, FloodIconAtlas.GetShopItemKey(item.ItemId));
+            GUILayout.Space(8f);
 
             GUILayout.BeginVertical(OptNone);
             string typeTag = item.IsConsumable ? "<color=#66D9FF>Consumable</color>" : "<color=#FFD466>Match Unlock</color>";
@@ -625,7 +672,10 @@ namespace ValheimFlood.UI
 
         private static Texture2D MakeTex(Color color)
         {
-            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
             tex.SetPixel(0, 0, color);
             tex.Apply();
             return tex;

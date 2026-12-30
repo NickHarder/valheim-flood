@@ -8,7 +8,8 @@ namespace ValheimFlood.Core
         ClassicFlood = 0,
         TeamFlood = 1,
         DrakkarWars = 2,
-        PracticeDockyard = 3
+        PracticeDockyard = 3,
+        RagnarokArmada = 4
     }
 
     public enum FloodPhase
@@ -55,7 +56,7 @@ namespace ValheimFlood.Core
     {
         public const string PluginGuid = "com.nharder.valheimflood";
         public const string PluginName = "ValheimFlood";
-        public const string PluginVersion = "1.1.2";
+        public const string PluginVersion = "1.2.0";
 
         public const string CrossModMutexKey = "ValheimPartyMods.ActiveGamemode";
         public const string CrossModMutexToken = "Flood";
@@ -95,6 +96,7 @@ namespace ValheimFlood.Core
         public const string FlotsamCrate = "vf_flotsam_crate";
         public const string OvertimeGjall = "vf_overtime_gjall";
         public const string YardarmGrapple = "vf_yardarm_grapple";
+        public const string ArmadaEnemyTag = "vf_armada_enemy";
 
         public static readonly string[] AllAllowedKeys =
         {
@@ -111,7 +113,8 @@ namespace ValheimFlood.Core
             Leviathan,
             FlotsamCrate,
             OvertimeGjall,
-            YardarmGrapple
+            YardarmGrapple,
+            ArmadaEnemyTag
         };
 
         public static bool IsAllowedKey(string key)
@@ -157,6 +160,7 @@ namespace ValheimFlood.Core
         public const string WindSquallSync = "VF_WindSquallSync";
         public const string PhaseBanner = "VF_PhaseBanner";
         public const string HarpoonWinchReq = "VF_HarpoonWinchReq";
+        public const string ArmadaWaveSync = "VF_ArmadaWaveSync";
     }
 
     /// <summary>

@@ -49,23 +49,61 @@ namespace ValheimFlood.Arena
         {
             "wood_floor",
             "wood_wall",
+            "woodwall",
             "wood_beam",
             "wood_pillar",
             "stone_wall_4x2",
             "stone_floor",
+            "stone_floor_2x2",
             "stone_pillar",
             "blackmarble_floor",
             "blackmarble_2x2x1",
             "blackmarble_column_2",
             "grausten_floor_2x2",
+            "Piece_grausten_floor_2x2",
             "grausten_wall_2x2",
+            "Piece_grausten_wall_2x2",
             "grausten_pillar_medium",
+            "Piece_grausten_pillarbase_medium",
+            "piece_icecube",
+            "iron_grate",
             "piece_walltorch",
+            "piece_groundtorch_blue",
+            "piece_groundtorch_green",
             "piece_brazierfloor01",
             "piece_dvergr_lantern",
             "darkwood_beam",
             "darkwood_gate"
         };
+
+        /// <summary>
+        /// Pure C# case-sensitive Valheim 1.0 prefab alias normalizer for Sky Basin blueprints.
+        /// Translates legacy lowercase/underscored blueprint tokens to canonical ZNetScene IDs.
+        /// </summary>
+        public static string ResolveStaticPrefabName(string blueprintPrefab)
+        {
+            if (string.IsNullOrWhiteSpace(blueprintPrefab))
+            {
+                return string.Empty;
+            }
+
+            string trimmed = blueprintPrefab.Trim();
+            switch (trimmed)
+            {
+                case "grausten_floor_2x2":
+                    return "Piece_grausten_floor_2x2";
+                case "grausten_wall_2x2":
+                    return "Piece_grausten_wall_2x2";
+                case "grausten_pillar_medium":
+                    return "Piece_grausten_pillarbase_medium";
+                case "wood_wall":
+                    return "woodwall";
+                case "stone_floor":
+                    return "stone_floor_2x2";
+                default:
+                    return trimmed;
+            }
+        }
 
         public static readonly string[] DisallowedPrefabSubstrings =
         {

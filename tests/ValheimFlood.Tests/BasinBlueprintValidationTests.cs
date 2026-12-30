@@ -16,13 +16,19 @@ namespace ValheimFlood.Tests
         {
             "MeadhallBasin",
             "DvergrAtoll",
-            "AshlandsCaldera"
+            "AshlandsCaldera",
+            "DeepNorthIceFjord",
+            "SunkenSwampCrypts",
+            "PlainsFulingLagoon"
         };
 
         [Theory]
         [InlineData("MeadhallBasin")]
         [InlineData("DvergrAtoll")]
         [InlineData("AshlandsCaldera")]
+        [InlineData("DeepNorthIceFjord")]
+        [InlineData("SunkenSwampCrypts")]
+        [InlineData("PlainsFulingLagoon")]
         public void SourceBlueprintFile_ParsesAndValidatesWithZeroErrors(string basinName)
         {
             string repoRoot = HookCheckTests.FindRepoRoot();
@@ -43,8 +49,9 @@ namespace ValheimFlood.Tests
         }
 
         [Fact]
-        public void CompiledModAssembly_EmbedsAllThreeValidatedBasinBlueprints()
+        public void CompiledModAssembly_EmbedsAllSixValidatedBasinBlueprints()
         {
+            Assert.Equal(6, BuiltInBasinNames.Length);
             string repoRoot = HookCheckTests.FindRepoRoot();
             var (modPath, _) = HookCheckTests.LocateArtifacts();
 
@@ -75,6 +82,69 @@ namespace ValheimFlood.Tests
                 string diskPath = Path.Combine(repoRoot, "src", "ValheimFlood", "Arena", "DefaultArenas", basinName + ".blueprint");
                 byte[] diskBytes = File.ReadAllBytes(diskPath);
                 Assert.Equal(diskBytes, embeddedBytes);
+            }
+        }
+
+        [Theory]
+        [InlineData("grausten_floor_2x2", "Piece_grausten_floor_2x2")]
+        [InlineData("grausten_wall_2x2", "Piece_grausten_wall_2x2")]
+        [InlineData("grausten_pillar_medium", "Piece_grausten_pillarbase_medium")]
+        [InlineData("wood_wall", "woodwall")]
+        [InlineData("stone_floor", "stone_floor_2x2")]
+        [InlineData("Piece_grausten_floor_2x2", "Piece_grausten_floor_2x2")]
+        [InlineData("woodwall", "woodwall")]
+        [InlineData("piece_icecube", "piece_icecube")]
+        public void ResolveStaticPrefabName_MapsValheim10CaseSensitiveAliasesCorrectly(string input, string expected)
+        {
+            string resolved = BasinBlueprintParser.ResolveStaticPrefabName(input);
+            Assert.Equal(expected, resolved);
+            Assert.True(
+                BasinBlueprintParser.AllowedStaticPrefabs.Contains(resolved),
+                $"Canonical Valheim 1.0 prefab '{resolved}' must be present in BasinBlueprintParser.AllowedStaticPrefabs.");
+        }
+
+        [Theory]
+        [InlineData("MeadhallBasin")]
+        [InlineData("DvergrAtoll")]
+        [InlineData("AshlandsCaldera")]
+        [InlineData("DeepNorthIceFjord")]
+        [InlineData("SunkenSwampCrypts")]
+        [InlineData("PlainsFulingLagoon")]
+        public void BuiltInBasin_AllPiecePrefabsResolveToAllowedCanonicalIds(string basinName)
+        {
+            string repoRoot = HookCheckTests.FindRepoRoot();
+            string path = Path.Combine(repoRoot, "src", "ValheimFlood", "Arena", "DefaultArenas", basinName + ".blueprint");
+            BasinBlueprintData parsed = BasinBlueprintParser.Parse(File.ReadAllText(path, Encoding.UTF8), basinName);
+
+            Assert.NotEmpty(parsed.Pieces);
+            foreach (BlueprintPieceEntry entry in parsed.Pieces)
+            {
+                string canonical = BasinBlueprintParser.ResolveStaticPrefabName(entry.PrefabName);
+                Assert.False(string.IsNullOrWhiteSpace(canonical));
+                Assert.True(
+                    BasinBlueprintParser.AllowedStaticPrefabs.Contains(canonical),
+                    $"Basin '{basinName}' piece '{entry.PrefabName}' resolved to '{canonical}' which is not in AllowedStaticPrefabs.");
+            }
+        }
+
+        [Fact]
+        public void AllowedStaticPrefabs_IncludesPhase3BiomeAndCanonicalPrefabs()
+        {
+            string[] required =
+            {
+                "piece_icecube",
+                "piece_groundtorch_blue",
+                "iron_grate",
+                "Piece_grausten_floor_2x2",
+                "Piece_grausten_wall_2x2",
+                "Piece_grausten_pillarbase_medium",
+                "woodwall",
+                "stone_floor_2x2"
+            };
+
+            foreach (string prefab in required)
+            {
+                Assert.Contains(prefab, BasinBlueprintParser.AllowedStaticPrefabs);
             }
         }
 

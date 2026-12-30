@@ -1,6 +1,6 @@
-# ValheimFlood (`v1.1.2`) — Viking Flood: Build-a-Raft & Drakkar Ship Wars
+# ValheimFlood (`v1.2.0`) — Viking Flood: Build-a-Raft, Drakkar Ship Wars & Ragnarok Armada
 
-**ValheimFlood** brings two classic Garry's Mod party gamemodes — **Flood** (*build a makeshift raft from timber, corewood, darkwood, stone, and black marble on a dry basin, survive the rising tide, and shatter rival rafts into serpent-infested waters*) and **Drakkar Ship Wars** (*crewed wooden warships trading broadside siege catapults, harpoon winches, powder keg sabotage, and boarding skirmishes on the open ocean*) — into **Valheim 1.0**.
+**ValheimFlood** brings three high-energy Viking naval party modes — **Flood** (*build a makeshift raft from timber, corewood, darkwood, stone, and black marble across 6 Sky Basins, survive the rising tide, and shatter rival rafts into serpent-infested waters*), **Drakkar Ship Wars** (*crewed wooden warships trading broadside siege catapults, harpoon winches, powder keg sabotage, and boarding skirmishes on the open ocean*), and **Ragnarok Armada** (*5-wave co-op flagship horde survival against Serpents, Draugr rafters, Bonemaw, Gjall, and Fallen Valkyries*) — into **Valheim 1.0**.
 
 Built for Steam PC friend groups (`1–16` players, listen-server and headless dedicated-server compatible) with **full suite coexistence** alongside `ValheimPropHunt`, `ValheimTTT`, and `ValheimPartyHub` inside the same r2modman / Gale profile.
 
@@ -14,8 +14,16 @@ Built for Steam PC friend groups (`1–16` players, listen-server and headless d
 | **Team Flood** (`TeamFlood`) | `2–16` (`2–4` Teams) | Shared dry-dock build bay & pooled **Team Gold Treasury** (`70%` team chest / `30%` personal allowance). Coordinate pontoons, walls, Dvergr Ward Bubbles, and Auto-Ballista Turrets. |
 | **Drakkar Ship Wars** (`DrakkarWars`) | `2–16` (Red Ravens vs. Blue Wolves) | Live deep-ocean battle on Ashlands **Drakkars** (`VikingShip_Ashlands`) or agile **Karves** (`Karve`) with deck-mounted kinematic **Catapults** (`BombSiege`), **4-zone ship damage** (Hull, 2 Mast Stages, Rudder, below-deck **Powder Keg** `-40%` Hull sabotage), `SpearChitin` harpoon winches, and **`[P]` Deck Plank Repair**. |
 | **Practice Dockyard** (`PracticeDockyard`) | `1+` (Solo / Co-op) | Test raft buoyancy, starter blueprints, and combat solo or with friends against **1–3 AI 2.0 Rival Rafts** or **3-Role AI Drakkar Crews** with full `VisEquipment` Viking avatars. |
+| **Ragnarok Armada** (`RagnarokArmada`) | `1–16` (Co-op Naval Horde) | Crew a shared Ashlands **Drakkar** or **Karve** flagship (`3` auto-reloading broadside catapults, `[N]` Haldor naval shop, `[P]` Deck Plank Repair, friendly AI Bosun/Gunner) through **5 escalating mythic waves** culminating in a `BonemawSerpent` + `FallenValkyrie` + `Leviathan` finale! |
 
 ---
+
+## What's New in `v1.2.0`
+
+- **6 Built-In Sky Basins (`+3` New Biome Arenas)**: Added **`DeepNorthIceFjord`**, **`SunkenSwampCrypts`**, and **`PlainsFulingLagoon`** alongside `MeadhallBasin`, `DvergrAtoll`, and `AshlandsCaldera`, with Valheim 1.0 case-sensitive `Piece_grausten_*` & `woodwall` prefab alias hardening.
+- **`RagnarokArmada` 5-Wave Co-op Naval Survival**: New co-op flagship mode with wave progression, active hazard HUD pills (`SQUALL` / `MAELSTROM` / `LEVIATHAN`), friendly AI crew, zero-leak `vf_armada_enemy` ZDO cleanup, and PartyHub `"Kraken Slayer"` / `"Master Shipwright"` accolades.
+- **Procedural `4x-SSAA` `FloodIconAtlas` & Signature Naval Animations**: Crisp single-atlas IMGUI icons across `[N]` Haldor Shop, `[F7]` Host Menu, and HUD panels (`GUIManager.IsHeadless()`-gated, zero-GC `GUI.DrawTextureWithTexCoords`), broadside `Catapult.RPC_Shoot` carriage recoil + hull heel roll, kneeling `[P]` Plank Repair hammer swings, raft-sink shudder + dunked `"stagger"` flails, and fixed Valheim 1.0 `VikingVisualCloneFactory` Animator parameters.
+- **140+ Automated Unit, Fuzz & `Mono.Cecil 0.11.6` Tests**: Seeded `RaftStructuralGraph` / `RaftTargetSelector` property fuzzing, `FloodEconomyEngine` invariants, 6-basin validation, `RagnarokArmadaDirector` wave progression, malformed `ZPackage` decode fuzzing, and static Valheim 1.0 CIL audits.
 
 ## What's New in `v1.1.2`
 
@@ -80,11 +88,14 @@ Toggle any twist with 1 click in **`[F7]` Host Menu -> Valheim 1.0 Twists & Poli
 - **`+15 Gold` every `10s`** survived afloat, **`+200 Gold`** round win bonus, **`+75 Gold`** anti-snowball participation floor, and **`100%` build-phase dismantle refund**.
 - Unlock bows (`BowHuntsman`, `BowDraugrFang`), keel-breaking `CrossbowArbalest`, `StaffFireball`, `AxeBronze`, `SpearChitin` harpoon, `BombLava` refills, `BombOoze`, and 1-click **Starter Raft Blueprints** in the **`[N]` Haldor Shop**.
 
-### Built-In & Custom Sky Basins
+### Built-In & Custom Sky Basins (6 Built-In)
 1. **`MeadhallBasin`** (`72m × 72m`) — Classic Meadows timber dry-dock with 4 symmetric cradles and raised spectator sea-walls.
 2. **`DvergrAtoll`** (`84m × 84m`) — Mistlands black marble & copper lagoon around a central broken lighthouse spire.
 3. **`AshlandsCaldera`** (`88m × 88m`) — Volcanic Grausten bastion crater with lava-lit braziers, twin basalt siege arches, and Boiling Scald Tide.
-4. **Custom Captured Harbors** — Capture any player-built harbor into `BepInEx/config/ValheimFlood/Basins/*.blueprint` via **`[F7]`** and select it directly in the Basin Picker.
+4. **`DeepNorthIceFjord`** (`84m × 84m`) — Glacial fjord rim with corner ice monoliths and a central blue-torch Ice Lighthouse landmark.
+5. **`SunkenSwampCrypts`** (`84m × 84m`) — Mossy crypt colonnade with iron-grate portcullis windows and central overhead catacomb arches.
+6. **`PlainsFulingLagoon`** (`84m × 84m`) — Darkwood-gated lagoon encircling a ceremonial Plains monolith totem atoll and signal braziers.
+7. **Custom Captured Harbors** — Capture any player-built harbor into `BepInEx/config/ValheimFlood/Basins/*.blueprint` via **`[F7]`** and select it directly in the Basin Picker.
 
 ### Balance Profiles & Live JSON Tuning
 - Auto-generates `BepInEx/config/ValheimFlood/FloodBalance.json` (`SchemaVersion = 2`, seamless migration from `v1.0.0`).
@@ -94,7 +105,7 @@ Toggle any twist with 1 click in **`[F7]` Host Menu -> Valheim 1.0 Twists & Poli
 
 ## Suite Coexistence Contract (Zero Collisions)
 
-`ValheimFlood v1.1.2` installs cleanly alongside `ValheimPropHunt`, `ValheimTTT`, and `ValheimPartyHub`:
+`ValheimFlood v1.2.0` installs cleanly alongside `ValheimPropHunt`, `ValheimTTT`, `ValheimDeathrun`, and `ValheimPartyHub`:
 - **BepInEx GUID**: `com.nharder.valheimflood` (depends on `BepInExPack_Valheim 5.4.2360` & `Jötunn 2.30.3`).
 - **4 Conflict-Free Default Hotkeys** (rebindable via BepInEx config):
   - **`F7`** — Host Control Menu (Mode, Basin/Ship, Capture Harbor, Bots, Profiles, Twists, Start/Stop)
@@ -111,7 +122,7 @@ Toggle any twist with 1 click in **`[F7]` Host Menu -> Valheim 1.0 Twists & Poli
 
 - `/flood menu` (or **`F7`**) — Open the Host Control Panel.
 - `/flood start` / `/flood stop` / `/flood ready` — Start match, abort match, or vote to skip remaining Build time.
-- `/flood mode <classic|team|drakkar|practice>` — Select game mode.
+- `/flood mode <classic|team|drakkar|practice|armada>` — Select game mode.
 - `/flood arena <BasinName>` — Select built-in or captured Flood sky basin.
 - `/flood ship <drakkar|karve>` — Select Drakkar Ship Wars vessel class.
 - `/flood bots <0-3>` — Configure Practice Dockyard AI rival rafts.
@@ -123,7 +134,7 @@ Toggle any twist with 1 click in **`[F7]` Host Menu -> Valheim 1.0 Twists & Poli
 ## Installation
 
 1. Install **`denikson-BepInExPack_Valheim` (`5.4.2360`)** and **`ValheimModding-Jotunn` (`2.30.3`)** in r2modman, Gale, or your Valheim dedicated server.
-2. Import `ValheimFlood-1.1.2.zip` or copy `plugins/ValheimFlood/ValheimFlood.dll` into `BepInEx/plugins/ValheimFlood/`.
+2. Import `ValheimFlood-1.2.0.zip` or copy `plugins/ValheimFlood/ValheimFlood.dll` into `BepInEx/plugins/ValheimFlood/`.
 3. For dedicated servers, launch via `./start_server_bepinex.sh` with `-crossplay` disabled.
 
 ---

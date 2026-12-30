@@ -12,12 +12,64 @@ namespace ValheimFlood.Audio
     /// <see cref="ZNetView.m_forceDisableInit"/> toggled inside a try/finally block,
     /// stripping all network and physics components before activation so zero ZDOs are ever created.
     /// </summary>
+    /// <summary>
+    /// Lightweight post-LateUpdate subtle camera roll pulse when a player is dunked from a sinking raft.
+    /// Automatically disables itself upon decay so zero persistent camera tilt ever occurs.
+    /// </summary>
+    internal sealed class FloodDunkCameraRollEffect : MonoBehaviour
+    {
+        private float _elapsed;
+        private float _duration = 0.50f;
+        private float _maxRollDeg = 4.2f;
+        private float _directionSign = 1f;
+        private bool _active;
+
+        public void Trigger(float maxRollDeg = 4.2f, float durationSec = 0.50f)
+        {
+            _maxRollDeg = Mathf.Clamp(maxRollDeg, 0.5f, 8.0f);
+            _duration = Mathf.Clamp(durationSec, 0.15f, 1.5f);
+            _elapsed = 0f;
+            _directionSign = -_directionSign;
+            _active = true;
+            enabled = true;
+        }
+
+        private void LateUpdate()
+        {
+            if (!_active)
+            {
+                enabled = false;
+                return;
+            }
+
+            _elapsed += Time.deltaTime;
+            if (_elapsed >= _duration)
+            {
+                _active = false;
+                enabled = false;
+                return;
+            }
+
+            float t = Mathf.Clamp01(_elapsed / _duration);
+            float envelope = (1f - t) * (1f - t);
+            float wave = Mathf.Sin(t * Mathf.PI * 2.5f);
+            float rollDeg = _directionSign * _maxRollDeg * envelope * wave;
+            transform.localRotation = transform.localRotation * Quaternion.Euler(0f, 0f, rollDeg);
+        }
+    }
+
     public static class FloodSpatialAudioVfx
     {
         private const int MaxSinkClusterPieces = 24;
-        private const float SinkDurationSec = 1.2f;
+        private const float SinkShudderDurationSec = 0.35f;
+        private const float SinkShudderAmplitudeMeters = 0.08f;
+        private const float SinkPlungeDurationSec = 1.2f;
+        private const float SinkTotalDurationSec = SinkShudderDurationSec + SinkPlungeDurationSec;
+        private const float SinkSternUpPlungeDeg = 55.0f;
         private const float SinkMidSplashSec = 0.6f;
         private const float SinkDropAccel = 4.8f;
+        private const float LocalDunkStaggerCadenceSec = 1.4f;
+        private const float SinkDunkDetectRadiusMeters = 8.5f;
         private const int FireworksBurstCount = 5;
         private const float FireworksTotalDurationSec = 3.5f;
 
@@ -66,6 +118,8 @@ namespace ValheimFlood.Audio
         private static GameObject _inactiveHolder;
         private static GameObject _risingWaterLoopGo;
         private static AudioSource _risingWaterLoopSource;
+        private static FloodDunkCameraRollEffect _cameraRollEffect;
+        private static float _lastLocalStaggerTime = -999f;
 
         public static bool IsRisingWaterLoopActive =>
             _risingWaterLoopSource != null && _risingWaterLoopSource.isPlaying;
@@ -349,8 +403,59 @@ namespace ValheimFlood.Audio
                 tiltAxis.Normalize();
             }
 
-            float targetTiltDeg = 28f + ((seed % 1401) / 1400f) * 14f;
+            float targetTiltDeg = SinkSternUpPlungeDeg;
             coroutineHost.StartCoroutine(RaftSinkVisualCoroutine(clusterRoot, centroid, tiltAxis, targetTiltDeg));
+
+            Player local = Player.m_localPlayer;
+            if (local != null && !local.IsDead())
+            {
+                Vector3 delta = local.transform.position - centroid;
+                delta.y = 0f;
+                if (delta.sqrMagnitude <= SinkDunkDetectRadiusMeters * SinkDunkDetectRadiusMeters)
+                {
+                    PlayDunkStaggerAndCameraRoll(local.transform.position, forceImmediate: true);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Triggers the Valheim 1.0 "stagger" drowning-flail animation and a subtle damped camera roll
+        /// when a Viking is dunked into boiling/freezing water or drops off a sinking raft.
+        /// Rate-limited to a 1.4s cadence unless <paramref name="forceImmediate"/> is true.
+        /// </summary>
+        public static void PlayDunkStaggerAndCameraRoll(Vector3 dunkPos, bool forceImmediate = false)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            float now = Time.time;
+            if (!forceImmediate && (now - _lastLocalStaggerTime) < LocalDunkStaggerCadenceSec)
+            {
+                return;
+            }
+
+            _lastLocalStaggerTime = now;
+
+            Player local = Player.m_localPlayer;
+            if (local != null && !local.IsDead())
+            {
+                local.m_zanim?.SetTrigger("stagger");
+            }
+
+            GameCamera cam = GameCamera.instance;
+            if (cam != null)
+            {
+                cam.AddShake(dunkPos, 18f, 0.32f, false);
+                if (_cameraRollEffect == null)
+                {
+                    _cameraRollEffect = cam.GetComponent<FloodDunkCameraRollEffect>()
+                        ?? cam.gameObject.AddComponent<FloodDunkCameraRollEffect>();
+                }
+
+                _cameraRollEffect?.Trigger(maxRollDeg: 4.2f, durationSec: 0.50f);
+            }
         }
 
         /// <summary>
@@ -447,6 +552,14 @@ namespace ValheimFlood.Audio
                 UnityEngine.Object.Destroy(_inactiveHolder);
                 _inactiveHolder = null;
             }
+
+            if (_cameraRollEffect != null)
+            {
+                UnityEngine.Object.Destroy(_cameraRollEffect);
+                _cameraRollEffect = null;
+            }
+
+            _lastLocalStaggerTime = -999f;
         }
 
         private static void StartOrUpdateRisingWaterLoopInternal(Vector3 waterCenter, float normalizedRiseRate)
@@ -615,9 +728,10 @@ namespace ValheimFlood.Audio
             float targetTiltDeg)
         {
             float elapsed = 0f;
+            bool shudderSplashEmitted = false;
             bool midSplashEmitted = false;
 
-            while (elapsed < SinkDurationSec)
+            while (elapsed < SinkTotalDurationSec)
             {
                 if (clusterRoot == null)
                 {
@@ -625,18 +739,45 @@ namespace ValheimFlood.Audio
                 }
 
                 elapsed += Time.deltaTime;
-                float t = Mathf.Min(elapsed, SinkDurationSec);
-                float progress01 = Mathf.Clamp01(t / SinkDurationSec);
 
-                Vector3 pos = centroid;
-                pos.y = centroid.y - SinkDropAccel * t * t;
-                clusterRoot.transform.position = pos;
-                clusterRoot.transform.rotation = Quaternion.AngleAxis(targetTiltDeg * progress01, tiltAxis);
-
-                if (!midSplashEmitted && elapsed >= SinkMidSplashSec)
+                if (elapsed < SinkShudderDurationSec)
                 {
-                    midSplashEmitted = true;
-                    SpawnLocalEffect("vfx_water_splash", centroid, Quaternion.identity, 3.5f);
+                    // 0..0.35s structural groan shudder (+/- 0.08m high-frequency lateral jitter)
+                    float shudderFrac = Mathf.Clamp01(elapsed / SinkShudderDurationSec);
+                    float amp = SinkShudderAmplitudeMeters * (0.45f + 0.55f * shudderFrac);
+                    float jitterX = Mathf.Sin(elapsed * 150f) * amp;
+                    float jitterZ = Mathf.Cos(elapsed * 133f) * amp;
+                    float groanTilt = Mathf.Sin(elapsed * 95f) * 2.5f * shudderFrac;
+
+                    clusterRoot.transform.position = new Vector3(
+                        centroid.x + jitterX,
+                        centroid.y - (0.06f * shudderFrac),
+                        centroid.z + jitterZ);
+                    clusterRoot.transform.rotation = Quaternion.AngleAxis(groanTilt, tiltAxis);
+                }
+                else
+                {
+                    if (!shudderSplashEmitted)
+                    {
+                        shudderSplashEmitted = true;
+                        SpawnLocalEffect("vfx_water_splash", centroid, Quaternion.identity, 3.0f);
+                    }
+
+                    // 0.35..1.55s dramatic 55-degree stern-up plunge beneath the waves
+                    float plungeT = Mathf.Min(elapsed - SinkShudderDurationSec, SinkPlungeDurationSec);
+                    float progress01 = Mathf.Clamp01(plungeT / SinkPlungeDurationSec);
+                    float easedTilt = Mathf.SmoothStep(0f, targetTiltDeg, progress01);
+
+                    Vector3 pos = centroid;
+                    pos.y = centroid.y - 0.06f - (SinkDropAccel * plungeT * plungeT);
+                    clusterRoot.transform.position = pos;
+                    clusterRoot.transform.rotation = Quaternion.AngleAxis(easedTilt, tiltAxis);
+
+                    if (!midSplashEmitted && plungeT >= SinkMidSplashSec)
+                    {
+                        midSplashEmitted = true;
+                        SpawnLocalEffect("vfx_water_splash", centroid, Quaternion.identity, 3.5f);
+                    }
                 }
 
                 yield return null;
