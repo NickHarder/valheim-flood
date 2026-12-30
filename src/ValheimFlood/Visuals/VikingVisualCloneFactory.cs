@@ -136,6 +136,7 @@ namespace ValheimFlood.Visuals
             private int _shieldHash;
             private int _hairHash;
             private int _beardHash;
+            private string _utilityName = string.Empty;
             private bool _equipmentApplied;
 
             private bool _hasPose;
@@ -400,32 +401,110 @@ namespace ValheimFlood.Visuals
                 int hairHash,
                 int beardHash)
             {
+                ApplyEquipment(
+                    weaponHash,
+                    chestHash,
+                    legHash,
+                    helmetHash,
+                    capeHash,
+                    shieldHash,
+                    hairHash,
+                    beardHash,
+                    string.Empty);
+            }
+
+            public void ApplyEquipmentByNames(
+                string weaponName,
+                string chestName,
+                string legName,
+                string helmetName,
+                string capeName,
+                string shieldName,
+                string hairName,
+                string beardName,
+                string utilityName = "")
+            {
+                string safeWeapon = ResolveSafeVisItemName(weaponName, "Bow");
+                string safeChest = ResolveSafeVisItemName(chestName, "ArmorLeatherChest");
+                string safeLegs = ResolveSafeVisItemName(legName, "ArmorLeatherLegs");
+                string safeHelmet = ResolveSafeVisItemName(helmetName, "HelmetLeather");
+                string safeCape = ResolveSafeVisItemName(capeName, "CapeLinen");
+                string safeShield = string.IsNullOrWhiteSpace(shieldName)
+                    ? string.Empty
+                    : ResolveSafeVisItemName(shieldName, "ShieldWood");
+                string safeHair = ResolveSafeVisItemName(hairName, "Hair1");
+                string safeBeard = ResolveSafeVisItemName(beardName, "Beard1");
+                string safeUtility = ResolveSafeVisItemName(utilityName, string.Empty);
+
+                ApplyEquipment(
+                    HashOrZero(safeWeapon),
+                    HashOrZero(safeChest),
+                    HashOrZero(safeLegs),
+                    HashOrZero(safeHelmet),
+                    HashOrZero(safeCape),
+                    HashOrZero(safeShield),
+                    HashOrZero(safeHair),
+                    HashOrZero(safeBeard),
+                    safeUtility);
+            }
+
+            public void ApplyEquipment(
+                int weaponHash,
+                int chestHash,
+                int legHash,
+                int helmetHash,
+                int capeHash,
+                int shieldHash,
+                int hairHash,
+                int beardHash,
+                string utilityName)
+            {
                 if (GUIManager.IsHeadless() || VisEquipment == null || Root == null)
                 {
                     return;
                 }
 
-                if (_equipmentApplied &&
-                    _weaponHash == weaponHash &&
-                    _chestHash == chestHash &&
-                    _legHash == legHash &&
-                    _helmetHash == helmetHash &&
-                    _capeHash == capeHash &&
-                    _shieldHash == shieldHash &&
-                    _hairHash == hairHash &&
-                    _beardHash == beardHash)
+                // Never attach equipment before ObjectDB is ready; retry on next sync tick so
+                // Valheim VisEquipment never logs "Missing attach item".
+                if (ObjectDB.instance == null)
                 {
                     return;
                 }
 
-                _weaponHash = weaponHash;
-                _chestHash = chestHash;
-                _legHash = legHash;
-                _helmetHash = helmetHash;
-                _capeHash = capeHash;
-                _shieldHash = shieldHash;
-                _hairHash = hairHash;
-                _beardHash = beardHash;
+                int safeWeaponHash = ResolveSafeVisItemHash(weaponHash, "Bow");
+                int safeChestHash = ResolveSafeVisItemHash(chestHash, "ArmorLeatherChest");
+                int safeLegHash = ResolveSafeVisItemHash(legHash, "ArmorLeatherLegs");
+                int safeHelmetHash = ResolveSafeVisItemHash(helmetHash, "HelmetLeather");
+                int safeCapeHash = ResolveSafeVisItemHash(capeHash, "CapeLinen");
+                int safeShieldHash = ResolveSafeVisItemHash(shieldHash, "ShieldWood");
+                int safeHairHash = ResolveSafeVisItemHash(hairHash, "Hair1");
+                int safeBeardHash = ResolveSafeVisItemHash(beardHash, "Beard1");
+                string safeUtility = ResolveSafeVisItemName(utilityName, string.Empty);
+                int safeUtilityHash = HashOrZero(safeUtility);
+
+                if (_equipmentApplied &&
+                    _weaponHash == safeWeaponHash &&
+                    _chestHash == safeChestHash &&
+                    _legHash == safeLegHash &&
+                    _helmetHash == safeHelmetHash &&
+                    _capeHash == safeCapeHash &&
+                    _shieldHash == safeShieldHash &&
+                    _hairHash == safeHairHash &&
+                    _beardHash == safeBeardHash &&
+                    string.Equals(_utilityName, safeUtility, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _weaponHash = safeWeaponHash;
+                _chestHash = safeChestHash;
+                _legHash = safeLegHash;
+                _helmetHash = safeHelmetHash;
+                _capeHash = safeCapeHash;
+                _shieldHash = safeShieldHash;
+                _hairHash = safeHairHash;
+                _beardHash = safeBeardHash;
+                _utilityName = safeUtility;
                 _equipmentApplied = true;
 
                 int shoulderVariant = Math.Abs(TeamId) % 5;
@@ -440,17 +519,18 @@ namespace ValheimFlood.Visuals
                 VisEquipment.m_nViewOverride = dummy;
                 VisEquipment.m_nview = dummy;
                 VisEquipment.m_isPlayer = true;
-                VisEquipment.SetChestItem(chestHash);
-                VisEquipment.SetLegItem(legHash);
-                VisEquipment.SetHelmetItem(helmetHash);
-                VisEquipment.SetBeardItem(beardHash);
-                VisEquipment.SetHairItem(hairHash);
-                VisEquipment.SetShoulderItem(capeHash, shoulderVariant, 1);
-                VisEquipment.SetRightItem(weaponHash, 1);
-                VisEquipment.SetLeftItem(shieldHash, shieldVariant, 1);
+                VisEquipment.SetChestItem(safeChestHash);
+                VisEquipment.SetLegItem(safeLegHash);
+                VisEquipment.SetHelmetItem(safeHelmetHash);
+                VisEquipment.SetBeardItem(safeBeardHash);
+                VisEquipment.SetHairItem(safeHairHash);
+                VisEquipment.SetShoulderItem(safeCapeHash, shoulderVariant, 1);
+                VisEquipment.SetRightItem(safeWeaponHash, 1);
+                VisEquipment.SetLeftItem(safeShieldHash, shieldVariant, 1);
+                VisEquipment.SetUtilityItem(safeUtilityHash);
                 VisEquipment.UpdateVisuals();
 
-                _weaponStance = ResolveWeaponStanceByHash(weaponHash);
+                _weaponStance = ResolveWeaponStanceByHash(safeWeaponHash);
                 _smoothedStateF = _weaponStance;
                 if (IsRealPlayerMesh && Animator != null && Animator.isActiveAndEnabled)
                 {
@@ -489,6 +569,77 @@ namespace ValheimFlood.Visuals
                 ValidAnimatorParams = null;
                 ActiveProxies.Remove(this);
             }
+        }
+
+        /// <summary>
+        /// Verifies that <paramref name="itemName"/> (or <paramref name="fallbackItemName"/>) exists in
+        /// <see cref="ObjectDB.instance"/> before passing it to <see cref="VisEquipment"/> setters,
+        /// eliminating <c>"Missing attach item"</c> warnings. Returns <c>""</c> if neither exists.
+        /// </summary>
+        public static string ResolveSafeVisItemName(string itemName, string fallbackItemName = "")
+        {
+            ObjectDB odb = ObjectDB.instance;
+            if (odb == null)
+            {
+                return string.Empty;
+            }
+
+            if (!string.IsNullOrWhiteSpace(itemName))
+            {
+                string candidate = itemName.Trim();
+                if (odb.GetItemPrefab(candidate) != null)
+                {
+                    return candidate;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(fallbackItemName))
+            {
+                string fallback = fallbackItemName.Trim();
+                if (odb.GetItemPrefab(fallback) != null)
+                {
+                    return fallback;
+                }
+            }
+
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// Validates a prefab name via <see cref="ResolveSafeVisItemName"/> and returns its stable hash
+        /// (or <c>0</c> if unavailable in <see cref="ObjectDB.instance"/>).
+        /// </summary>
+        public static int SafeHashOrZero(string itemName, string fallbackItemName = "")
+        {
+            string safeName = ResolveSafeVisItemName(itemName, fallbackItemName);
+            return HashOrZero(safeName);
+        }
+
+        /// <summary>
+        /// Validates a synced equipment item hash against <see cref="ObjectDB.instance"/> before calling
+        /// <see cref="VisEquipment"/> setters. Preserves intentional <c>0</c> (empty slot) values and
+        /// falls back via <see cref="ResolveSafeVisItemName"/> or <c>0</c> when a non-zero hash is missing.
+        /// </summary>
+        public static int ResolveSafeVisItemHash(int itemHash, string fallbackItemName = "")
+        {
+            if (itemHash == 0)
+            {
+                return 0;
+            }
+
+            ObjectDB odb = ObjectDB.instance;
+            if (odb == null)
+            {
+                return 0;
+            }
+
+            if (odb.GetItemPrefab(itemHash) != null)
+            {
+                return itemHash;
+            }
+
+            string safeFallback = ResolveSafeVisItemName(fallbackItemName, string.Empty);
+            return HashOrZero(safeFallback);
         }
 
         public static int HashOrZero(string prefabName)

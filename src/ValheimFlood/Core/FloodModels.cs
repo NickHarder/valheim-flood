@@ -1417,4 +1417,461 @@ namespace ValheimFlood.Core
             return !float.IsNaN(value) && !float.IsInfinity(value);
         }
     }
+
+    /// <summary>
+    /// Pure-C# Grounded &amp; Naval Bot Navigation 3.0 helpers shared between
+    /// <c>FloodBotController</c> and net8.0 xUnit tests (zero <c>UnityEngine</c> dependency,
+    /// zero <c>Queue&lt;T&gt;</c>):
+    /// 1) Dual-layer raft/dock/ship vertical snapping (<see cref="ComputeSmoothedVerticalSnap"/>)
+    /// 2) 3-ray whisker obstacle avoidance (<see cref="ComputeWhiskerSteerDirection"/>)
+    /// 3) Stuck-unwedge rotation (<see cref="ComputeUnwedgeHeading"/>)
+    /// 4) Ocean water swim &amp; re-board recovery (<see cref="ComputeWaterRecoverySteer"/>)
+    /// </summary>
+    public static class FloodBotNavMath
+    {
+        public const float MaxStepUpMeters = 1.4f;
+        public const float OverheadIgnoreAboveMeters = 1.8f;
+        public const float DefaultVerticalTrackSpeed = 12.0f;
+
+        public const float WhiskerForwardDistanceMeters = 1.5f;
+        public const float WhiskerSideAngleDeg = 35.0f;
+
+        public const float StuckProgressThresholdMeters = 0.35f;
+        public const float StuckWindowSeconds = 1.1f;
+        public const float UnwedgeMinTurnDeg = 80.0f;
+        public const float UnwedgeMaxTurnDeg = 115.0f;
+
+        public const float OceanSwimThresholdY = FloodConstants.SeaLevelY; // 30.0m
+        public const float SwimSurfaceDepthOffsetMeters = 0.35f;
+
+        /// <summary>
+        /// Rotates an XZ horizontal direction vector clockwise around +Y by <paramref name="yawDeltaDeg"/>
+        /// (matching Unity/Valheim yaw convention: +90 deg turns +Z toward +X).
+        /// </summary>
+        public static void RotateXZ(
+            float x,
+            float z,
+            float yawDeltaDeg,
+            out float outX,
+            out float outZ)
+        {
+            if (!IsFinite(x) || !IsFinite(z) || !IsFinite(yawDeltaDeg))
+            {
+                outX = 0f;
+                outZ = 1f;
+                return;
+            }
+
+            double rad = yawDeltaDeg * (Math.PI / 180.0);
+            float cos = (float)Math.Cos(rad);
+            float sin = (float)Math.Sin(rad);
+            outX = (x * cos) + (z * sin);
+            outZ = (-x * sin) + (z * cos);
+        }
+
+        /// <summary>
+        /// Dual-Layer Raft/Dock/Ship Snapping:
+        /// Prefers downward collider hits (raft planks, coastal pier timbers, ship deck) while
+        /// ignoring overhead masts/roofs (&gt; <paramref name="overheadIgnoreMeters"/>, default 1.8m)
+        /// and enforcing step-up &lt;= <paramref name="maxStepUpMeters"/> (default 1.4m).
+        /// Falls back to terrain / anchor height or water swim surface (<c>waterSurfaceY - 0.35f</c>)
+        /// with smooth frame-rate-independent vertical tracking.
+        /// </summary>
+        public static float ComputeSmoothedVerticalSnap(
+            float currentY,
+            bool hasColliderSurface,
+            float colliderSurfaceY,
+            bool hasTerrainFallback,
+            float terrainFallbackY,
+            float waterSurfaceY,
+            bool isSwimming,
+            float dt,
+            float maxStepUpMeters = MaxStepUpMeters,
+            float overheadIgnoreMeters = OverheadIgnoreAboveMeters,
+            float verticalTrackSpeed = DefaultVerticalTrackSpeed)
+        {
+            if (!IsFinite(currentY))
+            {
+                return IsFinite(waterSurfaceY) ? waterSurfaceY - SwimSurfaceDepthOffsetMeters : 0f;
+            }
+
+            float safeMaxStepUp = IsFinite(maxStepUpMeters) && maxStepUpMeters > 0f ? maxStepUpMeters : MaxStepUpMeters;
+            float safeOverheadIgnore = IsFinite(overheadIgnoreMeters) && overheadIgnoreMeters > 0f
+                ? overheadIgnoreMeters
+                : OverheadIgnoreAboveMeters;
+            float swimY = IsFinite(waterSurfaceY)
+                ? waterSurfaceY - SwimSurfaceDepthOffsetMeters
+                : OceanSwimThresholdY - SwimSurfaceDepthOffsetMeters;
+
+            bool colliderUsable = hasColliderSurface &&
+                                  IsFinite(colliderSurfaceY) &&
+                                  colliderSurfaceY <= (currentY + safeOverheadIgnore) &&
+                                  colliderSurfaceY <= (currentY + safeMaxStepUp);
+
+            bool terrainUsable = hasTerrainFallback &&
+                                 IsFinite(terrainFallbackY) &&
+                                 terrainFallbackY <= (currentY + safeOverheadIgnore) &&
+                                 terrainFallbackY <= (currentY + safeMaxStepUp);
+
+            float targetY;
+            if (colliderUsable)
+            {
+                targetY = isSwimming && colliderSurfaceY < swimY ? swimY : colliderSurfaceY;
+            }
+            else if (terrainUsable)
+            {
+                targetY = isSwimming && terrainFallbackY < swimY ? swimY : terrainFallbackY;
+            }
+            else if (isSwimming)
+            {
+                targetY = swimY;
+            }
+            else
+            {
+                targetY = currentY;
+            }
+
+            if (!IsFinite(dt) || dt <= 0f)
+            {
+                return currentY;
+            }
+
+            float safeDt = Math.Min(dt, 0.25f);
+            float safeSpeed = IsFinite(verticalTrackSpeed) && verticalTrackSpeed > 0.1f
+                ? verticalTrackSpeed
+                : DefaultVerticalTrackSpeed;
+            float alpha = 1f - (float)Math.Exp(-safeSpeed * safeDt);
+            if (alpha < 0f) alpha = 0f;
+            if (alpha > 1f) alpha = 1f;
+
+            return currentY + ((targetY - currentY) * alpha);
+        }
+
+        /// <summary>
+        /// 3-Ray Whisker Obstacle Avoidance:
+        /// Evaluates forward (1.5m) and ±35° left/right horizontal obstacle checks so AI Jarls and
+        /// Drakkar/Armada crewmen steer smoothly around raft walls, masts, and catapults.
+        /// Returns <c>true</c> if steering deviated from the desired heading to avoid an obstacle.
+        /// </summary>
+        public static bool ComputeWhiskerSteerDirection(
+            float desiredDirX,
+            float desiredDirZ,
+            bool centerBlocked,
+            float centerHitDist,
+            bool leftBlocked,
+            float leftHitDist,
+            bool rightBlocked,
+            float rightHitDist,
+            out float steerX,
+            out float steerZ,
+            float whiskerRange = WhiskerForwardDistanceMeters,
+            float whiskerAngleDeg = WhiskerSideAngleDeg,
+            int preferTurnSign = 1)
+        {
+            if (!TryNormalizeXZ(desiredDirX, desiredDirZ, out float fx, out float fz))
+            {
+                steerX = 0f;
+                steerZ = 0f;
+                return false;
+            }
+
+            if (!centerBlocked && !leftBlocked && !rightBlocked)
+            {
+                steerX = fx;
+                steerZ = fz;
+                return false;
+            }
+
+            float safeRange = IsFinite(whiskerRange) && whiskerRange > 0.05f
+                ? whiskerRange
+                : WhiskerForwardDistanceMeters;
+            float safeAngle = IsFinite(whiskerAngleDeg) && whiskerAngleDeg > 1f
+                ? whiskerAngleDeg
+                : WhiskerSideAngleDeg;
+            int tieSign = preferTurnSign >= 0 ? 1 : -1;
+
+            float cDist = centerBlocked && IsFinite(centerHitDist) ? Clamp(centerHitDist, 0f, safeRange) : safeRange;
+            float lDist = leftBlocked && IsFinite(leftHitDist) ? Clamp(leftHitDist, 0f, safeRange) : safeRange;
+            float rDist = rightBlocked && IsFinite(rightHitDist) ? Clamp(rightHitDist, 0f, safeRange) : safeRange;
+
+            float turnDeg;
+            if (!centerBlocked)
+            {
+                if (leftBlocked && !rightBlocked)
+                {
+                    float urgency = 0.55f + (0.45f * (1f - (lDist / safeRange)));
+                    turnDeg = safeAngle * urgency;
+                }
+                else if (rightBlocked && !leftBlocked)
+                {
+                    float urgency = 0.55f + (0.45f * (1f - (rDist / safeRange)));
+                    turnDeg = -safeAngle * urgency;
+                }
+                else
+                {
+                    // Narrow corridor: center is open while both sides graze walls.
+                    float diff = rDist - lDist;
+                    if (Math.Abs(diff) <= 0.10f)
+                    {
+                        steerX = fx;
+                        steerZ = fz;
+                        return false;
+                    }
+
+                    turnDeg = (diff > 0f ? 1f : -1f) * (safeAngle * 0.35f);
+                }
+            }
+            else
+            {
+                float urgency = 1.0f + (0.55f * (1f - (cDist / safeRange)));
+                if (!leftBlocked && rightBlocked)
+                {
+                    turnDeg = -(safeAngle * 1.25f * urgency);
+                }
+                else if (leftBlocked && !rightBlocked)
+                {
+                    turnDeg = safeAngle * 1.25f * urgency;
+                }
+                else if (!leftBlocked && !rightBlocked)
+                {
+                    turnDeg = tieSign * (safeAngle * 1.25f * urgency);
+                }
+                else
+                {
+                    // All 3 rays blocked (wall or corner straight ahead): pick clearer side with sharp turn.
+                    int sign;
+                    if (rDist > lDist + 0.05f)
+                    {
+                        sign = 1;
+                    }
+                    else if (lDist > rDist + 0.05f)
+                    {
+                        sign = -1;
+                    }
+                    else
+                    {
+                        sign = tieSign;
+                    }
+
+                    turnDeg = sign * 95.0f;
+                }
+            }
+
+            RotateXZ(fx, fz, turnDeg, out float rx, out float rz);
+            if (!TryNormalizeXZ(rx, rz, out steerX, out steerZ))
+            {
+                steerX = fx;
+                steerZ = fz;
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Stuck-Unwedge Rotation:
+        /// Detects horizontal progress &lt; <paramref name="progressThresholdMeters"/> (0.35m) over
+        /// &gt;= <paramref name="windowSeconds"/> (1.1s) and rotates the heading cleanly by 80°–115°
+        /// (alternating left/right per attempt) to escape raft/ship obstructions.
+        /// </summary>
+        public static bool ComputeUnwedgeHeading(
+            float currentHeadingX,
+            float currentHeadingZ,
+            float progressMeters,
+            float elapsedWindowSec,
+            int attemptIndex,
+            out float newHeadingX,
+            out float newHeadingZ,
+            out float appliedTurnDeg,
+            float progressThresholdMeters = StuckProgressThresholdMeters,
+            float windowSeconds = StuckWindowSeconds)
+        {
+            if (!TryNormalizeXZ(currentHeadingX, currentHeadingZ, out float hx, out float hz))
+            {
+                hx = 0f;
+                hz = 1f;
+            }
+
+            float safeThreshold = IsFinite(progressThresholdMeters) && progressThresholdMeters > 0f
+                ? progressThresholdMeters
+                : StuckProgressThresholdMeters;
+            float safeWindow = IsFinite(windowSeconds) && windowSeconds > 0f
+                ? windowSeconds
+                : StuckWindowSeconds;
+
+            bool isStuck = IsFinite(elapsedWindowSec) &&
+                           IsFinite(progressMeters) &&
+                           elapsedWindowSec >= safeWindow &&
+                           progressMeters < safeThreshold;
+
+            if (!isStuck)
+            {
+                newHeadingX = hx;
+                newHeadingZ = hz;
+                appliedTurnDeg = 0f;
+                return false;
+            }
+
+            int absAttempt = attemptIndex < 0 ? -attemptIndex : attemptIndex;
+            int sign = (absAttempt & 1) == 0 ? 1 : -1;
+            float t = (absAttempt % 4) / 3.0f;
+            float magnitude = UnwedgeMinTurnDeg + ((UnwedgeMaxTurnDeg - UnwedgeMinTurnDeg) * t);
+            appliedTurnDeg = sign * magnitude;
+
+            RotateXZ(hx, hz, appliedTurnDeg, out float rx, out float rz);
+            if (!TryNormalizeXZ(rx, rz, out newHeadingX, out newHeadingZ))
+            {
+                newHeadingX = hx;
+                newHeadingZ = hz;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Ocean Water Swim &amp; Re-Board Recovery:
+        /// When an alive AI Jarl or Drakkar/Armada crewman drops into ocean water (<c>Y &lt;= 30.0m</c>
+        /// or below the active flood surface), clamps vertical position to <c>waterY - 0.35f</c>,
+        /// flags <paramref name="triggerInWaterAnim"/> for the <c>"inWater"</c> swim animation state,
+        /// and steers horizontally toward the team's highest surviving raft piece or ship deck.
+        /// </summary>
+        public static bool ComputeWaterRecoverySteer(
+            float botX,
+            float botY,
+            float botZ,
+            bool isAlive,
+            float waterSurfaceY,
+            bool hasRecoveryTarget,
+            float targetX,
+            float targetY,
+            float targetZ,
+            out float clampedY,
+            out float steerX,
+            out float steerZ,
+            out bool triggerInWaterAnim,
+            float oceanWaterThresholdY = OceanSwimThresholdY,
+            float swimSurfaceOffset = SwimSurfaceDepthOffsetMeters)
+        {
+            clampedY = botY;
+            steerX = 0f;
+            steerZ = 0f;
+            triggerInWaterAnim = false;
+
+            if (!isAlive || !IsFinite(botX) || !IsFinite(botY) || !IsFinite(botZ))
+            {
+                return false;
+            }
+
+            float safeOceanThreshold = IsFinite(oceanWaterThresholdY) ? oceanWaterThresholdY : OceanSwimThresholdY;
+            float effectiveWaterY = IsFinite(waterSurfaceY) ? waterSurfaceY : safeOceanThreshold;
+            float safeOffset = IsFinite(swimSurfaceOffset) && swimSurfaceOffset >= 0f
+                ? swimSurfaceOffset
+                : SwimSurfaceDepthOffsetMeters;
+
+            bool inWater = botY <= safeOceanThreshold || botY <= (effectiveWaterY - 0.05f);
+            if (!inWater)
+            {
+                return false;
+            }
+
+            clampedY = effectiveWaterY - safeOffset;
+            triggerInWaterAnim = true;
+
+            if (hasRecoveryTarget && IsFinite(targetX) && IsFinite(targetY) && IsFinite(targetZ))
+            {
+                TryNormalizeXZ(targetX - botX, targetZ - botZ, out steerX, out steerZ);
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Selects the highest surviving raft piece (<c>CurrentHp &gt; 0</c>) for a team so an
+        /// overboard AI Jarl steers directly toward the safest dry deck to re-board.
+        /// </summary>
+        public static bool TrySelectHighestSurvivingRaftPiece(
+            IReadOnlyList<RaftNode> teamNodes,
+            out float targetX,
+            out float targetY,
+            out float targetZ)
+        {
+            targetX = 0f;
+            targetY = 0f;
+            targetZ = 0f;
+
+            if (teamNodes == null || teamNodes.Count == 0)
+            {
+                return false;
+            }
+
+            RaftNode best = null;
+            float bestScore = float.NegativeInfinity;
+
+            for (int i = 0; i < teamNodes.Count; i++)
+            {
+                RaftNode node = teamNodes[i];
+                if (node == null || node.CurrentHp <= 0f)
+                {
+                    continue;
+                }
+
+                if (!IsFinite(node.PosX) || !IsFinite(node.PosY) || !IsFinite(node.PosZ))
+                {
+                    continue;
+                }
+
+                float score = node.PosY + (node.IsHullFoundation ? 0.05f : 0f);
+                if (best == null || score > bestScore)
+                {
+                    best = node;
+                    bestScore = score;
+                }
+            }
+
+            if (best == null)
+            {
+                return false;
+            }
+
+            targetX = best.PosX;
+            targetY = best.PosY + 0.35f;
+            targetZ = best.PosZ;
+            return true;
+        }
+
+        private static bool TryNormalizeXZ(float x, float z, out float nx, out float nz)
+        {
+            if (!IsFinite(x) || !IsFinite(z))
+            {
+                nx = 0f;
+                nz = 0f;
+                return false;
+            }
+
+            float lenSq = (x * x) + (z * z);
+            if (lenSq < 1e-8f)
+            {
+                nx = 0f;
+                nz = 0f;
+                return false;
+            }
+
+            float invLen = 1f / (float)Math.Sqrt(lenSq);
+            nx = x * invLen;
+            nz = z * invLen;
+            return true;
+        }
+
+        private static float Clamp(float value, float min, float max)
+        {
+            if (value < min) return min;
+            if (value > max) return max;
+            return value;
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+    }
 }

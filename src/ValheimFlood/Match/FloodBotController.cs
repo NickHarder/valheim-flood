@@ -34,6 +34,9 @@ namespace ValheimFlood.Match
         private const float BoarderDetectRadiusMeters = 12f;
         private const float BasaltSearchRadiusMeters = 14f;
         private const float SubmergeHeadOffsetMeters = 0.65f;
+        // Exclude IgnoreRaycast (2), Water (4), character (9), and character_trigger (26)
+        private const int BotNavSurfaceMask = ~((1 << 2) | (1 << 4) | (1 << 9) | (1 << 26));
+        private static readonly RaycastHit[] NavSnapHitsBuffer = new RaycastHit[12];
 
         private sealed class BotProgression
         {
@@ -80,6 +83,15 @@ namespace ValheimFlood.Match
 
             // Drakkar crew local anchor offset
             public Vector3 ShipLocalOffset;
+
+            // Grounded & Naval Bot AI 3.0 navigation state (zero Queue<T>)
+            public Vector3 StuckCheckAnchorPos;
+            public bool HasStuckAnchor;
+            public float StuckWindowElapsed;
+            public int UnwedgeAttemptCount;
+            public float UnwedgeHoldRemaining;
+            public Vector3 UnwedgeDir;
+            public Vector3 MoveHeading = Vector3.forward;
 
             // Cached Valheim 1.0 VisEquipment int hashes
             public int WeaponHash;
@@ -1046,13 +1058,23 @@ namespace ValheimFlood.Match
                     bot.WaveRoarVisualTimer = Mathf.Max(0f, bot.WaveRoarVisualTimer - dt);
                 }
 
-                // 1. Find highest-net-buoyancy connected component for this bot's raft.
+                // 1. Find highest-net-buoyancy connected component and highest surviving raft piece.
                 bool hasDeckAnchor = TryFindBestComponentAnchor(bot, out Vector3 anchorPos);
+                bool hasHighestRecoveryPiece = TryGetHighestSurvivingTeamRaftTarget(bot.TeamId, out Vector3 highestRaftPos);
+                if (!hasHighestRecoveryPiece && hasDeckAnchor)
+                {
+                    hasHighestRecoveryPiece = true;
+                    highestRaftPos = anchorPos;
+                }
+
+                float effectiveWaterY = waterActive
+                    ? waterY
+                    : (FloodBasinManager.IsCoastalOceanMode ? FloodConstants.SeaLevelY : waterY);
 
                 if (bot.OnBasaltPad)
                 {
                     bot.BasaltPadRemaining -= dt;
-                    bot.BasaltPadPos.y = waterY + 0.20f;
+                    bot.BasaltPadPos.y = effectiveWaterY + 0.20f;
                     if (bot.BasaltPadRemaining <= 0f)
                     {
                         bot.OnBasaltPad = false;
@@ -1081,37 +1103,79 @@ namespace ValheimFlood.Match
                         safetyGoal = levPos;
                     }
 
-                    Vector3 toGoal = safetyGoal - bot.Pos;
-                    toGoal.y = 0f;
-                    if (toGoal.sqrMagnitude > 1.0f)
-                    {
-                        Vector3 dir = toGoal.normalized;
-                        bot.TargetPos = new Vector3(
-                            bot.Pos.x + dir.x * 2.2f * dt,
-                            waterActive ? waterY - 0.55f : bot.Pos.y,
-                            bot.Pos.z + dir.z * 2.2f * dt);
-                    }
-                    else
-                    {
-                        bot.TargetPos = new Vector3(bot.Pos.x, waterActive ? waterY - 0.55f : bot.Pos.y, bot.Pos.z);
-                    }
+                    bot.TargetPos = new Vector3(
+                        safetyGoal.x,
+                        waterActive ? effectiveWaterY - FloodBotNavMath.SwimSurfaceDepthOffsetMeters : bot.Pos.y,
+                        safetyGoal.z);
                 }
 
+                // 2. Ocean Water Swim & Re-Board Recovery + 3-Ray Whisker Avoidance + Dual-Layer Vertical Snap
                 Vector3 prevPos = bot.Pos;
-                float moveSpeed = bot.IsSwimming ? 2.6f : 4.2f;
-                bot.Pos = Vector3.MoveTowards(bot.Pos, bot.TargetPos, moveSpeed * dt);
+                float swimClampedY = bot.Pos.y;
+                float recSteerX = 0f;
+                float recSteerZ = 0f;
+                bool triggerInWaterAnim = false;
+                bool inOceanRecovery = !bot.OnBasaltPad && FloodBotNavMath.ComputeWaterRecoverySteer(
+                    bot.Pos.x,
+                    bot.Pos.y,
+                    bot.Pos.z,
+                    bot.IsAlive,
+                    effectiveWaterY,
+                    hasHighestRecoveryPiece,
+                    highestRaftPos.x,
+                    highestRaftPos.y,
+                    highestRaftPos.z,
+                    out swimClampedY,
+                    out recSteerX,
+                    out recSteerZ,
+                    out triggerInWaterAnim);
+
+                bool canReboardNearbyDeck = inOceanRecovery &&
+                    hasHighestRecoveryPiece &&
+                    HorizontalDistance(bot.Pos, highestRaftPos) <= 2.35f &&
+                    highestRaftPos.y <= bot.Pos.y + FloodBotNavMath.MaxStepUpMeters;
+
+                if (inOceanRecovery && !canReboardNearbyDeck)
+                {
+                    bot.InWater = true;
+                    bot.IsSwimming = triggerInWaterAnim;
+
+                    Vector3 recoveryGoal = hasHighestRecoveryPiece
+                        ? highestRaftPos
+                        : new Vector3(bot.Pos.x + (recSteerX * 3f), swimClampedY, bot.Pos.z + (recSteerZ * 3f));
+                    Vector3 steppedPos = StepWithWhiskerAndUnwedge(bot, recoveryGoal, 2.8f, dt);
+                    steppedPos.y = swimClampedY;
+                    bot.Pos = steppedPos;
+                }
+                else
+                {
+                    float moveSpeed = bot.IsSwimming ? 2.6f : 4.2f;
+                    Vector3 steppedPos = StepWithWhiskerAndUnwedge(bot, bot.TargetPos, moveSpeed, dt);
+                    steppedPos.y = SampleDualLayerVerticalSnap(
+                        bot.Pos,
+                        steppedPos.x,
+                        steppedPos.z,
+                        bot.TargetPos.y,
+                        effectiveWaterY,
+                        isSwimming: false,
+                        dt);
+                    bot.Pos = steppedPos;
+                }
+
                 Vector3 delta = bot.Pos - prevPos;
                 delta.y = 0f;
                 bot.Speed = dt > 0.0001f ? Mathf.Clamp(delta.magnitude / dt, 0f, 6f) : 0f;
 
-                // 2. Evaluate submersion, 25 HP/s toxic water hazard, and [P] BombLava survival clutch.
-                bool submerged = waterActive && !bot.OnBasaltPad && (waterY > bot.Pos.y + SubmergeHeadOffsetMeters || !hasDeckAnchor);
-                bot.InWater = waterActive && (waterY > bot.Pos.y + 0.15f);
+                // 3. Evaluate submersion, 25 HP/s toxic water hazard, and [P] BombLava survival clutch.
+                bool submerged = !bot.OnBasaltPad &&
+                                 ((inOceanRecovery && !canReboardNearbyDeck) ||
+                                  (waterActive && (waterY > bot.Pos.y + SubmergeHeadOffsetMeters || !hasDeckAnchor)));
+                bot.InWater = (inOceanRecovery && !canReboardNearbyDeck) || (waterActive && (waterY > bot.Pos.y + 0.15f));
                 bot.IsSwimming = submerged;
 
                 if (submerged)
                 {
-                    bot.Pos.y = Mathf.Min(bot.Pos.y, waterY - 0.55f);
+                    bot.Pos.y = Mathf.Min(bot.Pos.y, effectiveWaterY - FloodBotNavMath.SwimSurfaceDepthOffsetMeters);
                     bot.SwimElapsed += dt;
 
                     if (phase == FloodPhase.Fight)
@@ -1122,7 +1186,7 @@ namespace ValheimFlood.Match
                     // Within 0.8s of dunking, spend 1 round BombLava charge to spawn a basalt pad toward safety!
                     if (bot.BasaltCharges > 0 && bot.SwimElapsed >= 0.45f && phase == FloodPhase.Fight)
                     {
-                        TryBotBasaltClutchSave(bot, hasDeckAnchor, anchorPos, waterY, basaltLife);
+                        TryBotBasaltClutchSave(bot, hasDeckAnchor, anchorPos, effectiveWaterY, basaltLife);
                     }
 
                     if (bot.Hp <= 0f)
@@ -1308,11 +1372,7 @@ namespace ValheimFlood.Match
                     }
 
                     Vector3 worldAnchor = shipPos + (shipYawRot * offset);
-                    Vector3 prev = bot.Pos;
-                    bot.Pos = worldAnchor;
-                    Vector3 move = bot.Pos - prev;
-                    move.y = 0f;
-                    bot.Speed = bot.Role == RoleDrakkarBosun && bot.RepairChannelRemaining <= 0f ? 1.4f : 0f;
+                    UpdateShipCrewNavigation(bot, worldAnchor, dt);
                 }
 
                 if (phase != FloodPhase.Fight)
@@ -1533,8 +1593,8 @@ namespace ValheimFlood.Match
                         offset.x += Mathf.Sin(bot.BosunPatrolPhase) * 1.1f;
                     }
 
-                    bot.Pos = shipPos + (shipYawRot * offset);
-                    bot.Speed = bot.Role == RoleDrakkarBosun && bot.RepairChannelRemaining <= 0f ? 1.2f : 0f;
+                    Vector3 worldAnchor = shipPos + (shipYawRot * offset);
+                    UpdateShipCrewNavigation(bot, worldAnchor, dt);
                 }
 
                 if (phase != FloodPhase.Fight)
@@ -1679,6 +1739,303 @@ namespace ValheimFlood.Match
             }
 
             ActiveShots.Add(shot);
+        }
+
+        // -----------------------------------------------------------------
+        // Grounded & Naval Bot Navigation 3.0 Live Helpers (Zero Queue<T>)
+        // -----------------------------------------------------------------
+
+        private static bool TryGetHighestSurvivingTeamRaftTarget(int teamId, out Vector3 targetPos)
+        {
+            targetPos = Vector3.zero;
+            if (_trackedGraph == null)
+            {
+                return false;
+            }
+
+            List<RaftNode> nodes = _trackedGraph.GetTeamNodes(teamId);
+            if (FloodBotNavMath.TrySelectHighestSurvivingRaftPiece(nodes, out float tx, out float ty, out float tz))
+            {
+                targetPos = new Vector3(tx, ty, tz);
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void UpdateShipCrewNavigation(BotAgent bot, Vector3 shipDeckAnchor, float dt)
+        {
+            float oceanWaterY = FloodConstants.SeaLevelY;
+            bool inOceanRecovery = FloodBotNavMath.ComputeWaterRecoverySteer(
+                bot.Pos.x,
+                bot.Pos.y,
+                bot.Pos.z,
+                bot.IsAlive,
+                oceanWaterY,
+                hasRecoveryTarget: true,
+                shipDeckAnchor.x,
+                shipDeckAnchor.y,
+                shipDeckAnchor.z,
+                out float swimClampedY,
+                out _,
+                out _,
+                out bool triggerInWaterAnim);
+
+            float horizDistToDeck = HorizontalDistance(bot.Pos, shipDeckAnchor);
+            if (inOceanRecovery && horizDistToDeck > 2.4f)
+            {
+                bot.InWater = true;
+                bot.IsSwimming = triggerInWaterAnim;
+                Vector3 prev = bot.Pos;
+                Vector3 swum = StepWithWhiskerAndUnwedge(bot, shipDeckAnchor, 3.2f, dt);
+                swum.y = swimClampedY;
+                bot.Pos = swum;
+                bot.Speed = dt > 0.0001f ? Mathf.Clamp(HorizontalDistance(prev, bot.Pos) / dt, 0f, 5f) : 0f;
+                return;
+            }
+
+            bot.InWater = false;
+            bot.IsSwimming = false;
+            bot.SwimElapsed = 0f;
+
+            Vector3 prevPos = bot.Pos;
+            if (horizDistToDeck > 6.5f)
+            {
+                // Keep crew synchronized with fast-sailing Drakkar deck while still snapping vertically.
+                bot.Pos = new Vector3(
+                    shipDeckAnchor.x,
+                    SampleDualLayerVerticalSnap(bot.Pos, shipDeckAnchor.x, shipDeckAnchor.z, shipDeckAnchor.y, oceanWaterY, false, dt),
+                    shipDeckAnchor.z);
+                bot.HasStuckAnchor = false;
+                bot.StuckWindowElapsed = 0f;
+            }
+            else if (horizDistToDeck > 0.12f)
+            {
+                // Navigate around masts and deck catapults via 3-ray whisker avoidance + unwedge + deck snap.
+                float deckTrackSpeed = Mathf.Max(4.5f, horizDistToDeck * 4.5f);
+                Vector3 stepped = StepWithWhiskerAndUnwedge(bot, shipDeckAnchor, deckTrackSpeed, dt);
+                stepped.y = SampleDualLayerVerticalSnap(bot.Pos, stepped.x, stepped.z, shipDeckAnchor.y, oceanWaterY, false, dt);
+                bot.Pos = stepped;
+            }
+            else
+            {
+                bot.Pos = new Vector3(
+                    shipDeckAnchor.x,
+                    SampleDualLayerVerticalSnap(bot.Pos, shipDeckAnchor.x, shipDeckAnchor.z, shipDeckAnchor.y, oceanWaterY, false, dt),
+                    shipDeckAnchor.z);
+            }
+
+            float moveSpeed = dt > 0.0001f ? HorizontalDistance(prevPos, bot.Pos) / dt : 0f;
+            bot.Speed = bot.Role == RoleDrakkarBosun && bot.RepairChannelRemaining <= 0f
+                ? Mathf.Clamp(Mathf.Max(moveSpeed, 1.2f), 0f, 5f)
+                : Mathf.Clamp(moveSpeed, 0f, 5f);
+        }
+
+        private static float SampleDualLayerVerticalSnap(
+            Vector3 currentPos,
+            float sampleX,
+            float sampleZ,
+            float fallbackAnchorY,
+            float waterSurfaceY,
+            bool isSwimming,
+            float dt)
+        {
+            // Layer 1: Downward collider raycast for raft planks, coastal pier timbers, or ship decks.
+            // Starts above currentPos and ignores any overhead masts/roofs (> 1.8m above feet).
+            Vector3 rayOrigin = new Vector3(sampleX, currentPos.y + 3.5f, sampleZ);
+            int hitCount = Physics.RaycastNonAlloc(
+                rayOrigin,
+                Vector3.down,
+                NavSnapHitsBuffer,
+                10.5f,
+                BotNavSurfaceMask,
+                QueryTriggerInteraction.Ignore);
+
+            bool hasColliderSurface = false;
+            float bestColliderY = float.NegativeInfinity;
+            float overheadCeilingY = currentPos.y + FloodBotNavMath.OverheadIgnoreAboveMeters;
+
+            for (int i = 0; i < hitCount; i++)
+            {
+                RaycastHit hit = NavSnapHitsBuffer[i];
+                if (hit.collider == null)
+                {
+                    continue;
+                }
+
+                float hitY = hit.point.y;
+                if (hitY > overheadCeilingY)
+                {
+                    continue;
+                }
+
+                if (!hasColliderSurface || hitY > bestColliderY)
+                {
+                    bestColliderY = hitY;
+                    hasColliderSurface = true;
+                }
+            }
+
+            // Layer 2: Terrain / anchor fallback when colliders are absent or unloaded.
+            bool hasTerrainFallback = false;
+            float terrainFallbackY = fallbackAnchorY;
+            if (ZoneSystem.instance != null &&
+                ZoneSystem.instance.GetGroundHeight(new Vector3(sampleX, currentPos.y, sampleZ), out float groundY) &&
+                !float.IsNaN(groundY) &&
+                !float.IsInfinity(groundY))
+            {
+                terrainFallbackY = Mathf.Max(groundY, fallbackAnchorY);
+                hasTerrainFallback = true;
+            }
+            else if (!float.IsNaN(fallbackAnchorY) && !float.IsInfinity(fallbackAnchorY))
+            {
+                terrainFallbackY = fallbackAnchorY;
+                hasTerrainFallback = true;
+            }
+
+            return FloodBotNavMath.ComputeSmoothedVerticalSnap(
+                currentPos.y,
+                hasColliderSurface,
+                bestColliderY,
+                hasTerrainFallback,
+                terrainFallbackY,
+                waterSurfaceY,
+                isSwimming,
+                dt);
+        }
+
+        private static Vector3 StepWithWhiskerAndUnwedge(
+            BotAgent bot,
+            Vector3 goalPos,
+            float moveSpeed,
+            float dt)
+        {
+            float dx = goalPos.x - bot.Pos.x;
+            float dz = goalPos.z - bot.Pos.z;
+            float horizDistSq = (dx * dx) + (dz * dz);
+            if (horizDistSq <= 0.0225f) // <= 0.15m
+            {
+                bot.HasStuckAnchor = false;
+                bot.StuckWindowElapsed = 0f;
+                bot.UnwedgeHoldRemaining = 0f;
+                return new Vector3(goalPos.x, bot.Pos.y, goalPos.z);
+            }
+
+            float horizDist = Mathf.Sqrt(horizDistSq);
+            float desX = dx / horizDist;
+            float desZ = dz / horizDist;
+
+            float steerX;
+            float steerZ;
+            bool deflected;
+
+            if (bot.UnwedgeHoldRemaining > 0f)
+            {
+                bot.UnwedgeHoldRemaining = Mathf.Max(0f, bot.UnwedgeHoldRemaining - dt);
+                steerX = bot.UnwedgeDir.x;
+                steerZ = bot.UnwedgeDir.z;
+                deflected = true;
+            }
+            else
+            {
+                Vector3 rayOrigin = new Vector3(bot.Pos.x, bot.Pos.y + 0.90f, bot.Pos.z);
+                float range = FloodBotNavMath.WhiskerForwardDistanceMeters;
+
+                bool centerBlocked = Physics.Raycast(
+                    rayOrigin,
+                    new Vector3(desX, 0f, desZ),
+                    out RaycastHit centerHit,
+                    range,
+                    BotNavSurfaceMask,
+                    QueryTriggerInteraction.Ignore);
+
+                FloodBotNavMath.RotateXZ(desX, desZ, -FloodBotNavMath.WhiskerSideAngleDeg, out float lx, out float lz);
+                bool leftBlocked = Physics.Raycast(
+                    rayOrigin,
+                    new Vector3(lx, 0f, lz),
+                    out RaycastHit leftHit,
+                    range,
+                    BotNavSurfaceMask,
+                    QueryTriggerInteraction.Ignore);
+
+                FloodBotNavMath.RotateXZ(desX, desZ, FloodBotNavMath.WhiskerSideAngleDeg, out float rx, out float rz);
+                bool rightBlocked = Physics.Raycast(
+                    rayOrigin,
+                    new Vector3(rx, 0f, rz),
+                    out RaycastHit rightHit,
+                    range,
+                    BotNavSurfaceMask,
+                    QueryTriggerInteraction.Ignore);
+
+                deflected = FloodBotNavMath.ComputeWhiskerSteerDirection(
+                    desX,
+                    desZ,
+                    centerBlocked,
+                    centerBlocked ? centerHit.distance : range,
+                    leftBlocked,
+                    leftBlocked ? leftHit.distance : range,
+                    rightBlocked,
+                    rightBlocked ? rightHit.distance : range,
+                    out steerX,
+                    out steerZ,
+                    range,
+                    FloodBotNavMath.WhiskerSideAngleDeg,
+                    (bot.BotId & 1) == 0 ? 1 : -1);
+            }
+
+            // Stuck-unwedge tracker: < 0.35m horizontal progress over 1.1s triggers 80°-115° escape turn.
+            if (!bot.HasStuckAnchor)
+            {
+                bot.StuckCheckAnchorPos = bot.Pos;
+                bot.HasStuckAnchor = true;
+                bot.StuckWindowElapsed = 0f;
+            }
+            else
+            {
+                bot.StuckWindowElapsed += dt;
+                if (bot.StuckWindowElapsed >= FloodBotNavMath.StuckWindowSeconds)
+                {
+                    float progressMeters = HorizontalDistance(bot.Pos, bot.StuckCheckAnchorPos);
+                    if (FloodBotNavMath.ComputeUnwedgeHeading(
+                            steerX,
+                            steerZ,
+                            progressMeters,
+                            bot.StuckWindowElapsed,
+                            bot.UnwedgeAttemptCount,
+                            out float unwedgeX,
+                            out float unwedgeZ,
+                            out _))
+                    {
+                        bot.UnwedgeAttemptCount++;
+                        bot.UnwedgeDir = new Vector3(unwedgeX, 0f, unwedgeZ);
+                        bot.UnwedgeHoldRemaining = 0.85f;
+                        steerX = unwedgeX;
+                        steerZ = unwedgeZ;
+                        deflected = true;
+                    }
+                    else
+                    {
+                        bot.UnwedgeAttemptCount = 0;
+                    }
+
+                    bot.StuckCheckAnchorPos = bot.Pos;
+                    bot.StuckWindowElapsed = 0f;
+                }
+            }
+
+            bot.MoveHeading = new Vector3(steerX, 0f, steerZ);
+            float step = deflected ? (moveSpeed * dt) : Mathf.Min(moveSpeed * dt, horizDist);
+            return new Vector3(
+                bot.Pos.x + (steerX * step),
+                bot.Pos.y,
+                bot.Pos.z + (steerZ * step));
+        }
+
+        private static float HorizontalDistance(Vector3 a, Vector3 b)
+        {
+            float dx = a.x - b.x;
+            float dz = a.z - b.z;
+            return Mathf.Sqrt((dx * dx) + (dz * dz));
         }
 
         // -----------------------------------------------------------------
@@ -2205,14 +2562,14 @@ namespace ValheimFlood.Match
                     break;
             }
 
-            agent.WeaponHash = VikingVisualCloneFactory.HashOrZero(weapon);
-            agent.ChestHash = VikingVisualCloneFactory.HashOrZero(chest);
-            agent.LegHash = VikingVisualCloneFactory.HashOrZero(legs);
-            agent.HelmetHash = VikingVisualCloneFactory.HashOrZero(helmet);
-            agent.CapeHash = VikingVisualCloneFactory.HashOrZero(cape);
-            agent.ShieldHash = VikingVisualCloneFactory.HashOrZero(shield);
-            agent.HairHash = VikingVisualCloneFactory.HashOrZero(BotHairPrefabs[(idx + teamId) % BotHairPrefabs.Length]);
-            agent.BeardHash = VikingVisualCloneFactory.HashOrZero(BotBeardPrefabs[(idx + teamId) % BotBeardPrefabs.Length]);
+            agent.WeaponHash = VikingVisualCloneFactory.SafeHashOrZero(weapon, "Bow");
+            agent.ChestHash = VikingVisualCloneFactory.SafeHashOrZero(chest, "ArmorLeatherChest");
+            agent.LegHash = VikingVisualCloneFactory.SafeHashOrZero(legs, "ArmorLeatherLegs");
+            agent.HelmetHash = VikingVisualCloneFactory.SafeHashOrZero(helmet, "HelmetLeather");
+            agent.CapeHash = VikingVisualCloneFactory.SafeHashOrZero(cape, "CapeLinen");
+            agent.ShieldHash = VikingVisualCloneFactory.SafeHashOrZero(shield, "ShieldWood");
+            agent.HairHash = VikingVisualCloneFactory.SafeHashOrZero(BotHairPrefabs[(idx + teamId) % BotHairPrefabs.Length], "Hair1");
+            agent.BeardHash = VikingVisualCloneFactory.SafeHashOrZero(BotBeardPrefabs[(idx + teamId) % BotBeardPrefabs.Length], "Beard1");
         }
 
         private static void AddDrakkarCrewMember(
@@ -2262,14 +2619,16 @@ namespace ValheimFlood.Match
                 ? "HelmetDrake"
                 : (role == RoleDrakkarGunner ? "HelmetIron" : "HelmetBronze");
 
-            agent.WeaponHash = VikingVisualCloneFactory.HashOrZero(weapon);
-            agent.ChestHash = VikingVisualCloneFactory.HashOrZero("ArmorWolfChest");
-            agent.LegHash = VikingVisualCloneFactory.HashOrZero("ArmorWolfLegs");
-            agent.HelmetHash = VikingVisualCloneFactory.HashOrZero(helmet);
-            agent.CapeHash = VikingVisualCloneFactory.HashOrZero("CapeLinen");
-            agent.ShieldHash = VikingVisualCloneFactory.HashOrZero(role == RoleDrakkarBosun ? "ShieldBanded" : string.Empty);
-            agent.HairHash = VikingVisualCloneFactory.HashOrZero(BotHairPrefabs[index % BotHairPrefabs.Length]);
-            agent.BeardHash = VikingVisualCloneFactory.HashOrZero(BotBeardPrefabs[(index + 2) % BotBeardPrefabs.Length]);
+            agent.WeaponHash = VikingVisualCloneFactory.SafeHashOrZero(weapon, "Bow");
+            agent.ChestHash = VikingVisualCloneFactory.SafeHashOrZero("ArmorWolfChest", "ArmorLeatherChest");
+            agent.LegHash = VikingVisualCloneFactory.SafeHashOrZero("ArmorWolfLegs", "ArmorLeatherLegs");
+            agent.HelmetHash = VikingVisualCloneFactory.SafeHashOrZero(helmet, "HelmetLeather");
+            agent.CapeHash = VikingVisualCloneFactory.SafeHashOrZero("CapeLinen", string.Empty);
+            agent.ShieldHash = role == RoleDrakkarBosun
+                ? VikingVisualCloneFactory.SafeHashOrZero("ShieldBanded", "ShieldWood")
+                : 0;
+            agent.HairHash = VikingVisualCloneFactory.SafeHashOrZero(BotHairPrefabs[index % BotHairPrefabs.Length], "Hair1");
+            agent.BeardHash = VikingVisualCloneFactory.SafeHashOrZero(BotBeardPrefabs[(index + 2) % BotBeardPrefabs.Length], "Beard1");
 
             ActiveBots.Add(agent);
         }

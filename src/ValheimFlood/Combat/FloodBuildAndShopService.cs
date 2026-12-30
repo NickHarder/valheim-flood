@@ -179,6 +179,38 @@ namespace ValheimFlood.Combat
                    item.m_customData.ContainsKey(TempItemCustomDataKey);
         }
 
+        /// <summary>
+        /// Verifies that <paramref name="prefabName"/> resolves to a real prefab in
+        /// <see cref="ObjectDB.instance"/> before creating or equipping starter kits and armor.
+        /// </summary>
+        public static bool TryValidateItemPrefab(string prefabName, out GameObject prefab)
+        {
+            prefab = null;
+            if (string.IsNullOrWhiteSpace(prefabName) || ObjectDB.instance == null)
+            {
+                return false;
+            }
+
+            string clean = CleanPrefabName(prefabName);
+            if (string.IsNullOrEmpty(clean))
+            {
+                return false;
+            }
+
+            prefab = ObjectDB.instance.GetItemPrefab(clean);
+            return prefab != null;
+        }
+
+        private static bool TryEquipVerifiedTempItem(Player player, ItemDrop.ItemData item, string prefabName)
+        {
+            if (player == null || item == null || !TryValidateItemPrefab(prefabName, out _))
+            {
+                return false;
+            }
+
+            return player.EquipItem(item, false);
+        }
+
         public static void GrantBuildStarterKit(Player player)
         {
             if (player == null || ObjectDB.instance == null)
@@ -198,7 +230,7 @@ namespace ValheimFlood.Combat
             ItemDrop.ItemData hammer = CreateAndAddTempItem(inv, "Hammer", 1, new Vector2i(0, 0));
             if (hammer != null)
             {
-                player.EquipItem(hammer, false);
+                TryEquipVerifiedTempItem(player, hammer, "Hammer");
             }
 
             player.m_noPlacementCost = true;
@@ -244,14 +276,14 @@ namespace ValheimFlood.Combat
                 if (sword != null)
                 {
                     grantedPrefabs.Add("SwordSilver");
-                    player.EquipItem(sword, false);
+                    TryEquipVerifiedTempItem(player, sword, "SwordSilver");
                 }
 
                 ItemDrop.ItemData shield = CreateAndAddTempItem(inv, "ShieldBanded", 1, new Vector2i(3, 0));
                 if (shield != null)
                 {
                     grantedPrefabs.Add("ShieldBanded");
-                    player.EquipItem(shield, false);
+                    TryEquipVerifiedTempItem(player, shield, "ShieldBanded");
                 }
 
                 CreateAndAddTempItem(inv, "ArrowIron", 100);
@@ -264,7 +296,7 @@ namespace ValheimFlood.Combat
                 if (bow != null)
                 {
                     grantedPrefabs.Add("Bow");
-                    player.EquipItem(bow, false);
+                    TryEquipVerifiedTempItem(player, bow, "Bow");
                 }
 
                 CreateAndAddTempItem(inv, "ArrowWood", 100);
@@ -290,7 +322,7 @@ namespace ValheimFlood.Combat
                         ? spec.PrefabName
                         : ResolveDefaultShopPrefab(shopId);
 
-                    if (string.IsNullOrEmpty(prefabName))
+                    if (string.IsNullOrEmpty(prefabName) || !TryValidateItemPrefab(prefabName, out _))
                     {
                         continue;
                     }
@@ -340,7 +372,7 @@ namespace ValheimFlood.Combat
                 ? spec.PrefabName
                 : ResolveDefaultShopPrefab(spec.ItemId);
 
-            if (string.IsNullOrEmpty(prefabName))
+            if (string.IsNullOrEmpty(prefabName) || !TryValidateItemPrefab(prefabName, out _))
             {
                 return false;
             }
@@ -391,13 +423,7 @@ namespace ValheimFlood.Combat
             }
 
             string clean = CleanPrefabName(prefabName);
-            if (string.IsNullOrEmpty(clean))
-            {
-                return;
-            }
-
-            GameObject prefab = ObjectDB.instance.GetItemPrefab(clean);
-            if (prefab == null)
+            if (!TryValidateItemPrefab(clean, out GameObject prefab))
             {
                 return;
             }
@@ -858,13 +884,7 @@ namespace ValheimFlood.Combat
             int stack,
             Vector2i? preferredSlot = null)
         {
-            if (inv == null || string.IsNullOrEmpty(prefabName) || ObjectDB.instance == null)
-            {
-                return null;
-            }
-
-            GameObject prefab = ObjectDB.instance.GetItemPrefab(prefabName);
-            if (prefab == null)
+            if (inv == null || !TryValidateItemPrefab(prefabName, out GameObject prefab))
             {
                 return null;
             }
