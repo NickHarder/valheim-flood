@@ -20,6 +20,7 @@ namespace ValheimFlood.Config
         public static ConfigEntry<float> BasinCenterX { get; private set; }
         public static ConfigEntry<float> BasinFloorY { get; private set; }
         public static ConfigEntry<float> BasinCenterZ { get; private set; }
+        public static ConfigEntry<string> BasinPlacementMode { get; private set; }
 
         public static ConfigEntry<FloodGameMode> DefaultMode { get; private set; }
         public static ConfigEntry<string> DefaultBasinName { get; private set; }
@@ -80,6 +81,14 @@ namespace ValheimFlood.Config
                 FloodConstants.BasinCenterZ,
                 "Sky Basin center Z coordinate in NW coexistence quadrant (default: 4096).");
 
+            BasinPlacementMode = config.Bind(
+                "WorldSector",
+                "BasinPlacementMode",
+                "CoastalOcean",
+                new ConfigDescription(
+                    "Placement mode for Raft Survival basins: CoastalOcean (default real Y=30m Valheim coastal harbor with rolling waves), OpenWorldCoast (near host shoreline / /flood here), or SkyBasinFallback (legacy Y=5600m sky basin).",
+                    new AcceptableValueList<string>("CoastalOcean", "OpenWorldCoast", "SkyBasinFallback")));
+
             DefaultMode = config.Bind(
                 "MatchDefaults",
                 "DefaultMode",
@@ -139,6 +148,22 @@ namespace ValheimFlood.Config
                 new ConfigDescription(
                     "Multiplier for 1440p/4K HUD and modal scaling (0.75 - 2.0, default: 1.0).",
                     new AcceptableValueRange<float>(0.75f, 2.0f)));
+        }
+
+        public static string GetEffectiveBasinPlacementMode()
+        {
+            string raw = BasinPlacementMode != null ? BasinPlacementMode.Value : "CoastalOcean";
+            if (string.Equals(raw, "OpenWorldCoast", StringComparison.OrdinalIgnoreCase))
+            {
+                return "OpenWorldCoast";
+            }
+
+            if (string.Equals(raw, "SkyBasinFallback", StringComparison.OrdinalIgnoreCase))
+            {
+                return "SkyBasinFallback";
+            }
+
+            return "CoastalOcean";
         }
 
         public static bool IsAdminPeer(string rawPeerId)

@@ -109,6 +109,8 @@ namespace ValheimFlood.Visuals
         private static readonly List<Material> FallbackMaterials = new List<Material>(16);
 
         private static GameObject _stagingHolder;
+        private static GameObject _dummyNetViewHolder;
+        private static ZNetView _dummyZeroZdoNetView;
 
         /// <summary>
         /// Live client-side visual proxy for a single AI Viking bot (real skinned Player mesh with
@@ -429,7 +431,14 @@ namespace ValheimFlood.Visuals
                 int shoulderVariant = Math.Abs(TeamId) % 5;
                 int shieldVariant = Math.Abs(TeamId) % 4;
 
-                VisEquipment.m_nview = null;
+                ZNetView dummy = EnsureDummyZeroZdoNetView();
+                if (dummy == null)
+                {
+                    return;
+                }
+
+                VisEquipment.m_nViewOverride = dummy;
+                VisEquipment.m_nview = dummy;
                 VisEquipment.m_isPlayer = true;
                 VisEquipment.SetChestItem(chestHash);
                 VisEquipment.SetLegItem(legHash);
@@ -528,68 +537,85 @@ namespace ValheimFlood.Visuals
                 return CreateProceduralFallbackProxy(displayName, teamId, spawnPos, spawnYaw);
             }
 
-            clone.name = $"VF_VikingProxy_{teamId}_{(string.IsNullOrEmpty(displayName) ? "Jarl" : displayName)}";
-            StripCloneInDependencyOrder(clone);
-
-            VisEquipment visEq = clone.GetComponent<VisEquipment>() ?? clone.GetComponentInChildren<VisEquipment>(true);
-            if (visEq != null)
+            try
             {
-                visEq.m_nview = null;
-                visEq.m_isPlayer = true;
-                visEq.SetModel(0);
-                visEq.SetSkinColor(new Vector3(0.92f, 0.78f, 0.68f));
-                visEq.SetHairColor(HairPalette[Math.Abs(teamId + (initial != null ? initial.BotId : 0)) % HairPalette.Length]);
-            }
+                clone.name = $"VF_VikingProxy_{teamId}_{(string.IsNullOrEmpty(displayName) ? "Jarl" : displayName)}";
+                StripCloneInDependencyOrder(clone);
+                Character.s_characters?.RemoveAll(c => c == null);
 
-            Animator animator = clone.GetComponentInChildren<Animator>(true);
-            if (animator != null)
-            {
-                animator.fireEvents = false;
-                animator.applyRootMotion = false;
-                animator.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
-            }
-
-            clone.transform.SetParent(null, false);
-            clone.transform.SetPositionAndRotation(spawnPos, Quaternion.Euler(0f, spawnYaw, 0f));
-            clone.SetActive(true);
-
-            var proxy = new VikingVisualProxy
-            {
-                Root = clone,
-                Animator = animator,
-                VisEquipment = visEq,
-                IsRealPlayerMesh = true,
-                TeamId = teamId,
-                DisplayName = displayName ?? string.Empty
-            };
-
-            if (animator != null)
-            {
-                EnsureAnimatorParams(proxy);
-            }
-
-            if (visEq != null)
-            {
-                if (initial != null)
+                VisEquipment visEq = clone.GetComponent<VisEquipment>() ?? clone.GetComponentInChildren<VisEquipment>(true);
+                if (visEq != null)
                 {
-                    proxy.ApplyEquipment(
-                        initial.WeaponHash,
-                        initial.ChestHash,
-                        initial.LegHash,
-                        initial.HelmetHash,
-                        initial.CapeHash,
-                        initial.ShieldHash,
-                        initial.HairHash,
-                        initial.BeardHash);
+                    ZNetView dummy = EnsureDummyZeroZdoNetView();
+                    visEq.m_nViewOverride = dummy;
+                    visEq.m_nview = dummy;
+                    visEq.m_isPlayer = true;
+                    visEq.SetModel(0);
+                    visEq.SetSkinColor(new Vector3(0.92f, 0.78f, 0.68f));
+                    visEq.SetHairColor(HairPalette[Math.Abs(teamId + (initial != null ? initial.BotId : 0)) % HairPalette.Length]);
                 }
-                else
-                {
-                    visEq.UpdateVisuals();
-                }
-            }
 
-            ActiveProxies.Add(proxy);
-            return proxy;
+                Animator animator = clone.GetComponentInChildren<Animator>(true);
+                if (animator != null)
+                {
+                    animator.fireEvents = false;
+                    animator.applyRootMotion = false;
+                    animator.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
+                }
+
+                clone.transform.SetParent(null, false);
+                clone.transform.SetPositionAndRotation(spawnPos, Quaternion.Euler(0f, spawnYaw, 0f));
+                clone.SetActive(true);
+
+                var proxy = new VikingVisualProxy
+                {
+                    Root = clone,
+                    Animator = animator,
+                    VisEquipment = visEq,
+                    IsRealPlayerMesh = true,
+                    TeamId = teamId,
+                    DisplayName = displayName ?? string.Empty
+                };
+
+                if (animator != null)
+                {
+                    EnsureAnimatorParams(proxy);
+                }
+
+                if (visEq != null)
+                {
+                    if (initial != null)
+                    {
+                        proxy.ApplyEquipment(
+                            initial.WeaponHash,
+                            initial.ChestHash,
+                            initial.LegHash,
+                            initial.HelmetHash,
+                            initial.CapeHash,
+                            initial.ShieldHash,
+                            initial.HairHash,
+                            initial.BeardHash);
+                    }
+                    else
+                    {
+                        visEq.UpdateVisuals();
+                    }
+                }
+
+                ActiveProxies.Add(proxy);
+                return proxy;
+            }
+            catch (Exception ex)
+            {
+                Jotunn.Logger.LogWarning($"[VikingVisualCloneFactory] Failed to initialize skinned Viking proxy '{displayName}': {ex.Message}. Falling back to procedural proxy.");
+                if (clone != null)
+                {
+                    UnityEngine.Object.Destroy(clone);
+                }
+
+                Character.s_characters?.RemoveAll(c => c == null);
+                return CreateProceduralFallbackProxy(displayName, teamId, spawnPos, spawnYaw);
+            }
         }
 
         public static void DisposeAll()
@@ -621,6 +647,14 @@ namespace ValheimFlood.Visuals
                 UnityEngine.Object.Destroy(_stagingHolder);
                 _stagingHolder = null;
             }
+
+            if (_dummyNetViewHolder != null)
+            {
+                UnityEngine.Object.Destroy(_dummyNetViewHolder);
+                _dummyNetViewHolder = null;
+            }
+
+            _dummyZeroZdoNetView = null;
         }
 
         private static void StripCloneInDependencyOrder(GameObject root)
@@ -853,6 +887,38 @@ namespace ValheimFlood.Visuals
             }
 
             return _stagingHolder;
+        }
+
+        private static ZNetView EnsureDummyZeroZdoNetView()
+        {
+            if (_dummyNetViewHolder == null)
+            {
+                _dummyNetViewHolder = new GameObject("VF_ZeroZdoNetViewHolder");
+                _dummyNetViewHolder.SetActive(false);
+                _dummyNetViewHolder.hideFlags = HideFlags.HideAndDontSave;
+                UnityEngine.Object.DontDestroyOnLoad(_dummyNetViewHolder);
+                _dummyZeroZdoNetView = null;
+            }
+            else if (_dummyNetViewHolder.activeSelf)
+            {
+                _dummyNetViewHolder.SetActive(false);
+            }
+
+            if (_dummyZeroZdoNetView == null)
+            {
+                bool prevForceDisable = ZNetView.m_forceDisableInit;
+                ZNetView.m_forceDisableInit = true;
+                try
+                {
+                    _dummyZeroZdoNetView = _dummyNetViewHolder.AddComponent<ZNetView>();
+                }
+                finally
+                {
+                    ZNetView.m_forceDisableInit = prevForceDisable;
+                }
+            }
+
+            return _dummyZeroZdoNetView;
         }
     }
 }

@@ -4,6 +4,7 @@ using HarmonyLib;
 using Jotunn.Managers;
 using Splatform;
 using UnityEngine;
+using ValheimFlood.Arena;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
 using ValheimFlood.Match;
@@ -170,6 +171,12 @@ namespace ValheimFlood.Combat
             // Player / AI raft piece damage routing to RaftStructuralGraph & FloodEconomyEngine.
             if (isRaftPiece)
             {
+                // Protect coastal harbor rafts from wild terrestrial shoreline creatures.
+                if (IsCoastalFloodActive() && IsWildShorelineCreature(hit.GetAttacker()))
+                {
+                    return false;
+                }
+
                 // No combat damage allowed while teams are building.
                 if (FloodBuildAndShopService.IsFloodBuildActive)
                 {
@@ -189,6 +196,14 @@ namespace ValheimFlood.Combat
                 }
 
                 PlayHitVisual(__instance.m_hitEffect, __instance.transform.position, hit.m_point);
+                return false;
+            }
+
+            // Protect untagged vanilla survival Vagon (carts), TombStone, and non-match Ships
+            // near Coastal Harbor / Open-World Coast / naval venues from Flood weapons & catapults.
+            if (IsProtectedSurvivalVehicleOrTombstone(__instance, zdo))
+            {
+                hit.m_damage.Modify(0f);
                 return false;
             }
 
@@ -289,6 +304,14 @@ namespace ValheimFlood.Combat
                 }
 
                 PlayHitVisual(__instance.m_hitEffect, __instance.transform.position, hit.m_point);
+                return false;
+            }
+
+            // Protect untagged vanilla survival Vagon (carts), TombStone, and non-match Ships
+            // from Destructible damage during active Flood matches.
+            if (IsProtectedSurvivalVehicleOrTombstone(__instance, zdo))
+            {
+                hit.m_damage.Modify(0f);
                 return false;
             }
 
@@ -454,7 +477,7 @@ namespace ValheimFlood.Combat
         }
 
         // -----------------------------------------------------------------
-        // 5. Character.Damage(HitData hit)
+        // 5. Character.Damage(HitData hit) & Character.RPC_Damage(long, HitData)
         // -----------------------------------------------------------------
 
         [HarmonyPatch(typeof(Character), nameof(Character.Damage), new[] { typeof(HitData) })]
@@ -466,6 +489,13 @@ namespace ValheimFlood.Combat
                 return true;
             }
 
+            // Protect tamed survival animals (wolves, boars, lox, asksvin, hens) from all match combat.
+            if (IsProtectedTamedAnimal(__instance))
+            {
+                hit.m_damage.Modify(0f);
+                return false;
+            }
+
             if (!(__instance is Player victim))
             {
                 return true;
@@ -475,6 +505,21 @@ namespace ValheimFlood.Combat
             if (AllowWaterHazardDamage)
             {
                 return true;
+            }
+
+            // Block ship-deck ImpactEffect collisions so moving Drakkar/Karve hulls never crush boarded players.
+            if (hit.m_hitType == HitData.HitType.Boat)
+            {
+                hit.m_damage.Modify(0f);
+                return false;
+            }
+
+            // Block non-water damage to players during Lobby and Build preparation phases.
+            FloodPhase currentPhase = FloodStateMachine.CurrentPhase;
+            if (currentPhase == FloodPhase.Lobby || currentPhase == FloodPhase.Build)
+            {
+                hit.m_damage.Modify(0f);
+                return false;
             }
 
             // Always allow environmental fall, drowning, or self-inflicted hazards.
@@ -489,6 +534,13 @@ namespace ValheimFlood.Combat
             if (attacker == null || attacker == victim)
             {
                 return true;
+            }
+
+            // Protect active Coastal Ocean Flood participants from wild terrestrial shoreline MonsterAI.
+            if (IsCoastalFloodActive() && IsWildShorelineCreature(attacker))
+            {
+                hit.m_damage.Modify(0f);
+                return false;
             }
 
             if (attacker is Player attackerPlayer)
@@ -515,6 +567,24 @@ namespace ValheimFlood.Combat
             return true;
         }
 
+        [HarmonyPatch(typeof(Character), nameof(Character.RPC_Damage), new[] { typeof(long), typeof(HitData) })]
+        [HarmonyPrefix]
+        private static bool Character_RPC_Damage_Prefix(Character __instance, long sender, HitData hit)
+        {
+            if (!IsMatchActive || __instance == null || hit == null)
+            {
+                return true;
+            }
+
+            if (IsProtectedTamedAnimal(__instance))
+            {
+                hit.m_damage.Modify(0f);
+                return false;
+            }
+
+            return true;
+        }
+
         // -----------------------------------------------------------------
         // 6. Minimap.UpdateExplore(float dt, Player player)
         // FL-5: Guarantees survival fog-of-war is never polluted during a match
@@ -526,6 +596,167 @@ namespace ValheimFlood.Combat
         private static bool Minimap_UpdateExplore_Prefix()
         {
             return !IsMatchActive;
+        }
+
+        // -----------------------------------------------------------------
+        // 6b. RandEventSystem.UpdateRandomEvent(float dt)
+        // Suppresses vanilla server raids during active Coastal Harbor,
+        // Open-World Coast, Drakkar Wars, and Ragnarok Armada matches.
+        // -----------------------------------------------------------------
+
+        [HarmonyPatch(typeof(RandEventSystem), nameof(RandEventSystem.UpdateRandomEvent), new[] { typeof(float) })]
+        [HarmonyPrefix]
+        private static bool RandEventSystem_UpdateRandomEvent_Prefix(float dt)
+        {
+            if ((IsMatchActive || FloodStateMachine.IsMatchActive) &&
+                ZNet.instance != null &&
+                ZNet.instance.IsServer())
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        // -----------------------------------------------------------------
+        // 7. Wild Shoreline MonsterAI Protection (Coastal Ocean Flood Modes)
+        // Prevents wild coastal mobs from aggroing or harassing active Flood
+        // participants while allowing Overtime Gjalls & Armada enemies intact.
+        // -----------------------------------------------------------------
+
+        [HarmonyPatch(typeof(MonsterAI), nameof(MonsterAI.SetTarget), new[] { typeof(Character) })]
+        [HarmonyPrefix]
+        private static bool MonsterAI_SetTarget_Prefix(MonsterAI __instance, Character attacker)
+        {
+            if (!IsCoastalFloodActive() || __instance == null || !(attacker is Player))
+            {
+                return true;
+            }
+
+            if (IsWildShorelineMonsterAI(__instance) && IsNearActiveCoastalBasin(__instance.transform.position))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(typeof(MonsterAI), nameof(MonsterAI.UpdateAI), new[] { typeof(float) })]
+        [HarmonyPrefix]
+        private static void MonsterAI_UpdateAI_Prefix(MonsterAI __instance)
+        {
+            if (!IsCoastalFloodActive() || __instance == null)
+            {
+                return;
+            }
+
+            if (!IsWildShorelineMonsterAI(__instance) || !IsNearActiveCoastalBasin(__instance.transform.position))
+            {
+                return;
+            }
+
+            if (__instance.m_targetCreature is Player)
+            {
+                __instance.m_targetCreature = null;
+                __instance.SetAlerted(false);
+                __instance.SetHuntPlayer(false);
+            }
+
+            if (__instance.m_targetStatic != null)
+            {
+                __instance.m_targetStatic = null;
+            }
+        }
+
+        private static bool IsCoastalFloodActive()
+        {
+            return IsMatchActive &&
+                   !FloodStateMachine.IsOceanShipMode(ActiveMode) &&
+                   FloodBasinManager.IsCoastalOceanMode;
+        }
+
+        private static bool IsNearActiveCoastalBasin(Vector3 worldPos)
+        {
+            Vector3 origin = FloodBasinManager.BasinOrigin;
+            float dx = worldPos.x - origin.x;
+            float dz = worldPos.z - origin.z;
+            return ((dx * dx) + (dz * dz)) <= (165f * 165f);
+        }
+
+        private static bool IsWildShorelineCreature(Character character)
+        {
+            if (character == null || character is Player)
+            {
+                return false;
+            }
+
+            ZNetView nview = character.m_nview;
+            if (nview != null && nview.IsValid())
+            {
+                ZDO zdo = nview.GetZDO();
+                if (zdo != null &&
+                    (zdo.GetBool(FloodZdoKeys.RoundPiece, false) ||
+                     zdo.GetBool(FloodZdoKeys.OvertimeGjall, false) ||
+                     zdo.GetBool(FloodZdoKeys.ArmadaEnemyTag, false)))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsWildShorelineMonsterAI(MonsterAI ai)
+        {
+            if (ai == null)
+            {
+                return false;
+            }
+
+            return IsWildShorelineCreature(ai.m_character);
+        }
+
+        private static bool IsProtectedTamedAnimal(Character character)
+        {
+            if (character == null || character is Player || !character.IsTamed())
+            {
+                return false;
+            }
+
+            ZNetView nview = character.m_nview;
+            if (nview != null && nview.IsValid())
+            {
+                ZDO zdo = nview.GetZDO();
+                if (zdo != null &&
+                    (zdo.GetBool(FloodZdoKeys.RoundPiece, false) ||
+                     zdo.GetBool(FloodZdoKeys.OvertimeGjall, false) ||
+                     zdo.GetBool(FloodZdoKeys.ArmadaEnemyTag, false)))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsProtectedSurvivalVehicleOrTombstone(Component target, ZDO zdo)
+        {
+            if (target == null)
+            {
+                return false;
+            }
+
+            // Match-spawned ships (vf_ship_team) and match round pieces (vf_round_piece) follow match rules.
+            if (zdo != null &&
+                (zdo.GetInt(FloodZdoKeys.ShipTeam, 0) != 0 ||
+                 zdo.GetBool(FloodZdoKeys.RoundPiece, false)))
+            {
+                return false;
+            }
+
+            return target.GetComponentInParent<Vagon>() != null ||
+                   target.GetComponentInParent<TombStone>() != null ||
+                   target.GetComponentInParent<Ship>() != null;
         }
 
         // -----------------------------------------------------------------

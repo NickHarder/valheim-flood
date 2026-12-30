@@ -20,13 +20,17 @@ namespace ValheimFlood.Arena
     /// </summary>
     public static class FloodBasinManager
     {
+        public const string OpenWorldCoastBasinName = "OpenWorldCoast";
+
         private const string EmbeddedResourcePrefix = "ValheimFlood.Arena.DefaultArenas.";
-        private const float SkyBasinMinAltitudeY = 5400f;
+        private const float SkyBasinMinAltitudeY = CoastalHarborMath.SkyBasinAltitudeThresholdY;
         private const float BuildDeckRelativeY = FloodConstants.BuildDeckY - FloodConstants.BasinFloorY;
         private const float DryWaterRelativeY = FloodConstants.DryWaterY - FloodConstants.BasinFloorY;
         private const float FloodWaterRelativeY = FloodConstants.FloodTargetWaterY - FloodConstants.BasinFloorY;
 
         private static readonly int PlayerPrefabHash = "Player".GetStableHashCode();
+        private static bool _hasActiveBasinOrigin;
+        private static Vector3 _activeBasinOrigin;
 
         public static readonly string[] BuiltInBasinNames =
         {
@@ -62,17 +66,56 @@ namespace ValheimFlood.Arena
         private static GameObject _cornerLanternRoot;
         private static readonly List<Material> CornerLanternFallbackMaterials = new List<Material>();
 
+        private const float BuildBayClutterSweepIntervalSec = 1.0f;
+        private static float _nextBuildBayClutterSweepTime;
+        private static readonly List<GameObject> HiddenBuildBayClutter = new List<GameObject>(32);
+        private static readonly HashSet<int> HiddenBuildBayClutterIds = new HashSet<int>();
+
         public static string CustomBasinsDirectory =>
             Path.Combine(Paths.ConfigPath, "ValheimFlood", "Basins");
 
-        public static Vector3 BasinOrigin => new Vector3(
+        public static Vector3 ConfiguredSkyBasinOrigin => new Vector3(
             FloodConfig.BasinCenterX != null ? FloodConfig.BasinCenterX.Value : FloodConstants.BasinCenterX,
             FloodConfig.BasinFloorY != null ? FloodConfig.BasinFloorY.Value : FloodConstants.BasinFloorY,
             FloodConfig.BasinCenterZ != null ? FloodConfig.BasinCenterZ.Value : FloodConstants.BasinCenterZ);
 
-        public static float DryWaterWorldY => BasinOrigin.y + DryWaterRelativeY;
+        public static Vector3 ActiveBasinOrigin => _hasActiveBasinOrigin ? _activeBasinOrigin : ConfiguredSkyBasinOrigin;
 
-        public static float FloodTargetWorldY => BasinOrigin.y + FloodWaterRelativeY;
+        public static Vector3 BasinOrigin => ActiveBasinOrigin;
+
+        public static bool IsCoastalOceanMode => ActiveBasinOrigin.y < SkyBasinMinAltitudeY;
+
+        public static float BuildDeckWorldY => IsCoastalOceanMode
+            ? CoastalHarborMath.CoastalBuildDeckWorldY
+            : (BasinOrigin.y + BuildDeckRelativeY);
+
+        public static float DryWaterWorldY => IsCoastalOceanMode
+            ? CoastalHarborMath.CoastalDryWaterWorldY
+            : (BasinOrigin.y + DryWaterRelativeY);
+
+        public static float FloodTargetWorldY => IsCoastalOceanMode
+            ? CoastalHarborMath.CoastalFloodTargetWorldY
+            : (BasinOrigin.y + FloodWaterRelativeY);
+
+        public static void SetActiveBasinOrigin(Vector3 origin)
+        {
+            if (CoastalHarborMath.IsValidBasinOrigin(origin.x, origin.y, origin.z))
+            {
+                _activeBasinOrigin = origin;
+                _hasActiveBasinOrigin = true;
+            }
+        }
+
+        public static void ApplySyncedBasinOriginClient(Vector3 origin)
+        {
+            SetActiveBasinOrigin(origin);
+        }
+
+        public static void ResetActiveBasinOrigin()
+        {
+            _hasActiveBasinOrigin = false;
+            _activeBasinOrigin = Vector3.zero;
+        }
 
         public static bool IsSkyBasinActive { get; private set; }
 
@@ -84,7 +127,8 @@ namespace ValheimFlood.Arena
         {
             int slot = ((teamIndex - 1) % 4 + 4) % 4;
             Vector2 offset = BuildBayOffsetsXZ[slot];
-            return BasinOrigin + new Vector3(offset.x, BuildDeckRelativeY, offset.y);
+            Vector3 origin = BasinOrigin;
+            return new Vector3(origin.x + offset.x, BuildDeckWorldY, origin.z + offset.y);
         }
 
         public static bool IsInsideBuildBay(int teamId, Vector3 worldPos)
@@ -106,8 +150,8 @@ namespace ValheimFlood.Arena
         }
 
         /// <summary>
-        /// Allows client-side RPC handlers to mirror whether the Sky Basin is active
-        /// so the EnvMan daylight override applies consistently on remote peers.
+        /// Allows client-side RPC handlers to mirror whether the Flood Basin is active
+        /// so sky daylight overrides / safety floors apply only in SkyBasinFallback mode.
         /// </summary>
         public static void SetSkyBasinActiveClient(bool active, string basinName = "")
         {
@@ -116,12 +160,22 @@ namespace ValheimFlood.Arena
 
             if (active)
             {
-                DynamicWaterController.EnsureBasinSafetyFloor();
+                if (!IsCoastalOceanMode)
+                {
+                    DynamicWaterController.EnsureBasinSafetyFloor();
+                }
+                else
+                {
+                    DynamicWaterController.DestroyBasinSafetyFloor();
+                    _nextBuildBayClutterSweepTime = 0f;
+                }
             }
             else
             {
+                RestoreHiddenBuildBayClutter();
                 ClearBuildBayCornerLanterns();
                 DynamicWaterController.DestroyBasinSafetyFloor();
+                ResetActiveBasinOrigin();
             }
         }
 
@@ -141,9 +195,14 @@ namespace ValheimFlood.Arena
             RemoteCustomBasins.Clear();
         }
 
+        public static string[] GetAvailableBasinNames()
+        {
+            return ListAvailableBasins();
+        }
+
         public static string[] ListAvailableBasins()
         {
-            var result = new List<string>(BuiltInBasinNames.Length + RemoteCustomBasins.Count + 8);
+            var result = new List<string>(BuiltInBasinNames.Length + RemoteCustomBasins.Count + 9);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             for (int i = 0; i < BuiltInBasinNames.Length; i++)
@@ -152,6 +211,11 @@ namespace ValheimFlood.Arena
                 {
                     result.Add(BuiltInBasinNames[i]);
                 }
+            }
+
+            if (seen.Add(OpenWorldCoastBasinName))
+            {
+                result.Add(OpenWorldCoastBasinName);
             }
 
             try
@@ -294,6 +358,14 @@ namespace ValheimFlood.Arena
             }
 
             string trimmed = requestedName.Trim();
+            if (string.Equals(trimmed, OpenWorldCoastBasinName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "here", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "coast", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "openworld", StringComparison.OrdinalIgnoreCase))
+            {
+                return OpenWorldCoastBasinName;
+            }
+
             string[] available = ListAvailableBasins();
             for (int i = 0; i < available.Length; i++)
             {
@@ -359,7 +431,7 @@ namespace ValheimFlood.Arena
                 : null;
 
             float halfExtent = BuildBayHalfExtent;
-            float lanternY = BasinOrigin.y + BuildDeckRelativeY + 0.25f;
+            float lanternY = BuildDeckWorldY + 0.25f;
 
             GameObject stagingHolder = null;
             if (lanternPrefab != null)
@@ -432,31 +504,48 @@ namespace ValheimFlood.Arena
 
         public static bool SpawnBasinServer(string basinName)
         {
+            return SpawnBasinServer(basinName, null);
+        }
+
+        public static bool SpawnBasinServer(string basinName, Vector3? openWorldAnchor)
+        {
             if (ZNet.instance == null || !ZNet.instance.IsServer() || ZNetScene.instance == null)
             {
                 return false;
             }
 
             string resolvedName = ResolveBasinName(basinName);
-            BasinBlueprintData blueprint = LoadBasinBlueprint(resolvedName);
+            bool isOpenWorldCoast = string.Equals(resolvedName, OpenWorldCoastBasinName, StringComparison.OrdinalIgnoreCase);
+            string blueprintName = isOpenWorldCoast ? BuiltInBasinNames[0] : resolvedName;
+
+            BasinBlueprintData blueprint = LoadBasinBlueprint(blueprintName);
             if (blueprint == null)
             {
-                Jotunn.Logger.LogError($"[FloodBasinManager] Blueprint not found for '{resolvedName}'.");
+                Jotunn.Logger.LogError($"[FloodBasinManager] Blueprint not found for '{blueprintName}'.");
                 return false;
             }
 
             if (!BasinBlueprintParser.ValidateBlueprint(blueprint, out List<string> errors))
             {
                 Jotunn.Logger.LogError(
-                    $"[FloodBasinManager] Blueprint '{resolvedName}' failed validation ({errors.Count} error(s)): " +
+                    $"[FloodBasinManager] Blueprint '{blueprintName}' failed validation ({errors.Count} error(s)): " +
                     (errors.Count > 0 ? errors[0] : "Unknown"));
                 return false;
             }
 
-            CleanupAllRoundZdosServer();
+            string placementMode = FloodConfig.GetEffectiveBasinPlacementMode();
+            Vector3 resolvedOrigin = ResolveBasinOriginServer(resolvedName, placementMode, openWorldAnchor, out bool coastalMode);
 
-            Vector3 origin = BasinOrigin;
+            CleanupAllRoundZdosServer();
+            SetActiveBasinOrigin(resolvedOrigin);
+
+            Vector3 origin = ActiveBasinOrigin;
             int spawnedStatic = 0;
+            int spawnedPilings = 0;
+            WorldGenerator wg = coastalMode ? WorldGenerator.instance : null;
+            var pilingColumns = coastalMode
+                ? new Dictionary<long, (Vector3 LowestPos, bool PreferStone)>(64)
+                : null;
 
             for (int i = 0; i < blueprint.Pieces.Count; i++)
             {
@@ -473,6 +562,17 @@ namespace ValheimFlood.Arena
                 }
 
                 Vector3 worldPos = origin + new Vector3(entry.PosX, entry.PosY, entry.PosZ);
+
+                // In OpenWorldCoast mode, avoid burying static perimeter walls inside natural shoreline hills.
+                if (coastalMode && isOpenWorldCoast && wg != null)
+                {
+                    float groundH = wg.GetHeight(worldPos.x, worldPos.z);
+                    if (groundH > worldPos.y + 0.75f)
+                    {
+                        continue;
+                    }
+                }
+
                 Quaternion worldRot = NormalizeOrIdentity(entry.RotX, entry.RotY, entry.RotZ, entry.RotW);
 
                 GameObject go = UnityEngine.Object.Instantiate(prefab, worldPos, worldRot);
@@ -503,7 +603,24 @@ namespace ValheimFlood.Arena
                     }
                 }
 
+                if (coastalMode && pilingColumns != null && ShouldSupportWithCoastalPiling(entry))
+                {
+                    int qx = Mathf.RoundToInt(worldPos.x * 0.5f);
+                    int qz = Mathf.RoundToInt(worldPos.z * 0.5f);
+                    long colKey = ((long)qx << 32) ^ (uint)qz;
+                    bool preferStone = IsStoneLikePrefab(entry.PrefabName);
+                    if (!pilingColumns.TryGetValue(colKey, out var existing) || worldPos.y < existing.LowestPos.y)
+                    {
+                        pilingColumns[colKey] = (worldPos, preferStone);
+                    }
+                }
+
                 spawnedStatic++;
+            }
+
+            if (coastalMode && pilingColumns != null && pilingColumns.Count > 0)
+            {
+                spawnedPilings = SpawnCoastalHarborPilingsServer(pilingColumns);
             }
 
             int spawnedScaffolds = SpawnDryDockScaffoldsServer();
@@ -511,13 +628,161 @@ namespace ValheimFlood.Arena
             IsSkyBasinActive = true;
             ActiveBasinName = resolvedName;
 
-            DynamicWaterController.EnsureBasinSafetyFloor();
+            if (!coastalMode)
+            {
+                DynamicWaterController.EnsureBasinSafetyFloor();
+            }
+            else
+            {
+                DynamicWaterController.DestroyBasinSafetyFloor();
+                _nextBuildBayClutterSweepTime = 0f;
+                SweepBuildBayClutterNow();
+            }
+
             SkyArenaPathfindingPatches.PokeArenaNavMesh(origin);
 
             Jotunn.Logger.LogInfo(
-                $"[FloodBasinManager] Spawned Sky Basin '{resolvedName}' at {origin} " +
-                $"({spawnedStatic} static pieces, {spawnedScaffolds} dry-dock scaffold pieces).");
-            return spawnedStatic > 0;
+                $"[FloodBasinManager] Spawned {(coastalMode ? "Coastal Harbor" : "Sky Basin")} '{resolvedName}' at {origin} " +
+                $"({spawnedStatic} static pieces, {spawnedPilings} seabed pilings, {spawnedScaffolds} dry-dock scaffold pieces).");
+            return spawnedStatic > 0 || spawnedScaffolds > 0;
+        }
+
+        private static Vector3 ResolveBasinOriginServer(
+            string resolvedName,
+            string placementMode,
+            Vector3? openWorldAnchor,
+            out bool coastalMode)
+        {
+            bool requestOpenWorld =
+                string.Equals(resolvedName, OpenWorldCoastBasinName, StringComparison.OrdinalIgnoreCase) ||
+                openWorldAnchor.HasValue ||
+                string.Equals(placementMode, "OpenWorldCoast", StringComparison.OrdinalIgnoreCase);
+
+            if (requestOpenWorld)
+            {
+                Vector3 anchor = openWorldAnchor.HasValue
+                    ? openWorldAnchor.Value
+                    : (!GUIManager.IsHeadless() && Player.m_localPlayer != null
+                        ? Player.m_localPlayer.transform.position
+                        : Vector3.zero);
+
+                if (anchor.sqrMagnitude > 1f &&
+                    OceanLocatorService.TryLocateOpenWorldCoastNear(anchor, out Vector3 nearOrigin))
+                {
+                    coastalMode = true;
+                    return nearOrigin;
+                }
+
+                if (OceanLocatorService.TryLocateCoastalHarborBasin(BuiltInBasinNames[0], out Vector3 fallbackCoast))
+                {
+                    coastalMode = true;
+                    return fallbackCoast;
+                }
+            }
+            else if (string.Equals(placementMode, "SkyBasinFallback", StringComparison.OrdinalIgnoreCase))
+            {
+                coastalMode = false;
+                return ConfiguredSkyBasinOrigin;
+            }
+            else if (OceanLocatorService.TryLocateCoastalHarborBasin(resolvedName, out Vector3 coastalOrigin))
+            {
+                coastalMode = true;
+                return coastalOrigin;
+            }
+
+            coastalMode = false;
+            return ConfiguredSkyBasinOrigin;
+        }
+
+        private static bool ShouldSupportWithCoastalPiling(BlueprintPieceEntry entry)
+        {
+            if (entry == null || string.IsNullOrWhiteSpace(entry.PrefabName))
+            {
+                return false;
+            }
+
+            string lower = entry.PrefabName.ToLowerInvariant();
+            if (lower.Contains("torch") || lower.Contains("brazier") || lower.Contains("lantern") ||
+                lower.Contains("banner") || lower.Contains("gate"))
+            {
+                return false;
+            }
+
+            bool isPerimeter = Mathf.Abs(entry.PosX) >= 28f || Mathf.Abs(entry.PosZ) >= 28f;
+            bool isPierOrTower = lower.Contains("pillar") || lower.Contains("pole") ||
+                                 lower.Contains("wall") || lower.Contains("floor");
+            return isPierOrTower && (isPerimeter || entry.PosY >= 4.0f);
+        }
+
+        private static bool IsStoneLikePrefab(string prefabName)
+        {
+            if (string.IsNullOrWhiteSpace(prefabName))
+            {
+                return false;
+            }
+
+            string lower = prefabName.ToLowerInvariant();
+            return lower.Contains("stone") || lower.Contains("marble") || lower.Contains("grausten") || lower.Contains("iron");
+        }
+
+        private static int SpawnCoastalHarborPilingsServer(Dictionary<long, (Vector3 LowestPos, bool PreferStone)> columns)
+        {
+            GameObject woodPiling = ZNetScene.instance.GetPrefab("wood_pole_log_4")
+                ?? ZNetScene.instance.GetPrefab("wood_pole2")
+                ?? ZNetScene.instance.GetPrefab("stone_pillar");
+            GameObject stonePiling = ZNetScene.instance.GetPrefab("stone_pillar")
+                ?? woodPiling;
+
+            if (woodPiling == null && stonePiling == null)
+            {
+                return 0;
+            }
+
+            int spawned = 0;
+            const float stepY = 4.0f;
+            const float seabedY = CoastalHarborMath.CoastalHarborSeabedY;
+
+            foreach (var kvp in columns)
+            {
+                Vector3 topPos = kvp.Value.LowestPos;
+                if (topPos.y <= seabedY + 0.5f)
+                {
+                    continue;
+                }
+
+                GameObject pilingPrefab = kvp.Value.PreferStone ? (stonePiling ?? woodPiling) : (woodPiling ?? stonePiling);
+                if (pilingPrefab == null)
+                {
+                    continue;
+                }
+
+                for (float py = topPos.y - 2.0f; py >= seabedY; py -= stepY)
+                {
+                    Vector3 pPos = new Vector3(topPos.x, py, topPos.z);
+                    GameObject go = UnityEngine.Object.Instantiate(pilingPrefab, pPos, Quaternion.identity);
+                    if (go == null)
+                    {
+                        continue;
+                    }
+
+                    ConfigureStaticPieceWear(go);
+                    ZNetView znv = go.GetComponent<ZNetView>();
+                    if (znv != null && znv.IsValid())
+                    {
+                        ZDO zdo = znv.GetZDO();
+                        if (zdo != null)
+                        {
+                            zdo.Persistent = false;
+                            zdo.Set(FloodZdoKeys.RoundPiece, true);
+                            zdo.Set(FloodZdoKeys.BasinStatic, true);
+                            TrackedBasinZdoIds.Add(zdo.m_uid);
+                            spawned++;
+                        }
+                    }
+                }
+            }
+
+            return spawned;
         }
 
         public static int DropDockScaffoldsServer()
@@ -582,6 +847,7 @@ namespace ValheimFlood.Arena
             TrackedScaffoldZdoIds.Clear();
             IsSkyBasinActive = false;
             ActiveBasinName = string.Empty;
+            RestoreHiddenBuildBayClutter();
             ClearBuildBayCornerLanterns();
             DynamicWaterController.DestroyBasinSafetyFloor();
 
@@ -652,9 +918,14 @@ namespace ValheimFlood.Arena
         private static int SpawnDryDockScaffoldsServer()
         {
             GameObject floorPrefab = ZNetScene.instance.GetPrefab("wood_floor");
-            GameObject pierPrefab = ZNetScene.instance.GetPrefab("wood_pole2")
-                ?? ZNetScene.instance.GetPrefab("stone_pillar")
-                ?? floorPrefab;
+            GameObject pierPrefab = IsCoastalOceanMode
+                ? (ZNetScene.instance.GetPrefab("wood_pole_log_4")
+                    ?? ZNetScene.instance.GetPrefab("wood_pole2")
+                    ?? ZNetScene.instance.GetPrefab("stone_pillar")
+                    ?? floorPrefab)
+                : (ZNetScene.instance.GetPrefab("wood_pole2")
+                    ?? ZNetScene.instance.GetPrefab("stone_pillar")
+                    ?? floorPrefab);
 
             if (floorPrefab == null)
             {
@@ -662,13 +933,14 @@ namespace ValheimFlood.Arena
             }
 
             int spawned = 0;
+            bool coastal = IsCoastalOceanMode;
 
             for (int bay = 1; bay <= 4; bay++)
             {
                 Vector3 bayCenter = GetBuildBayCenter(bay);
                 float deckY = bayCenter.y - 0.1f;
 
-                // 10m x 10m dry-dock deck (5x5 of 2m wood_floor tiles) centered inside the 17m build bay
+                // 10m x 10m dry-dock slipway deck (5x5 of 2m wood_floor tiles) centered inside the 17m build bay
                 for (int dx = -4; dx <= 4; dx += 2)
                 {
                     for (int dz = -4; dz <= 4; dz += 2)
@@ -681,7 +953,7 @@ namespace ValheimFlood.Arena
                     }
                 }
 
-                // 4 corner vertical cradle legs beneath the dry-dock deck
+                // 4 corner vertical cradle legs beneath the dry-dock deck (extending to Y = 20m seabed in coastal mode)
                 if (pierPrefab != null)
                 {
                     float[] legOffsets = { -4f, 4f };
@@ -689,13 +961,27 @@ namespace ValheimFlood.Arena
                     {
                         for (int iz = 0; iz < legOffsets.Length; iz++)
                         {
-                            Vector3 legPos = new Vector3(
-                                bayCenter.x + legOffsets[ix],
-                                bayCenter.y - 2.6f,
-                                bayCenter.z + legOffsets[iz]);
-                            if (SpawnScaffoldPiece(pierPrefab, legPos, Quaternion.identity))
+                            if (coastal)
                             {
-                                spawned++;
+                                for (float ly = bayCenter.y - 2.0f; ly >= CoastalHarborMath.CoastalHarborSeabedY; ly -= 4.0f)
+                                {
+                                    Vector3 legPos = new Vector3(bayCenter.x + legOffsets[ix], ly, bayCenter.z + legOffsets[iz]);
+                                    if (SpawnScaffoldPiece(pierPrefab, legPos, Quaternion.identity))
+                                    {
+                                        spawned++;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                Vector3 legPos = new Vector3(
+                                    bayCenter.x + legOffsets[ix],
+                                    bayCenter.y - 2.6f,
+                                    bayCenter.z + legOffsets[iz]);
+                                if (SpawnScaffoldPiece(pierPrefab, legPos, Quaternion.identity))
+                                {
+                                    spawned++;
+                                }
                             }
                         }
                     }
@@ -805,6 +1091,12 @@ namespace ValheimFlood.Arena
 
         private static void StripVisualLanternComponents(GameObject root)
         {
+            DestroyComponentsImmediate<EffectArea>(root);
+            DestroyComponentsImmediate<RandomMaterialValues>(root);
+            DestroyComponentsImmediate<Fireplace>(root);
+            DestroyComponentsImmediate<SmokeSpawner>(root);
+            DestroyComponentsImmediate<MaterialVariation>(root);
+            DestroyComponentsImmediate<StaticPhysics>(root);
             DestroyComponentsImmediate<ZSyncTransform>(root);
             DestroyComponentsImmediate<WearNTear>(root);
             DestroyComponentsImmediate<Piece>(root);
@@ -1000,6 +1292,150 @@ namespace ValheimFlood.Arena
             return new Quaternion(x * inv, y * inv, z * inv, w * inv);
         }
 
+        public static void TickBuildBayClutterSweep()
+        {
+            if (!IsSkyBasinActive || !IsCoastalOceanMode)
+            {
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            if (now < _nextBuildBayClutterSweepTime)
+            {
+                return;
+            }
+
+            _nextBuildBayClutterSweepTime = now + BuildBayClutterSweepIntervalSec;
+            SweepBuildBayClutterNow();
+        }
+
+        public static void RestoreHiddenBuildBayClutter()
+        {
+            for (int i = 0; i < HiddenBuildBayClutter.Count; i++)
+            {
+                GameObject go = HiddenBuildBayClutter[i];
+                if (go != null)
+                {
+                    go.SetActive(true);
+                }
+            }
+
+            HiddenBuildBayClutter.Clear();
+            HiddenBuildBayClutterIds.Clear();
+            _nextBuildBayClutterSweepTime = 0f;
+        }
+
+        private static void SweepBuildBayClutterNow()
+        {
+            if (!IsSkyBasinActive || !IsCoastalOceanMode)
+            {
+                return;
+            }
+
+            Vector3 origin = ActiveBasinOrigin;
+            HideBuildBayClutterComponents<TreeBase>(origin);
+            HideBuildBayClutterComponents<TreeLog>(origin);
+            HideBuildBayClutterComponents<MineRock>(origin);
+            HideBuildBayClutterComponents<MineRock5>(origin);
+        }
+
+        private static void HideBuildBayClutterComponents<T>(Vector3 origin) where T : Component
+        {
+            T[] items = UnityEngine.Object.FindObjectsByType<T>(FindObjectsSortMode.None);
+            if (items == null || items.Length == 0)
+            {
+                return;
+            }
+
+            float minY = origin.y - 12f;
+            float maxY = origin.y + 45f;
+
+            for (int i = 0; i < items.Length; i++)
+            {
+                T comp = items[i];
+                if (comp == null)
+                {
+                    continue;
+                }
+
+                GameObject go = comp.gameObject;
+                if (go == null || !go.activeSelf)
+                {
+                    continue;
+                }
+
+                Vector3 pos = go.transform.position;
+                if (pos.y < minY || pos.y > maxY)
+                {
+                    continue;
+                }
+
+                if (!CoastalHarborMath.IsInsideAnyBuildBayClutterBounds(origin.x, origin.z, pos.x, pos.z))
+                {
+                    continue;
+                }
+
+                if (IsTaggedFloodObject(go))
+                {
+                    continue;
+                }
+
+                if (HiddenBuildBayClutterIds.Add(go.GetInstanceID()))
+                {
+                    go.SetActive(false);
+                    HiddenBuildBayClutter.Add(go);
+                }
+            }
+        }
+
+        private static bool IsTaggedFloodObject(GameObject go)
+        {
+            if (go == null)
+            {
+                return false;
+            }
+
+            ZNetView nview = go.GetComponentInParent<ZNetView>();
+            if (nview == null || !nview.IsValid())
+            {
+                return false;
+            }
+
+            ZDO zdo = nview.GetZDO();
+            if (zdo == null || !zdo.IsValid())
+            {
+                return false;
+            }
+
+            return IsFloodProtectedZdo(zdo) || zdo.GetBool(FloodZdoKeys.ArmadaEnemyTag, false);
+        }
+
+        internal static void DestroyZdoAndDetachInstance(ZDO zdo, long sessionId)
+        {
+            if (zdo == null || !zdo.IsValid() || ZDOMan.instance == null)
+            {
+                return;
+            }
+
+            if (!zdo.IsOwner())
+            {
+                zdo.SetOwner(sessionId);
+            }
+
+            ZNetScene netScene = ZNetScene.instance;
+            if (netScene != null && netScene.m_instances != null &&
+                netScene.m_instances.TryGetValue(zdo, out ZNetView nv))
+            {
+                netScene.m_instances.Remove(zdo);
+                if (nv != null)
+                {
+                    UnityEngine.Object.Destroy(nv.gameObject);
+                }
+            }
+
+            ZDOMan.instance.DestroyZDO(zdo);
+        }
+
         private static int DestroyZdosWithOwnershipClaim(List<ZDO> zdos)
         {
             if (zdos == null || zdos.Count == 0 || ZDOMan.instance == null)
@@ -1018,12 +1454,7 @@ namespace ValheimFlood.Arena
                     continue;
                 }
 
-                if (!zdo.IsOwner())
-                {
-                    zdo.SetOwner(sessionId);
-                }
-
-                ZDOMan.instance.DestroyZDO(zdo);
+                DestroyZdoAndDetachInstance(zdo, sessionId);
                 count++;
             }
 
@@ -1090,13 +1521,34 @@ namespace ValheimFlood.Arena
         private static class FloodArenaZNetScenePinPatch
         {
             private const float ArenaProtectRadiusSq = 220f * 220f;
+            private static readonly List<ZDO> StaleNullInstanceKeys = new List<ZDO>(32);
 
             [HarmonyPrefix]
             private static void Prefix(ZNetScene __instance, List<ZDO> currentNearObjects, List<ZDO> currentDistantObjects)
             {
+                if (__instance == null || __instance.m_instances == null)
+                {
+                    return;
+                }
+
+                // Defensively purge any kv.Value == null entries before ZNetScene.RemoveObjects iterates m_instances.
+                StaleNullInstanceKeys.Clear();
+                foreach (KeyValuePair<ZDO, ZNetView> kvp in __instance.m_instances)
+                {
+                    if (kvp.Value == null && kvp.Key != null)
+                    {
+                        StaleNullInstanceKeys.Add(kvp.Key);
+                    }
+                }
+
+                for (int i = 0; i < StaleNullInstanceKeys.Count; i++)
+                {
+                    __instance.m_instances.Remove(StaleNullInstanceKeys[i]);
+                }
+
+                StaleNullInstanceKeys.Clear();
+
                 if (!FloodStateMachine.IsMatchActive ||
-                    __instance == null ||
-                    __instance.m_instances == null ||
                     ZNet.instance == null ||
                     !ZNet.instance.IsServer())
                 {

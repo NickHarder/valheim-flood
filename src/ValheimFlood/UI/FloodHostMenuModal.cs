@@ -1,6 +1,7 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using Jotunn.Managers;
 using UnityEngine;
 using ValheimFlood.Arena;
@@ -26,6 +27,7 @@ namespace ValheimFlood.UI
         private static readonly GUILayoutOption[] OptScrollExpand = { GUILayout.ExpandHeight(true) };
         private static readonly GUILayoutOption[] OptModeButton = { GUILayout.Height(32f) };
         private static readonly GUILayoutOption[] OptBasinButton = { GUILayout.Height(30f) };
+        private static readonly GUILayoutOption[] OptCoastActionButton = { GUILayout.Height(30f) };
         private static readonly GUILayoutOption[] OptStepBtn26 = { GUILayout.Width(34f), GUILayout.Height(26f) };
         private static readonly GUILayoutOption[] OptStepBtn24 = { GUILayout.Width(34f), GUILayout.Height(24f) };
         private static readonly GUILayoutOption[] OptStepBtn28 = { GUILayout.Width(34f), GUILayout.Height(28f) };
@@ -282,12 +284,13 @@ namespace ValheimFlood.UI
 
             // Section 2: Arena / Ship Class, Capture Nearby Harbor, & AI Bots
             bool isWarshipMode = _selectedMode == FloodGameMode.DrakkarWars || _selectedMode == FloodGameMode.RagnarokArmada;
+            bool otherModActive = FloodCrossModMutex.IsOtherModActive(out _);
             GUILayout.BeginVertical(_sectionStyle, OptNone);
             if (isWarshipMode)
             {
                 string shipHeader = _selectedMode == FloodGameMode.RagnarokArmada
-                    ? "<color=#FFD466><b>2. CO-OP FLAGSHIP CLASS (NW Deep Ocean — 5-Wave Ragnarok Armada)</b></color>"
-                    : "<color=#FFD466><b>2. WARSHIP CLASS (NW Deep Ocean)</b></color>";
+                    ? "<color=#FFD466><b>2. CO-OP FLAGSHIP CLASS — SCENIC COASTAL FJORDS &amp; DEEP OCEAN (5-Wave Ragnarok Armada)</b></color>"
+                    : "<color=#FFD466><b>2. WARSHIP CLASS — SCENIC COASTAL FJORDS &amp; DEEP OCEAN</b></color>";
                 GUILayout.Label(shipHeader, _headerStyle, OptNone);
                 GUILayout.Space(4f);
                 GUILayout.BeginHorizontal(OptNone);
@@ -297,8 +300,45 @@ namespace ValheimFlood.UI
             }
             else
             {
-                GUILayout.Label("<color=#FFD466><b>2. SKY BASIN ARENA (-4096, 5600, 4096) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>", _headerStyle, OptNone);
+                string placementMode = FloodConfig.GetEffectiveBasinPlacementMode();
+                string arenaHeader = BuildCoastalHarborSectionHeader(placementMode);
+                GUILayout.Label(arenaHeader, _headerStyle, OptNone);
                 GUILayout.Space(4f);
+
+                // 1-click Coastal / Open-World Coast controls
+                GUILayout.BeginHorizontal(OptNone);
+                bool prevPlayHereEnabled = GUI.enabled;
+                GUI.enabled = !otherModActive;
+                if (GUILayout.Button("Play Right Here (Nearby Coast)", _btnStartStyle, OptCoastActionButton))
+                {
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
+                    Vector3 localPos = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
+                    string anchorArg = localPos.sqrMagnitude > 1f
+                        ? string.Format(CultureInfo.InvariantCulture, "{0:F1},{1:F1},{2:F1}", localPos.x, localPos.y, localPos.z)
+                        : string.Empty;
+                    DispatchHostCommand("here", _selectedMode.ToString(), anchorArg);
+                    SetFeedback("Launching OpenWorldCoast match near your shoreline...", true);
+                    Close();
+                }
+                GUI.enabled = prevPlayHereEnabled;
+
+                GUILayout.Space(6f);
+
+                if (GUILayout.Button($"Placement: {placementMode}", _btnSelectedStyle, OptCoastActionButton))
+                {
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
+                    string nextPlacement = CycleBasinPlacementMode(placementMode);
+                    if (FloodConfig.BasinPlacementMode != null)
+                    {
+                        FloodConfig.BasinPlacementMode.Value = nextPlacement;
+                    }
+
+                    DispatchHostCommand("placement", nextPlacement, string.Empty);
+                    SetFeedback($"Basin placement set to {nextPlacement}.", true);
+                }
+                GUILayout.EndHorizontal();
+
+                GUILayout.Space(5f);
                 DrawBasinPickerGrid();
 
                 GUILayout.Space(8f);
@@ -444,7 +484,6 @@ namespace ValheimFlood.UI
             GUILayout.Space(8f);
 
             // Primary Action Footer
-            bool otherModActive = FloodCrossModMutex.IsOtherModActive(out _);
             GUILayout.BeginHorizontal(OptNone);
 
             GUI.enabled = !otherModActive;
@@ -510,12 +549,42 @@ namespace ValheimFlood.UI
             }
         }
 
+        private static string BuildCoastalHarborSectionHeader(string placementMode)
+        {
+            if (string.Equals(placementMode, "OpenWorldCoast", StringComparison.OrdinalIgnoreCase))
+            {
+                return "<color=#FFD466><b>2. COASTAL OCEAN HARBORS &amp; SCENIC FJORDS (OpenWorldCoast: Nearby Shoreline) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>";
+            }
+
+            if (string.Equals(placementMode, "SkyBasinFallback", StringComparison.OrdinalIgnoreCase))
+            {
+                return "<color=#FFD466><b>2. COASTAL OCEAN HARBORS &amp; SCENIC FJORDS (SkyBasinFallback Y=5600m) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>";
+            }
+
+            return "<color=#FFD466><b>2. COASTAL OCEAN HARBORS &amp; SCENIC FJORDS (Real Y=30m Ocean) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>";
+        }
+
+        private static string CycleBasinPlacementMode(string currentMode)
+        {
+            if (string.Equals(currentMode, "CoastalOcean", StringComparison.OrdinalIgnoreCase))
+            {
+                return "OpenWorldCoast";
+            }
+
+            if (string.Equals(currentMode, "OpenWorldCoast", StringComparison.OrdinalIgnoreCase))
+            {
+                return "SkyBasinFallback";
+            }
+
+            return "CoastalOcean";
+        }
+
         private static void DrawCaptureNearbyHarborRow()
         {
             bool isRemoteClient = ZNet.instance != null && !ZNet.instance.IsServer();
             string headerText = isRemoteClient
-                ? "<color=#9CE0FF><b>Capture Nearby Harbor (Custom Sky Basin)</b></color>  <color=#FFBE55>(Host / Server only)</color>"
-                : "<color=#9CE0FF><b>Capture Nearby Harbor (Custom Sky Basin)</b></color>";
+                ? "<color=#9CE0FF><b>Capture Nearby Harbor (Custom Coastal Blueprint)</b></color>  <color=#FFBE55>(Host / Server only)</color>"
+                : "<color=#9CE0FF><b>Capture Nearby Harbor (Custom Coastal Blueprint)</b></color>";
             GUILayout.Label(headerText, _subStyle, OptNone);
             GUILayout.Space(2f);
 

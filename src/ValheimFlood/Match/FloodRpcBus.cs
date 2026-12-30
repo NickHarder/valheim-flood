@@ -304,6 +304,12 @@ namespace ValheimFlood.Match
             pkg.Write(readyCount);
             pkg.Write(livingHumanCount);
 
+            // v1.2.0 backward-safe dynamic Coastal Harbor / ActiveBasinOrigin trailing fields
+            Vector3 basinOrigin = FloodBasinManager.ActiveBasinOrigin;
+            pkg.Write(basinOrigin.x);
+            pkg.Write(basinOrigin.y);
+            pkg.Write(basinOrigin.z);
+
             InvokeBroadcast(FloodRpcNames.MatchState, pkg);
         }
 
@@ -345,6 +351,12 @@ namespace ValheimFlood.Match
             pkg.Write(targetWaterY);
             pkg.Write(riseRate);
             pkg.Write(isFloodActive);
+
+            // v1.2.0 backward-safe dynamic Coastal Harbor / ActiveBasinOrigin trailing fields
+            Vector3 basinOrigin = FloodBasinManager.ActiveBasinOrigin;
+            pkg.Write(basinOrigin.x);
+            pkg.Write(basinOrigin.y);
+            pkg.Write(basinOrigin.z);
 
             InvokeBroadcast(FloodRpcNames.WaterState, pkg);
         }
@@ -1075,6 +1087,20 @@ namespace ValheimFlood.Match
                     snapshot.LivingHumanCount = pkg.ReadInt();
                 }
 
+                if (pkg.GetPos() + 12 <= pkg.Size())
+                {
+                    float ox = pkg.ReadSingle();
+                    float oy = pkg.ReadSingle();
+                    float oz = pkg.ReadSingle();
+                    if (CoastalHarborMath.IsValidBasinOrigin(ox, oy, oz))
+                    {
+                        snapshot.BasinOriginX = ox;
+                        snapshot.BasinOriginY = oy;
+                        snapshot.BasinOriginZ = oz;
+                        snapshot.HasBasinOrigin = true;
+                    }
+                }
+
                 OnMatchStateSnapshotClient?.Invoke(snapshot);
 
                 FloodStateMachine.ApplySyncedMatchState(
@@ -1106,6 +1132,17 @@ namespace ValheimFlood.Match
                 float targetY = pkg.ReadSingle();
                 float riseRate = pkg.ReadSingle();
                 bool isFloodActive = pkg.ReadBool();
+
+                if (pkg.GetPos() + 12 <= pkg.Size())
+                {
+                    float originX = pkg.ReadSingle();
+                    float originY = pkg.ReadSingle();
+                    float originZ = pkg.ReadSingle();
+                    if (CoastalHarborMath.IsValidBasinOrigin(originX, originY, originZ))
+                    {
+                        FloodBasinManager.ApplySyncedBasinOriginClient(new Vector3(originX, originY, originZ));
+                    }
+                }
 
                 DynamicWaterController.ApplySyncedWaterState(currentY, targetY, riseRate, isFloodActive);
             }
@@ -1452,6 +1489,7 @@ namespace ValheimFlood.Match
 
         private static void RPC_BalanceSync(long sender, ZPackage pkg)
         {
+            if (ZNet.instance != null && ZNet.instance.IsServer()) return;
             if (!IsFromAuthoritativeServer(sender)) return;
             if (pkg == null)
             {

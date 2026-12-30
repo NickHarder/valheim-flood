@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using HarmonyLib;
+using Splatform;
 using UnityEngine;
 
 namespace ValheimFlood.Combat
@@ -13,14 +14,18 @@ namespace ValheimFlood.Combat
     /// Crash-safe pre-match character snapshot and profile-save sandbox for ValheimFlood.
     /// Captures position, rotation, inventory, health, stamina, eitr, foods, and status effects;
     /// persists a crash-recovery JSON to BepInEx/config/ValheimFlood/Snapshots/;
-    /// and blocks Game.SavePlayerProfile(bool, bool), Skills.OnDeath(), and Player.CreateTombStone()
-    /// while SuppressProfileSave or HasActiveSnapshot is active.
+    /// and blocks Game.SavePlayerProfile(bool, bool), Minimap.AddPin (Death),
+    /// PlayerProfile.SetDeathPoint(Vector3), Skills.OnDeath(), Skills.Clear(), and
+    /// Player.CreateTombStone() while a match or snapshot sandbox is active.
     /// </summary>
     [HarmonyPatch]
     public static class CharacterSnapshotService
     {
         private const float SkyArenaFallbackAltitudeY = 5400f;
         private static readonly long MaxRecoverySnapshotAgeTicks = TimeSpan.FromHours(24).Ticks;
+        private static readonly int WetStatusHash = "Wet".GetStableHashCode();
+        private static readonly int ColdStatusHash = "Cold".GetStableHashCode();
+        private static readonly int FreezingStatusHash = "Freezing".GetStableHashCode();
 
         public struct SavedStatusEffect
         {
@@ -72,6 +77,31 @@ namespace ValheimFlood.Combat
 
         public static bool HasActiveSnapshot { get; private set; }
         public static bool SuppressProfileSave { get; set; }
+
+        private static bool IsSurvivalShieldActive =>
+            FloodDamageFirewall.IsMatchActive || HasActiveSnapshot || SuppressProfileSave;
+
+        /// <summary>
+        /// Clears lingering survival weather debuffs ("Wet", "Cold", "Freezing") on round
+        /// build/prep spawn while pre-match status effects remain preserved in the snapshot.
+        /// </summary>
+        public static void ClearSurvivalWeatherDebuffs(Player player)
+        {
+            if (player == null)
+            {
+                return;
+            }
+
+            SEMan seman = player.GetSEMan();
+            if (seman == null)
+            {
+                return;
+            }
+
+            seman.RemoveStatusEffect(WetStatusHash, true);
+            seman.RemoveStatusEffect(ColdStatusHash, true);
+            seman.RemoveStatusEffect(FreezingStatusHash, true);
+        }
 
         private static string SnapshotsDirectory =>
             Path.Combine(BepInEx.Paths.ConfigPath, "ValheimFlood", "Snapshots");
@@ -351,11 +381,60 @@ namespace ValheimFlood.Combat
             return true;
         }
 
+        [HarmonyPatch(
+            typeof(Minimap),
+            nameof(Minimap.AddPin),
+            new[]
+            {
+                typeof(Vector3),
+                typeof(Minimap.PinType),
+                typeof(string),
+                typeof(bool),
+                typeof(bool),
+                typeof(long),
+                typeof(PlatformUserID)
+            })]
+        [HarmonyPrefix]
+        private static bool Minimap_AddPin_Prefix(Minimap.PinType type, ref Minimap.PinData __result)
+        {
+            if (type == Minimap.PinType.Death && IsSurvivalShieldActive)
+            {
+                __result = null;
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(typeof(PlayerProfile), nameof(PlayerProfile.SetDeathPoint), new[] { typeof(Vector3) })]
+        [HarmonyPrefix]
+        private static bool PlayerProfile_SetDeathPoint_Prefix(Vector3 point)
+        {
+            if (IsSurvivalShieldActive)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
         [HarmonyPatch(typeof(Skills), nameof(Skills.OnDeath), new Type[0])]
         [HarmonyPrefix]
         private static bool Skills_OnDeath_Prefix()
         {
-            if (SuppressProfileSave || HasActiveSnapshot)
+            if (IsSurvivalShieldActive)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(typeof(Skills), nameof(Skills.Clear), new Type[0])]
+        [HarmonyPrefix]
+        private static bool Skills_Clear_Prefix()
+        {
+            if (IsSurvivalShieldActive)
             {
                 return false;
             }
@@ -367,7 +446,7 @@ namespace ValheimFlood.Combat
         [HarmonyPrefix]
         private static bool Player_CreateTombStone_Prefix()
         {
-            if (SuppressProfileSave || HasActiveSnapshot)
+            if (IsSurvivalShieldActive)
             {
                 return false;
             }
@@ -615,12 +694,25 @@ namespace ValheimFlood.Combat
             player.m_teleportCooldown = 10f;
             player.m_maxAirAltitude = pos.y;
 
-            if (player.m_body != null && !player.m_body.isKinematic)
+            player.transform.SetPositionAndRotation(pos, rot);
+            if (player.m_body != null)
             {
-                player.m_body.linearVelocity = Vector3.zero;
+                player.m_body.position = pos;
+                player.m_body.rotation = rot;
+                if (!player.m_body.isKinematic)
+                {
+                    player.m_body.linearVelocity = Vector3.zero;
+                    player.m_body.angularVelocity = Vector3.zero;
+                }
             }
 
-            player.transform.SetPositionAndRotation(pos, rot);
+            Physics.SyncTransforms();
+
+            ZDO playerZdo = player.m_nview != null ? player.m_nview.GetZDO() : null;
+            if (playerZdo != null)
+            {
+                playerZdo.SetPosition(pos);
+            }
 
             if (player == Player.m_localPlayer && ZNet.instance != null)
             {

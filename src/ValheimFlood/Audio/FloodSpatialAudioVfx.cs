@@ -701,6 +701,12 @@ namespace ValheimFlood.Audio
         private static void StripNetworkPieceAndPhysicsComponents(GameObject root)
         {
             // Strip dependents before ZNetView/Rigidbody so Unity never blocks removal.
+            DestroyComponentsInChildren<EffectArea>(root);
+            DestroyComponentsInChildren<RandomMaterialValues>(root);
+            DestroyComponentsInChildren<Fireplace>(root);
+            DestroyComponentsInChildren<SmokeSpawner>(root);
+            DestroyComponentsInChildren<MaterialVariation>(root);
+            DestroyComponentsInChildren<StaticPhysics>(root);
             DestroyComponentsInChildren<WearNTear>(root);
             DestroyComponentsInChildren<Piece>(root);
             DestroyComponentsInChildren<ZSyncTransform>(root);

@@ -346,6 +346,10 @@ namespace ValheimFlood.Core
         public float BlueDeckSpawnZ { get; set; }
         public int ReadyCount { get; set; }
         public int LivingHumanCount { get; set; }
+        public float BasinOriginX { get; set; }
+        public float BasinOriginY { get; set; }
+        public float BasinOriginZ { get; set; }
+        public bool HasBasinOrigin { get; set; }
     }
 
     public sealed class ShipZoneSync
@@ -877,6 +881,451 @@ namespace ValheimFlood.Core
             }
 
             return true;
+        }
+    }
+
+    [Flags]
+    public enum CoastalBiomeKind
+    {
+        None = 0,
+        Meadows = 1 << 0,
+        Swamp = 1 << 1,
+        Mountain = 1 << 2,
+        BlackForest = 1 << 3,
+        Plains = 1 << 4,
+        AshLands = 1 << 5,
+        DeepNorth = 1 << 6,
+        Ocean = 1 << 7,
+        Mistlands = 1 << 8
+    }
+
+    /// <summary>
+    /// Pure-C# math, scoring, slipway launch curve, and wire-compatibility helpers shared between
+    /// ValheimFlood runtime systems (OceanLocatorService, FloodBasinManager, DynamicWaterController,
+    /// FloodRpcBus) and net8.0 xUnit tests.
+    /// </summary>
+    public static class CoastalHarborMath
+    {
+        public const float SkyBasinAltitudeThresholdY = 5400f;
+
+        // Real-ocean coastal harbor vertical geometry (Y = 30.0m Valheim sea level)
+        public const float CoastalBasinOriginY = FloodConstants.SeaLevelY - 4.5f; // 25.5f
+        public const float CoastalBuildDeckWorldY = 32.2f;
+        public const float CoastalRaftLaunchTargetWorldY = 30.65f;
+        public const float CoastalSlipwayLaunchDropMeters = CoastalBuildDeckWorldY - CoastalRaftLaunchTargetWorldY; // 1.55f
+        public const float CoastalSlipwayLaunchDurationSec = 2.2f;
+        public const float CoastalDryWaterWorldY = 29.4f;
+        public const float CoastalFloodTargetWorldY = FloodConstants.SeaLevelY + 0.78f; // 30.78f
+        public const float CoastalOvertimeMaxSurgeMeters = 3.2f;
+        public const float CoastalHarborSeabedY = 20.0f;
+
+        // Coastal harbor candidate thresholds (NW quadrant X in [-5800, -2200], Z in [2200, 5800])
+        public const float HarborScanMinX = -5800f;
+        public const float HarborScanMaxX = -2200f;
+        public const float HarborScanMinZ = 2200f;
+        public const float HarborScanMaxZ = 5800f;
+        public const float HarborBayWaterMaxHeight = 28.8f;
+        public const float HarborShorelineMinHeight = 31.5f;
+        public const float HarborShorelineMinRadius = 45f;
+        public const float HarborShorelineMaxRadius = 130f;
+        public const int HarborMinShorelineSectors = 3;
+        public const float OpenWorldCoastMaxRadius = 160f;
+        public const float BuildBayCenterOffsetXZ = 22.0f;
+        public const float BuildBayClutterHalfExtentMeters = 5.0f;
+
+        // Scenic fjord / archipelago sound thresholds for DrakkarWars & RagnarokArmada
+        public const float ScenicFjordNavigableRadius = 125f;
+        public const float ScenicFjordInnerMaxHeight = 15.0f;
+        public const float ScenicFjordOuterMinRadius = 160f;
+        public const float ScenicFjordOuterMaxRadius = 320f;
+        public const float ScenicFjordLandMinHeight = 33.0f;
+        public const int ScenicFjordMinLandSectors = 3;
+
+        public const float MaxValidWorldCoordAbs = 15000f;
+        public const float MinValidOriginY = -200f;
+        public const float MaxValidOriginY = 12000f;
+
+        public static CoastalBiomeKind GetPreferredBiomesForBasin(string basinName)
+        {
+            if (string.IsNullOrWhiteSpace(basinName))
+            {
+                return CoastalBiomeKind.Meadows;
+            }
+
+            string clean = basinName.Trim();
+            if (string.Equals(clean, "MeadhallBasin", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "MeadowsBay", StringComparison.OrdinalIgnoreCase))
+            {
+                return CoastalBiomeKind.Meadows;
+            }
+
+            if (string.Equals(clean, "DvergrAtoll", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "BlackForestFjord", StringComparison.OrdinalIgnoreCase))
+            {
+                return CoastalBiomeKind.BlackForest | CoastalBiomeKind.Mistlands;
+            }
+
+            if (string.Equals(clean, "PlainsFulingLagoon", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "FulingLagoon", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "PlainsLagoon", StringComparison.OrdinalIgnoreCase))
+            {
+                return CoastalBiomeKind.Plains;
+            }
+
+            if (string.Equals(clean, "SunkenSwampCrypts", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "SwampCrypts", StringComparison.OrdinalIgnoreCase))
+            {
+                return CoastalBiomeKind.Swamp;
+            }
+
+            if (string.Equals(clean, "DeepNorthIceFjord", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "DeepNorth", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "IceFjord", StringComparison.OrdinalIgnoreCase))
+            {
+                return CoastalBiomeKind.Mountain | CoastalBiomeKind.DeepNorth;
+            }
+
+            if (string.Equals(clean, "AshlandsCaldera", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "Ashlands", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "Caldera", StringComparison.OrdinalIgnoreCase))
+            {
+                return CoastalBiomeKind.AshLands | CoastalBiomeKind.Plains;
+            }
+
+            return CoastalBiomeKind.Meadows | CoastalBiomeKind.BlackForest | CoastalBiomeKind.Plains;
+        }
+
+        /// <summary>
+        /// Scores a Coastal Harbor candidate in Flood's NW quadrant.
+        /// Returns float.NegativeInfinity if center or any of the 4 build-bay centers (±22, ±22)
+        /// fail the real-ocean water clearance check (&lt; 28.8m).
+        /// </summary>
+        public static float EvaluateCoastalHarborCandidate(
+            float centerHeight,
+            IReadOnlyList<float> bayHeights,
+            IReadOnlyList<float> sectorMaxHeights,
+            IReadOnlyList<CoastalBiomeKind> sectorBiomes,
+            string basinName,
+            out bool isPrimaryCove,
+            out int landSectorCount,
+            out int matchingBiomeSectors)
+        {
+            isPrimaryCove = false;
+            landSectorCount = 0;
+            matchingBiomeSectors = 0;
+
+            if (!IsFinite(centerHeight) || centerHeight >= HarborBayWaterMaxHeight)
+            {
+                return float.NegativeInfinity;
+            }
+
+            if (bayHeights == null || bayHeights.Count < 4)
+            {
+                return float.NegativeInfinity;
+            }
+
+            float bayHeightSum = 0f;
+            for (int i = 0; i < 4; i++)
+            {
+                float bh = bayHeights[i];
+                if (!IsFinite(bh) || bh >= HarborBayWaterMaxHeight)
+                {
+                    return float.NegativeInfinity;
+                }
+
+                bayHeightSum += bh;
+            }
+
+            CoastalBiomeKind preferred = GetPreferredBiomesForBasin(basinName);
+            int totalSectors = sectorMaxHeights != null ? sectorMaxHeights.Count : 0;
+            float scenicHillBonus = 0f;
+
+            for (int i = 0; i < totalSectors; i++)
+            {
+                float h = sectorMaxHeights[i];
+                if (!IsFinite(h) || h < HarborShorelineMinHeight)
+                {
+                    continue;
+                }
+
+                landSectorCount++;
+                if (h >= 34.0f)
+                {
+                    scenicHillBonus += Math.Min(45f, (h - 31.5f) * 4.5f);
+                }
+
+                if (sectorBiomes != null && i < sectorBiomes.Count)
+                {
+                    CoastalBiomeKind b = sectorBiomes[i];
+                    if (b != CoastalBiomeKind.None && (preferred & b) != 0)
+                    {
+                        matchingBiomeSectors++;
+                    }
+                }
+            }
+
+            // Ideal sheltered harbor depth: bays ~3m..12m below sea level (height ~18..27m)
+            float avgBayHeight = bayHeightSum * 0.25f;
+            float depthBelowSea = FloodConstants.SeaLevelY - avgBayHeight;
+            float depthScore = depthBelowSea >= 2.0f && depthBelowSea <= 14.0f
+                ? 60f - Math.Abs(depthBelowSea - 6.0f) * 4f
+                : Math.Max(0f, 30f - Math.Abs(depthBelowSea - 6.0f) * 2f);
+
+            if (landSectorCount >= HarborMinShorelineSectors)
+            {
+                isPrimaryCove = true;
+                // Sweet-spot cove enclosure: 3..6 land sectors out of 8..12 gives scenic shoreline + open ocean vista
+                int cappedEnclosure = Math.Min(landSectorCount, 6);
+                float enclosureScore = 1000f + (cappedEnclosure * 120f) - Math.Max(0, landSectorCount - 6) * 25f;
+                float biomeScore = matchingBiomeSectors * 260f;
+                return enclosureScore + biomeScore + Math.Min(220f, scenicHillBonus) + depthScore;
+            }
+
+            // Smooth fallback when no 3-sector cove exists in a seed: still prefer partial coast over featureless sea
+            return (landSectorCount * 220f) + (matchingBiomeSectors * 140f) + depthScore;
+        }
+
+        /// <summary>
+        /// Scores an OpenWorldCoast candidate within 0..160m of the host player's beach or dock.
+        /// Prefers the closest valid water pocket where all 4 build bays clear &lt; 28.8m while staying hugged to land.
+        /// </summary>
+        public static float EvaluateOpenWorldCoastCandidate(
+            float distToAnchorMeters,
+            float centerHeight,
+            IReadOnlyList<float> bayHeights,
+            IReadOnlyList<float> sectorMaxHeights,
+            out int landSectorCount)
+        {
+            landSectorCount = 0;
+
+            if (!IsFinite(distToAnchorMeters) || distToAnchorMeters < 0f || distToAnchorMeters > OpenWorldCoastMaxRadius + 0.01f)
+            {
+                return float.NegativeInfinity;
+            }
+
+            if (!IsFinite(centerHeight) || centerHeight >= HarborBayWaterMaxHeight || bayHeights == null || bayHeights.Count < 4)
+            {
+                return float.NegativeInfinity;
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                float bh = bayHeights[i];
+                if (!IsFinite(bh) || bh >= HarborBayWaterMaxHeight)
+                {
+                    return float.NegativeInfinity;
+                }
+            }
+
+            if (sectorMaxHeights != null)
+            {
+                for (int i = 0; i < sectorMaxHeights.Count; i++)
+                {
+                    float h = sectorMaxHeights[i];
+                    if (IsFinite(h) && h >= HarborShorelineMinHeight)
+                    {
+                        landSectorCount++;
+                    }
+                }
+            }
+
+            float proximityScore = (OpenWorldCoastMaxRadius - distToAnchorMeters) * 4.0f;
+            float coastHugScore = Math.Min(landSectorCount, 6) * 65f;
+            return proximityScore + coastHugScore;
+        }
+
+        /// <summary>
+        /// Scores a scenic coastal fjord / archipelago sound candidate for DrakkarWars &amp; RagnarokArmada.
+        /// Requires a 125m-radius navigable deep center (&lt; 15m) so Drakkar &amp; Karve never run aground,
+        /// and rewards dramatic islands/cliffs (&gt;= 33m) visible across &gt;= 3 azimuth sectors in the 160m-320m ring.
+        /// </summary>
+        public static float EvaluateScenicFjordCandidate(
+            float maxInnerNavigableHeight,
+            IReadOnlyList<float> outerSectorMaxHeights,
+            IReadOnlyList<CoastalBiomeKind> outerSectorBiomes,
+            out bool isScenicFjord,
+            out int outerLandSectorCount)
+        {
+            isScenicFjord = false;
+            outerLandSectorCount = 0;
+
+            if (!IsFinite(maxInnerNavigableHeight) || maxInnerNavigableHeight >= ScenicFjordInnerMaxHeight)
+            {
+                return float.NegativeInfinity;
+            }
+
+            int totalSectors = outerSectorMaxHeights != null ? outerSectorMaxHeights.Count : 0;
+            float cliffBonus = 0f;
+            int scenicBiomeCount = 0;
+
+            for (int i = 0; i < totalSectors; i++)
+            {
+                float h = outerSectorMaxHeights[i];
+                if (!IsFinite(h) || h < ScenicFjordLandMinHeight)
+                {
+                    continue;
+                }
+
+                outerLandSectorCount++;
+                cliffBonus += Math.Min(60f, (h - ScenicFjordLandMinHeight) * 2.5f);
+
+                if (outerSectorBiomes != null && i < outerSectorBiomes.Count)
+                {
+                    CoastalBiomeKind b = outerSectorBiomes[i];
+                    if ((b & (CoastalBiomeKind.Meadows | CoastalBiomeKind.BlackForest | CoastalBiomeKind.Mountain | CoastalBiomeKind.Plains | CoastalBiomeKind.DeepNorth)) != 0)
+                    {
+                        scenicBiomeCount++;
+                    }
+                }
+            }
+
+            if (outerLandSectorCount < ScenicFjordMinLandSectors)
+            {
+                return float.NegativeInfinity;
+            }
+
+            isScenicFjord = true;
+            // Peak score around 5-8 surrounding island/fjord sectors so cliffs frame the horizon without closing off sailing
+            int idealCount = Math.Min(outerLandSectorCount, 8);
+            float sectorScore = 1000f + (idealCount * 140f) - Math.Max(0, outerLandSectorCount - 9) * 35f;
+            float depthClearanceBonus = Math.Max(0f, (ScenicFjordInnerMaxHeight - maxInnerNavigableHeight) * 5f);
+            return sectorScore + Math.Min(280f, cliffBonus) + (scenicBiomeCount * 40f) + depthClearanceBonus;
+        }
+
+        /// <summary>
+        /// Computes the smooth vertical offset (0.0m -&gt; -1.55m) for coastal slipway raft launch
+        /// over 2.2s so rafts built at Y = 32.2m settle smoothly onto real Y = 30.0m ocean waves at Y = 30.65m.
+        /// </summary>
+        public static float EvaluateSlipwayLaunchOffset(float elapsedSec, float durationSec = CoastalSlipwayLaunchDurationSec)
+        {
+            if (durationSec <= 0.0001f)
+            {
+                return -CoastalSlipwayLaunchDropMeters;
+            }
+
+            float u = elapsedSec / durationSec;
+            if (u <= 0f || float.IsNaN(u))
+            {
+                return 0f;
+            }
+
+            if (u >= 1f)
+            {
+                return -CoastalSlipwayLaunchDropMeters;
+            }
+
+            float smooth = u * u * (3f - (2f * u));
+            return -CoastalSlipwayLaunchDropMeters * smooth;
+        }
+
+        public static float EvaluateSlipwayLaunchY(
+            float initialWorldY,
+            float elapsedSec,
+            float durationSec = CoastalSlipwayLaunchDurationSec)
+        {
+            return initialWorldY + EvaluateSlipwayLaunchOffset(elapsedSec, durationSec);
+        }
+
+        public static bool IsValidBasinOrigin(float x, float y, float z)
+        {
+            return IsFinite(x) &&
+                   IsFinite(y) &&
+                   IsFinite(z) &&
+                   Math.Abs(x) <= MaxValidWorldCoordAbs &&
+                   Math.Abs(z) <= MaxValidWorldCoordAbs &&
+                   y >= MinValidOriginY &&
+                   y <= MaxValidOriginY;
+        }
+
+        /// <summary>
+        /// Returns true when none of the 9 zones in the 3x3 grid around
+        /// (<paramref name="centerZoneX"/>, <paramref name="centerZoneZ"/>) contain a
+        /// protected Valheim location.
+        /// </summary>
+        public static bool IsZoneGridClearOfLocations(
+            int centerZoneX,
+            int centerZoneZ,
+            Func<int, int, bool> zoneHasLocation)
+        {
+            if (zoneHasLocation == null)
+            {
+                return true;
+            }
+
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                for (int dz = -1; dz <= 1; dz++)
+                {
+                    if (zoneHasLocation(centerZoneX + dx, centerZoneZ + dz))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if world position (<paramref name="worldX"/>, <paramref name="worldZ"/>)
+        /// falls strictly inside any of the 4 (±22, ±22) 10m x 10m dry-dock build bays
+        /// centered around (<paramref name="basinOriginX"/>, <paramref name="basinOriginZ"/>).
+        /// </summary>
+        public static bool IsInsideAnyBuildBayClutterBounds(
+            float basinOriginX,
+            float basinOriginZ,
+            float worldX,
+            float worldZ)
+        {
+            if (!IsFinite(basinOriginX) || !IsFinite(basinOriginZ) ||
+                !IsFinite(worldX) || !IsFinite(worldZ))
+            {
+                return false;
+            }
+
+            float relX = Math.Abs(worldX - basinOriginX);
+            float relZ = Math.Abs(worldZ - basinOriginZ);
+            return Math.Abs(relX - BuildBayCenterOffsetXZ) <= BuildBayClutterHalfExtentMeters &&
+                   Math.Abs(relZ - BuildBayCenterOffsetXZ) <= BuildBayClutterHalfExtentMeters;
+        }
+
+        /// <summary>
+        /// Backward-compatible binary decoder for trailing (float originX, float originY, float originZ)
+        /// appended to VF_WaterState and VF_MatchState, mirroring pkg.GetPos() + 12 &lt;= pkg.Size().
+        /// </summary>
+        public static bool TryDecodeTrailingBasinOrigin(
+            byte[] packetBytes,
+            int basePayloadByteOffset,
+            out float originX,
+            out float originY,
+            out float originZ)
+        {
+            originX = 0f;
+            originY = 0f;
+            originZ = 0f;
+
+            if (packetBytes == null || basePayloadByteOffset < 0 || basePayloadByteOffset + 12 > packetBytes.Length)
+            {
+                return false;
+            }
+
+            float x = BitConverter.ToSingle(packetBytes, basePayloadByteOffset);
+            float y = BitConverter.ToSingle(packetBytes, basePayloadByteOffset + 4);
+            float z = BitConverter.ToSingle(packetBytes, basePayloadByteOffset + 8);
+            if (!IsValidBasinOrigin(x, y, z))
+            {
+                return false;
+            }
+
+            originX = x;
+            originY = y;
+            originZ = z;
+            return true;
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
         }
     }
 }

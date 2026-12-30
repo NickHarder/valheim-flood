@@ -1,5 +1,6 @@
 #nullable disable
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -133,6 +134,7 @@ namespace ValheimFlood.Match
         private static FloodBalanceData _prePartyHubBalanceSnapshot;
         private static string _lastRoundWinnerBanner = string.Empty;
         private static Vector3 _activeOceanCenter;
+        private static Vector3? _pendingOpenWorldAnchor;
         private static bool _suddenTideOvertime;
         private static float _suddenTideElapsed;
         private static float _phaseElapsedSec;
@@ -157,6 +159,12 @@ namespace ValheimFlood.Match
         private static FloodPhase _lastObservedClientPhase = FloodPhase.Idle;
         private static bool _localWasDeadDuringFight;
         private static GameObject _oceanSpectatorPlatform;
+
+        // Cross-sector ZDO-synced warp & arrival hold state (never toggles isKinematic)
+        private const float ArrivalHoldMaxSeconds = 3.5f;
+        private const float ArrivalHoldZoneFallbackDelaySec = 0.75f;
+        private static Coroutine _arrivalHoldCoroutine;
+        private static Player _arrivalHoldPlayer;
 
         public static void Initialize()
         {
@@ -604,6 +612,7 @@ namespace ValheimFlood.Match
             _lastObservedArmadaWave = 0;
             _partyHubRoundOverride = 0;
             _lastRoundWinnerBanner = string.Empty;
+            _pendingOpenWorldAnchor = null;
 
             FloodBuildAndShopService.Reset();
             FloodDamageFirewall.Reset();
@@ -635,6 +644,7 @@ namespace ValheimFlood.Match
 
             if (!GUIManager.IsHeadless() && Player.m_localPlayer != null)
             {
+                CancelArrivalHold();
                 FloodBuildAndShopService.ClearBuildNoPlacementCost(Player.m_localPlayer);
                 if (CharacterSnapshotService.HasActiveSnapshot)
                 {
@@ -732,6 +742,7 @@ namespace ValheimFlood.Match
             else
             {
                 DynamicWaterController.TickServer(dt, _suddenTideOvertime);
+                FloodBasinManager.TickBuildBayClutterSweep();
 
                 if (CurrentPhase == FloodPhase.FloodRise || CurrentPhase == FloodPhase.Fight)
                 {
@@ -896,6 +907,10 @@ namespace ValheimFlood.Match
             {
                 DrakkarShipEngine.TickClient(dt);
             }
+            else if (IsMatchActive)
+            {
+                FloodBasinManager.TickBuildBayClutterSweep();
+            }
 
             // Dynamic MusicMan & indoor sky-wind suppression
             FloodAtmosphereController.UpdateAtmosphere(
@@ -1019,7 +1034,7 @@ namespace ValheimFlood.Match
         {
             if (args == null || args.Length == 0)
             {
-                return "Usage: /flood <start|stop|practice|mode|basin|arena|capture|ship|bots|ready|skip|shop|profile|status|menu>";
+                return "Usage: /flood <start|here|stop|practice|mode|basin|arena|capture|ship|bots|ready|skip|shop|profile|status|menu>";
             }
 
             string sub = args[0].Trim().ToLowerInvariant();
@@ -1072,6 +1087,46 @@ namespace ValheimFlood.Match
                     }
 
                     return ExecuteCaptureFromUi(harborName, radius, clearBays);
+                }
+
+                case "here":
+                {
+                    if (ZNet.instance == null)
+                    {
+                        return "Load into a world before starting ValheimFlood.";
+                    }
+
+                    FloodGameMode hereMode = IsOceanShipMode(_configuredMode)
+                        ? FloodGameMode.ClassicFlood
+                        : _configuredMode;
+                    int hereBots = _configuredBotCount;
+
+                    if (args.Length >= 2 && TryParseMode(args[1], out FloodGameMode parsedHereMode) && !IsOceanShipMode(parsedHereMode))
+                    {
+                        hereMode = parsedHereMode;
+                    }
+
+                    if (args.Length >= 3 && int.TryParse(args[2], out int parsedHereBots))
+                    {
+                        hereBots = Mathf.Clamp(parsedHereBots, 0, 3);
+                    }
+
+                    Vector3 localPos = !GUIManager.IsHeadless() && Player.m_localPlayer != null
+                        ? Player.m_localPlayer.transform.position
+                        : Vector3.zero;
+
+                    if (!isServer)
+                    {
+                        string anchorArg = localPos.sqrMagnitude > 1f
+                            ? string.Format(CultureInfo.InvariantCulture, "{0:F1},{1:F1},{2:F1}", localPos.x, localPos.y, localPos.z)
+                            : string.Empty;
+                        FloodRpcBus.SendHostCommand("here", hereMode.ToString(), anchorArg);
+                        return $"Requested OpenWorldCoast {hereMode} match near your shoreline.";
+                    }
+
+                    _pendingOpenWorldAnchor = localPos.sqrMagnitude > 1f ? localPos : (Vector3?)null;
+                    StartMatchServer(hereMode, FloodBasinManager.OpenWorldCoastBasinName, hereBots, out string hereFb);
+                    return hereFb;
                 }
 
                 case "start":
@@ -1263,7 +1318,7 @@ namespace ValheimFlood.Match
                     return ExecuteProfileSubcommand(args, isServer);
 
                 default:
-                    return $"Unknown subcommand '{sub}'. Usage: /flood <start|stop|practice|mode|basin|arena|capture|ship|bots|ready|skip|shop|profile|status|menu>";
+                    return $"Unknown subcommand '{sub}'. Usage: /flood <start|here|stop|practice|mode|basin|arena|capture|ship|bots|ready|skip|shop|profile|status|menu>";
             }
         }
 
@@ -1288,6 +1343,23 @@ namespace ValheimFlood.Match
 
             switch (normalizedCmd)
             {
+                case "here":
+                {
+                    FloodGameMode hereMode = TryParseMode(arg1, out FloodGameMode parsedHere) && !IsOceanShipMode(parsedHere)
+                        ? parsedHere
+                        : (IsOceanShipMode(_configuredMode) ? FloodGameMode.ClassicFlood : _configuredMode);
+
+                    Vector3? anchor = TryParseAnchorCsv(arg2);
+                    if (!anchor.HasValue)
+                    {
+                        anchor = ResolveSenderWorldPositionServer(senderPeerId);
+                    }
+
+                    _pendingOpenWorldAnchor = anchor;
+                    StartMatchServer(hereMode, FloodBasinManager.OpenWorldCoastBasinName, _configuredBotCount, out feedback);
+                    break;
+                }
+
                 case "start":
                 {
                     FloodGameMode mode = TryParseMode(arg1, out FloodGameMode m) ? m : _configuredMode;
@@ -1331,6 +1403,17 @@ namespace ValheimFlood.Match
                     _configuredBasin = FloodBasinManager.ResolveBasinName(arg1);
                     feedback = $"Basin set to {_configuredBasin}.";
                     break;
+
+                case "placement":
+                {
+                    string normalizedPlacement = NormalizeBasinPlacementMode(arg1);
+                    if (FloodConfig.BasinPlacementMode != null)
+                    {
+                        FloodConfig.BasinPlacementMode.Value = normalizedPlacement;
+                    }
+                    feedback = $"Basin placement set to {normalizedPlacement}.";
+                    break;
+                }
 
                 case "ship":
                     _configuredShipClass = ParseShipClass(arg1, _configuredShipClass);
@@ -1787,8 +1870,10 @@ namespace ValheimFlood.Match
 
         public static void OnShutdown()
         {
+            CancelArrivalHold();
             CancelLocalPlankRepair(applyPenalty: false);
             ResetHeadlessReferencePositionServer();
+            FloodBasinManager.RestoreHiddenBuildBayClutter();
             FloodBotController.ClearBotsServer();
             FloodBotController.DisposeMaterials();
             FloodBotController.ResetMatchProgression();
@@ -1827,6 +1912,7 @@ namespace ValheimFlood.Match
             LatestMatchAwards = null;
             _prePartyHubBalanceSnapshot = null;
             _lastRoundWinnerBanner = string.Empty;
+            _pendingOpenWorldAnchor = null;
             LocalBuoyancy = null;
             IsLocalSubmerged = false;
 
@@ -1863,6 +1949,11 @@ namespace ValheimFlood.Match
                     _activeOceanCenter = oceanCenter;
                     DrakkarShipEngine.ApplyClientOceanArena(oceanCenter, redSpawn, blueSpawn);
                 }
+            }
+            else if (snapshot.HasBasinOrigin)
+            {
+                FloodBasinManager.ApplySyncedBasinOriginClient(
+                    new Vector3(snapshot.BasinOriginX, snapshot.BasinOriginY, snapshot.BasinOriginZ));
             }
         }
 
@@ -1953,6 +2044,7 @@ namespace ValheimFlood.Match
 
             if (!active)
             {
+                CancelArrivalHold();
                 CancelLocalPlankRepair(applyPenalty: false);
                 IsLocalSubmerged = false;
                 LocalBuoyancy = null;
@@ -2026,6 +2118,7 @@ namespace ValheimFlood.Match
                             int teamSlot = mode == FloodGameMode.RagnarokArmada ? 1 : (LocalTeamId > 0 ? LocalTeamId : 1);
                             if (phase == FloodPhase.Build && !isOceanMode)
                             {
+                                CharacterSnapshotService.ClearSurvivalWeatherDebuffs(local);
                                 TeleportLocalPlayer(local, FloodBasinManager.GetBuildBayCenter(teamSlot) + Vector3.up * 0.6f);
                                 FloodBuildAndShopService.GrantBuildStarterKit(local);
                             }
@@ -2033,6 +2126,7 @@ namespace ValheimFlood.Match
                             {
                                 if (isOceanMode)
                                 {
+                                    CharacterSnapshotService.ClearSurvivalWeatherDebuffs(local);
                                     TeleportLocalPlayer(local, DrakkarShipEngine.GetTeamDeckSpawn(teamSlot));
                                 }
 
@@ -2320,6 +2414,7 @@ namespace ValheimFlood.Match
 
                 if (localPlayer != null)
                 {
+                    CharacterSnapshotService.ClearSurvivalWeatherDebuffs(localPlayer);
                     TeleportLocalPlayer(localPlayer, DrakkarShipEngine.GetTeamDeckSpawn(1));
                     FloodBuildAndShopService.GrantFightStarterKit(localPlayer, FloodGameMode.DrakkarWars, GetUnlockedSetForPeer(localPeerId));
                 }
@@ -2372,6 +2467,7 @@ namespace ValheimFlood.Match
 
                 if (localPlayer != null)
                 {
+                    CharacterSnapshotService.ClearSurvivalWeatherDebuffs(localPlayer);
                     TeleportLocalPlayer(localPlayer, DrakkarShipEngine.GetTeamDeckSpawn(localTeam));
                     FloodBuildAndShopService.GrantFightStarterKit(localPlayer, CurrentMode, GetUnlockedSetForPeer(localPeerId));
                 }
@@ -2396,13 +2492,14 @@ namespace ValheimFlood.Match
                 }
             }
 
-            // Sky Basin Flood modes (ClassicFlood, TeamFlood, PracticeDockyard)
-            RefreshHeadlessReferencePositionServer();
-            if (!FloodBasinManager.SpawnBasinServer(_configuredBasin))
+            // Coastal Harbor / Sky Basin Flood modes (ClassicFlood, TeamFlood, PracticeDockyard)
+            if (!FloodBasinManager.SpawnBasinServer(_configuredBasin, _pendingOpenWorldAnchor))
             {
-                error = $"Failed to spawn Sky Basin '{_configuredBasin}'.";
+                error = $"Failed to spawn Flood basin '{_configuredBasin}'.";
                 return false;
             }
+
+            RefreshHeadlessReferencePositionServer();
 
             DynamicWaterController.ResetToDry();
             FloodRpcBus.BroadcastWaterState(FloodBasinManager.DryWaterWorldY, FloodBasinManager.DryWaterWorldY, 0f, false);
@@ -2433,6 +2530,7 @@ namespace ValheimFlood.Match
 
             if (localPlayer != null)
             {
+                CharacterSnapshotService.ClearSurvivalWeatherDebuffs(localPlayer);
                 TeleportLocalPlayer(localPlayer, FloodBasinManager.GetBuildBayCenter(localTeam) + Vector3.up * 0.6f);
                 FloodBuildAndShopService.GrantBuildStarterKit(localPlayer);
             }
@@ -2459,7 +2557,17 @@ namespace ValheimFlood.Match
             FloodBuildAndShopService.IsFloodBuildActive = false;
             CurrentPhase = FloodPhase.FloodRise;
             _phaseElapsedSec = 0f;
-            PhaseRemainingSec = Mathf.Max(2f, balance.FloodRiseDurationSec);
+            bool coastalOcean = FloodBasinManager.IsCoastalOceanMode;
+            PhaseRemainingSec = coastalOcean
+                ? Mathf.Clamp(balance.FloodRiseDurationSec, 2.5f, 5.0f)
+                : Mathf.Max(2f, balance.FloodRiseDurationSec);
+
+            if (coastalOcean)
+            {
+                // Drop wooden slipway cradles and smoothly launch surviving rafts from 32.2m down to 30.65m waves!
+                FloodBasinManager.DropDockScaffoldsServer();
+                DynamicWaterController.BeginCoastalSlipwayLaunchServer(Graph, RaftPieceZdosById);
+            }
 
             DynamicWaterController.BeginFloodRise(FloodBasinManager.FloodTargetWorldY, PhaseRemainingSec);
             FloodRpcBus.BroadcastWaterState(
@@ -2489,6 +2597,7 @@ namespace ValheimFlood.Match
         private static void TransitionToFloodFightServer(FloodBalanceData balance)
         {
             FloodBasinManager.DropDockScaffoldsServer();
+            DynamicWaterController.CompleteCoastalSlipwayLaunchServer(Graph);
 
             // Evaluate every team's structural buoyancy immediately when scaffolds drop.
             List<RaftSinkBatch> sinkBatches = Graph.EvaluateAllTeams();
@@ -3660,12 +3769,7 @@ namespace ValheimFlood.Match
                     ZDO zdo = toDestroy[i];
                     if (zdo != null && zdo.IsValid())
                     {
-                        if (!zdo.IsOwner())
-                        {
-                            zdo.SetOwner(sessionId);
-                        }
-
-                        ZDOMan.instance.DestroyZDO(zdo);
+                        FloodBasinManager.DestroyZdoAndDetachInstance(zdo, sessionId);
                     }
                 }
             }
@@ -4394,13 +4498,7 @@ namespace ValheimFlood.Match
             ZDO zdo = ZDOMan.instance.GetZDO(zdoId);
             if (zdo != null && zdo.IsValid())
             {
-                long sessionId = ZDOMan.GetSessionID();
-                if (!zdo.IsOwner())
-                {
-                    zdo.SetOwner(sessionId);
-                }
-
-                ZDOMan.instance.DestroyZDO(zdo);
+                FloodBasinManager.DestroyZdoAndDetachInstance(zdo, ZDOMan.GetSessionID());
             }
         }
 
@@ -5272,15 +5370,73 @@ namespace ValheimFlood.Match
                 return true;
             }
 
+            string trimmed = basinName.Trim();
+            if (string.Equals(trimmed, FloodBasinManager.OpenWorldCoastBasinName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
             for (int i = 0; i < FloodBasinManager.BuiltInBasinNames.Length; i++)
             {
-                if (string.Equals(FloodBasinManager.BuiltInBasinNames[i], basinName.Trim(), StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(FloodBasinManager.BuiltInBasinNames[i], trimmed, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
             }
 
             return false;
+        }
+
+        private static Vector3? TryParseAnchorCsv(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return null;
+            }
+
+            string[] parts = raw.Split(',');
+            if (parts.Length != 3)
+            {
+                return null;
+            }
+
+            if (float.TryParse(parts[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float x) &&
+                float.TryParse(parts[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float y) &&
+                float.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float z) &&
+                CoastalHarborMath.IsValidBasinOrigin(x, y, z))
+            {
+                return new Vector3(x, y, z);
+            }
+
+            return null;
+        }
+
+        private static Vector3? ResolveSenderWorldPositionServer(long senderPeerId)
+        {
+            if (senderPeerId == 0L || (ZNet.instance != null && senderPeerId == ZNet.GetUID()))
+            {
+                if (!GUIManager.IsHeadless() && Player.m_localPlayer != null)
+                {
+                    return Player.m_localPlayer.transform.position;
+                }
+
+                return null;
+            }
+
+            if (ZNet.instance != null && ZDOMan.instance != null)
+            {
+                ZNetPeer peer = ZNet.instance.GetPeer(senderPeerId);
+                if (peer != null && !peer.m_characterID.IsNone())
+                {
+                    ZDO charZdo = ZDOMan.instance.GetZDO(peer.m_characterID);
+                    if (charZdo != null && charZdo.IsValid())
+                    {
+                        return charZdo.GetPosition();
+                    }
+                }
+            }
+
+            return null;
         }
 
         private static bool TryGetSpecString(IDictionary<string, object> spec, string key, out string value)
@@ -5438,6 +5594,68 @@ namespace ValheimFlood.Match
             return fallback;
         }
 
+        private static string NormalizeBasinPlacementMode(string raw)
+        {
+            if (string.Equals(raw, "OpenWorldCoast", StringComparison.OrdinalIgnoreCase))
+            {
+                return "OpenWorldCoast";
+            }
+
+            if (string.Equals(raw, "SkyBasinFallback", StringComparison.OrdinalIgnoreCase))
+            {
+                return "SkyBasinFallback";
+            }
+
+            return "CoastalOcean";
+        }
+
+        private static void PokeZoneGrid3x3(Vector3 worldPos)
+        {
+            ZoneSystem zs = ZoneSystem.instance;
+            if (zs == null)
+            {
+                return;
+            }
+
+            Vector2s centerZone = ZoneSystem.GetZone(worldPos);
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                for (int dz = -1; dz <= 1; dz++)
+                {
+                    zs.PokeLocalZone(new Vector2s((short)(centerZone.x + dx), (short)(centerZone.y + dz)));
+                }
+            }
+        }
+
+        private static int GetLocalTeamOrDefault()
+        {
+            if (CurrentMode == FloodGameMode.RagnarokArmada)
+            {
+                return 1;
+            }
+
+            return LocalTeamId > 0 ? LocalTeamId : 1;
+        }
+
+        private static void CancelArrivalHold()
+        {
+            if (_arrivalHoldCoroutine != null && Plugin.Instance != null)
+            {
+                Plugin.Instance.StopCoroutine(_arrivalHoldCoroutine);
+            }
+
+            _arrivalHoldCoroutine = null;
+
+            if (_arrivalHoldPlayer != null &&
+                _arrivalHoldPlayer.m_body != null &&
+                !_arrivalHoldPlayer.m_body.isKinematic)
+            {
+                _arrivalHoldPlayer.m_body.linearVelocity = Vector3.zero;
+            }
+
+            _arrivalHoldPlayer = null;
+        }
+
         private static void TeleportLocalPlayer(Player player, Vector3 targetPos)
         {
             if (player == null)
@@ -5445,7 +5663,150 @@ namespace ValheimFlood.Match
                 return;
             }
 
-            player.TeleportTo(targetPos, player.transform.rotation, false);
+            CancelArrivalHold();
+
+            player.InvalidateCachedLiquidDepth();
+            if (player.IsAttached())
+            {
+                player.AttachStop();
+            }
+
+            player.StopDoodadControl();
+            player.m_teleporting = false;
+            player.m_teleportTimer = 0f;
+            player.m_teleportCooldown = 10f;
+            player.m_maxAirAltitude = targetPos.y;
+
+            player.transform.position = targetPos;
+            if (player.m_body != null)
+            {
+                player.m_body.position = targetPos;
+                if (!player.m_body.isKinematic)
+                {
+                    player.m_body.linearVelocity = Vector3.zero;
+                    player.m_body.angularVelocity = Vector3.zero;
+                }
+            }
+
+            Physics.SyncTransforms();
+
+            ZDO playerZdo = player.m_nview != null ? player.m_nview.GetZDO() : null;
+            if (playerZdo != null)
+            {
+                playerZdo.SetPosition(targetPos);
+            }
+
+            if (player == Player.m_localPlayer && ZNet.instance != null)
+            {
+                ZNet.instance.SetReferencePosition(targetPos);
+            }
+
+            PokeZoneGrid3x3(targetPos);
+
+            if (player == Player.m_localPlayer &&
+                Plugin.Instance != null &&
+                !(Game.instance != null && Game.instance.m_shuttingDown))
+            {
+                _arrivalHoldCoroutine = Plugin.Instance.StartCoroutine(
+                    HoldPlayerUntilArrivalReadyCoroutine(player, targetPos));
+            }
+        }
+
+        private static IEnumerator HoldPlayerUntilArrivalReadyCoroutine(Player player, Vector3 targetPos)
+        {
+            // Exclude IgnoreRaycast (2), Water (4), character (9), and character_trigger (26)
+            const int floorAndShipMask = ~((1 << 2) | (1 << 4) | (1 << 9) | (1 << 26));
+            float elapsed = 0f;
+            Vector3 holdPos = targetPos;
+
+            _arrivalHoldPlayer = player;
+
+            try
+            {
+                while (elapsed < ArrivalHoldMaxSeconds)
+                {
+                    if (player == null ||
+                        player != Player.m_localPlayer ||
+                        !IsMatchActive ||
+                        (Game.instance != null && Game.instance.m_shuttingDown))
+                    {
+                        yield break;
+                    }
+
+                    if (IsOceanShipMode(CurrentMode))
+                    {
+                        Vector3 liveDeckSpawn = DrakkarShipEngine.GetTeamDeckSpawn(GetLocalTeamOrDefault());
+                        if (liveDeckSpawn.sqrMagnitude > 0.01f)
+                        {
+                            holdPos = liveDeckSpawn;
+                        }
+                    }
+
+                    PokeZoneGrid3x3(holdPos);
+
+                    player.transform.position = holdPos;
+                    if (player.m_body != null)
+                    {
+                        player.m_body.position = holdPos;
+                        if (!player.m_body.isKinematic)
+                        {
+                            player.m_body.linearVelocity = Vector3.zero;
+                        }
+                    }
+
+                    Physics.SyncTransforms();
+                    player.m_maxAirAltitude = holdPos.y;
+                    player.InvalidateCachedLiquidDepth();
+
+                    ZDO playerZdo = player.m_nview != null ? player.m_nview.GetZDO() : null;
+                    if (playerZdo != null)
+                    {
+                        playerZdo.SetPosition(holdPos);
+                    }
+
+                    if (ZNet.instance != null)
+                    {
+                        ZNet.instance.SetReferencePosition(holdPos);
+                    }
+
+                    bool areaReady = ZNetScene.instance == null || ZNetScene.instance.IsAreaReady(holdPos);
+                    bool hasFloorOrShipCollider = Physics.Raycast(
+                        holdPos + Vector3.up * 0.75f,
+                        Vector3.down,
+                        4.5f,
+                        floorAndShipMask,
+                        QueryTriggerInteraction.Ignore);
+                    bool zoneLoaded = ZoneSystem.instance != null &&
+                                      ZoneSystem.instance.IsZoneLoaded(ZoneSystem.GetZone(holdPos));
+
+                    if (areaReady &&
+                        (player.GetStandingOnShip() != null ||
+                         hasFloorOrShipCollider ||
+                         (elapsed >= ArrivalHoldZoneFallbackDelaySec && zoneLoaded)))
+                    {
+                        yield break;
+                    }
+
+                    elapsed += Time.unscaledDeltaTime;
+                    yield return null;
+                }
+            }
+            finally
+            {
+                if (player != null)
+                {
+                    if (player.m_body != null && !player.m_body.isKinematic)
+                    {
+                        player.m_body.linearVelocity = Vector3.zero;
+                    }
+
+                    player.m_maxAirAltitude = holdPos.y;
+                    player.InvalidateCachedLiquidDepth();
+                }
+
+                _arrivalHoldPlayer = null;
+                _arrivalHoldCoroutine = null;
+            }
         }
 
         private static void AnnouncePhaseBanner(FloodPhase phase, FloodGameMode mode, int round, int maxRounds)

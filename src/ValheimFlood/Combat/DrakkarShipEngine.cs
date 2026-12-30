@@ -110,6 +110,7 @@ namespace ValheimFlood.Combat
             public Catapult Catapult;
             public ZNetView NetView;
             public Rigidbody Body;
+            public ZSyncTransform SyncTransform;
             public Vector3 LocalPosition;
             public Quaternion LocalRotation;
             public float ReloadTimer;
@@ -122,6 +123,7 @@ namespace ValheimFlood.Combat
             public Ship ParentShip;
             public GameObject RootObject;
             public ZNetView NetView;
+            public ZSyncTransform SyncTransform;
             public PowderKegMarker Marker;
             public Vector3 LocalPosition;
             public Quaternion LocalRotation;
@@ -133,6 +135,7 @@ namespace ValheimFlood.Combat
             public ZNetView NetView;
             public Catapult Catapult;
             public Rigidbody Body;
+            public ZSyncTransform SyncTransform;
             public Vector3 LocalPosition;
             public Quaternion LocalRotation;
             public bool IsPowderKeg;
@@ -187,6 +190,13 @@ namespace ValheimFlood.Combat
         private static float _nextClientMountScanTime;
         private static int _lastClientVisualFrame = -1;
 
+        private static Vector3 GetDeckSpawnLocalOffset(FloodShipClass shipClass)
+        {
+            return shipClass == FloodShipClass.Karve
+                ? new Vector3(0f, 1.85f, -0.8f)
+                : new Vector3(0.85f, 2.65f, -1.6f);
+        }
+
         public static void SpawnFleetServer(Vector3 oceanCenter, FloodShipClass shipClass, FloodBalanceData balance)
         {
             if (ZNet.instance == null || !ZNet.instance.IsServer())
@@ -210,8 +220,9 @@ namespace ValheimFlood.Combat
             Quaternion redRot = Quaternion.Euler(0f, 90f, 0f);
             Quaternion blueRot = Quaternion.Euler(0f, 270f, 0f);
 
-            _syncedRedDeckSpawn = redPos + new Vector3(0f, 1.8f, 0f);
-            _syncedBlueDeckSpawn = bluePos + new Vector3(0f, 1.8f, 0f);
+            Vector3 deckLocalOffset = GetDeckSpawnLocalOffset(shipClass);
+            _syncedRedDeckSpawn = redPos + (redRot * deckLocalOffset);
+            _syncedBlueDeckSpawn = bluePos + (blueRot * deckLocalOffset);
             _hasSyncedClientArena = true;
 
             _redShip = SpawnTeamShip(RedTeamId, shipClass, redPos, redRot);
@@ -277,7 +288,7 @@ namespace ValheimFlood.Combat
             Vector3 flagshipPos = new Vector3(_oceanCenter.x, OceanSeaLevelY, _oceanCenter.z);
             Quaternion flagshipRot = Quaternion.Euler(0f, 90f, 0f);
 
-            _syncedRedDeckSpawn = flagshipPos + new Vector3(0f, 1.8f, 0f);
+            _syncedRedDeckSpawn = flagshipPos + (flagshipRot * GetDeckSpawnLocalOffset(shipClass));
             _syncedBlueDeckSpawn = _syncedRedDeckSpawn;
             _hasSyncedClientArena = true;
 
@@ -671,12 +682,7 @@ namespace ValheimFlood.Combat
                 Transform shipTr = mount.ParentShip.transform;
                 ComputeCatapultRecoilPose(shipTr, mount.LocalPosition, mount.LocalRotation, mount.RecoilTimer, out Vector3 worldPos, out Quaternion worldRot);
 
-                if (mount.Body != null)
-                {
-                    mount.Body.isKinematic = true;
-                    mount.Body.linearVelocity = Vector3.zero;
-                    mount.Body.angularVelocity = Vector3.zero;
-                }
+                EnsureKinematicMountLocked(mount.Body, mount.SyncTransform, disableGravity: true);
 
                 mount.Catapult.transform.SetPositionAndRotation(worldPos, worldRot);
 
@@ -875,10 +881,11 @@ namespace ValheimFlood.Combat
         public static Vector3 GetTeamDeckSpawn(int teamId)
         {
             int effectiveTeam = IsSingleFlagshipMode ? RedTeamId : teamId;
+            Vector3 deckLocalOffset = GetDeckSpawnLocalOffset(_activeShipClass);
             Ship ship = ResolveLiveShipForTeam(effectiveTeam);
             if (ship != null)
             {
-                return ship.transform.TransformPoint(new Vector3(0f, 1.8f, 0f));
+                return ship.transform.TransformPoint(deckLocalOffset);
             }
 
             if (_hasSyncedClientArena)
@@ -896,11 +903,11 @@ namespace ValheimFlood.Combat
 
             if (IsSingleFlagshipMode)
             {
-                return new Vector3(_oceanCenter.x, OceanSeaLevelY + 2.5f, _oceanCenter.z);
+                return new Vector3(_oceanCenter.x, OceanSeaLevelY + deckLocalOffset.y, _oceanCenter.z);
             }
 
             float offsetX = effectiveTeam == RedTeamId ? -FleetHalfSeparationMeters : FleetHalfSeparationMeters;
-            return new Vector3(_oceanCenter.x + offsetX, OceanSeaLevelY + 2.5f, _oceanCenter.z);
+            return new Vector3(_oceanCenter.x + offsetX, OceanSeaLevelY + deckLocalOffset.y, _oceanCenter.z);
         }
 
         public static void ApplySyncedZoneState(ShipZoneState state)
@@ -922,7 +929,8 @@ namespace ValheimFlood.Combat
 
             if (state.ShipPosX != 0f || state.ShipPosZ != 0f)
             {
-                Vector3 deckPos = new Vector3(state.ShipPosX, state.ShipPosY + 1.8f, state.ShipPosZ);
+                Vector3 deckOffset = GetDeckSpawnLocalOffset(state.ShipClass);
+                Vector3 deckPos = new Vector3(state.ShipPosX, state.ShipPosY + deckOffset.y, state.ShipPosZ);
                 if (state.TeamId == RedTeamId)
                 {
                     _syncedRedDeckSpawn = deckPos;
@@ -1437,12 +1445,7 @@ namespace ValheimFlood.Combat
                 }
 
                 ComputeCatapultRecoilPose(shipTr, mount.LocalPosition, mount.LocalRotation, mount.RecoilTimer, out Vector3 worldPos, out Quaternion worldRot);
-                if (mount.Body != null)
-                {
-                    mount.Body.isKinematic = true;
-                    mount.Body.linearVelocity = Vector3.zero;
-                    mount.Body.angularVelocity = Vector3.zero;
-                }
+                EnsureKinematicMountLocked(mount.Body, mount.SyncTransform, disableGravity: true);
 
                 mount.Catapult.transform.SetPositionAndRotation(worldPos, worldRot);
             }
@@ -1496,12 +1499,7 @@ namespace ValheimFlood.Combat
                     worldRot = shipTr.rotation * cached.LocalRotation;
                 }
 
-                if (cached.Body != null)
-                {
-                    cached.Body.isKinematic = true;
-                    cached.Body.linearVelocity = Vector3.zero;
-                    cached.Body.angularVelocity = Vector3.zero;
-                }
+                EnsureKinematicMountLocked(cached.Body, cached.SyncTransform, disableGravity: !cached.IsPowderKeg);
 
                 cached.NetView.transform.SetPositionAndRotation(worldPos, worldRot);
             }
@@ -1552,11 +1550,7 @@ namespace ValheimFlood.Combat
                     int idx = teamId == RedTeamId ? redCatIdx++ : blueCatIdx++;
                     int clampedIdx = Math.Min(idx, catOffsets.Length - 1);
                     Rigidbody rb = nview.GetComponent<Rigidbody>();
-                    if (rb != null)
-                    {
-                        rb.isKinematic = true;
-                        rb.useGravity = false;
-                    }
+                    ZSyncTransform zsync = ConfigureKinematicMountPhysics(nview.gameObject, rb, disableGravity: true);
 
                     ClientCachedMounts.Add(new ClientCachedMount
                     {
@@ -1564,6 +1558,7 @@ namespace ValheimFlood.Combat
                         NetView = nview,
                         Catapult = nview.GetComponent<Catapult>(),
                         Body = rb,
+                        SyncTransform = zsync,
                         LocalPosition = catOffsets[clampedIdx],
                         LocalRotation = catRots[clampedIdx],
                         IsPowderKeg = false,
@@ -1573,10 +1568,7 @@ namespace ValheimFlood.Combat
                 else if (zdo.GetBool(FloodZdoKeys.PowderKeg, false))
                 {
                     Rigidbody rb = nview.GetComponent<Rigidbody>();
-                    if (rb != null)
-                    {
-                        rb.isKinematic = true;
-                    }
+                    ZSyncTransform zsync = ConfigureKinematicMountPhysics(nview.gameObject, rb, disableGravity: false);
 
                     PowderKegMarker marker = nview.GetComponent<PowderKegMarker>();
                     if (marker == null)
@@ -1592,6 +1584,7 @@ namespace ValheimFlood.Combat
                         TeamId = teamId,
                         NetView = nview,
                         Body = rb,
+                        SyncTransform = zsync,
                         LocalPosition = kegOffset,
                         LocalRotation = Quaternion.identity,
                         IsPowderKeg = true
@@ -2110,6 +2103,41 @@ namespace ValheimFlood.Combat
                 : new Vector3(0f, 0.45f, -4.5f);
         }
 
+        private static ZSyncTransform ConfigureKinematicMountPhysics(GameObject go, Rigidbody rb, bool disableGravity)
+        {
+            ZSyncTransform zsync = go != null ? go.GetComponent<ZSyncTransform>() : null;
+            EnsureKinematicMountLocked(rb, zsync, disableGravity);
+            return zsync;
+        }
+
+        private static void EnsureKinematicMountLocked(Rigidbody rb, ZSyncTransform zsync, bool disableGravity)
+        {
+            if (rb != null)
+            {
+                if (!rb.isKinematic)
+                {
+                    rb.linearVelocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                    rb.isKinematic = true;
+                }
+
+                if (disableGravity && rb.useGravity)
+                {
+                    rb.useGravity = false;
+                }
+            }
+
+            if (zsync != null)
+            {
+                zsync.m_syncBodyVelocity = false;
+                zsync.m_isKinematicBody = true;
+                if (disableGravity)
+                {
+                    zsync.m_useGravity = false;
+                }
+            }
+        }
+
         private static void MountBroadsideCatapults(int teamId, Ship ship, FloodShipClass shipClass, bool forceThreeArmadaMounts = false)
         {
             if (ship == null || ZNetScene.instance == null)
@@ -2135,12 +2163,7 @@ namespace ValheimFlood.Combat
                 Catapult cat = catGo.GetComponent<Catapult>();
                 ZNetView nview = catGo.GetComponent<ZNetView>();
                 Rigidbody rb = catGo.GetComponent<Rigidbody>();
-
-                if (rb != null)
-                {
-                    rb.isKinematic = true;
-                    rb.useGravity = false;
-                }
+                ZSyncTransform zsync = ConfigureKinematicMountPhysics(catGo, rb, disableGravity: true);
 
                 if (nview != null && nview.IsValid())
                 {
@@ -2161,6 +2184,7 @@ namespace ValheimFlood.Combat
                     Catapult = cat,
                     NetView = nview,
                     Body = rb,
+                    SyncTransform = zsync,
                     LocalPosition = localOffsets[i],
                     LocalRotation = localRots[i],
                     ReloadTimer = 0f
@@ -2197,10 +2221,7 @@ namespace ValheimFlood.Combat
 
             GameObject kegGo = UnityEngine.Object.Instantiate(kegPrefab, worldPos, worldRot);
             Rigidbody rb = kegGo.GetComponent<Rigidbody>();
-            if (rb != null)
-            {
-                rb.isKinematic = true;
-            }
+            ZSyncTransform zsync = ConfigureKinematicMountPhysics(kegGo, rb, disableGravity: false);
 
             WearNTear wnt = kegGo.GetComponent<WearNTear>();
             if (wnt != null)
@@ -2237,6 +2258,7 @@ namespace ValheimFlood.Combat
                 ParentShip = ship,
                 RootObject = kegGo,
                 NetView = nview,
+                SyncTransform = zsync,
                 Marker = marker,
                 LocalPosition = localPos,
                 LocalRotation = localRot

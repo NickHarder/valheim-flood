@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimFlood.Audio;
 using ValheimFlood.Core;
 
 namespace ValheimFlood.Arena
@@ -29,8 +30,24 @@ namespace ValheimFlood.Arena
             public float RemainingSeconds;
         }
 
+        private struct SlipwayLaunchPiece
+        {
+            public int PieceId;
+            public ZDOID ZdoId;
+            public Vector3 InitialPos;
+        }
+
+        private static readonly string[] SlipwaySplashVfxCandidates =
+        {
+            "vfx_water_splash",
+            "sfx_water_splash"
+        };
+
         private static readonly List<ActiveBasaltPad> ActiveBasaltPads = new List<ActiveBasaltPad>();
         private static readonly List<GameObject> VisualSerpents = new List<GameObject>();
+        private static readonly List<SlipwayLaunchPiece> ActiveSlipwayPieces = new List<SlipwayLaunchPiece>(256);
+        private static readonly Dictionary<WaterVolume, float> ModifiedWaterVolumeBaseOffsets =
+            new Dictionary<WaterVolume, float>(16);
 
         private static GameObject _safetyFloor;
         private static GameObject _visualRoot;
@@ -38,6 +55,12 @@ namespace ValheimFlood.Arena
         private static Material _waterMaterial;
         private static float _visualClock;
         private static bool _serpentsSpawnAttempted;
+
+        private static bool _slipwayLaunchActive;
+        private static float _slipwayLaunchElapsed;
+        private static bool _slipwaySplashPlayed;
+        private static bool _clientSlipwaySplashPlayed;
+        private static RaftStructuralGraph _slipwayLaunchGraph;
 
         private static bool _droveLocalLiquidLevel;
         private static float _lastDunkEventTime = -999f;
@@ -74,6 +97,14 @@ namespace ValheimFlood.Arena
 
         public static void EnsureBasinSafetyFloor()
         {
+            // In real-ocean Coastal Harbor / OpenWorldCoast mode (Y < 5400m), Valheim's native WaterVolume
+            // and seabed handle swimming and collisions — never spawn an artificial sky safety floor.
+            if (FloodBasinManager.IsCoastalOceanMode)
+            {
+                DestroyBasinSafetyFloor();
+                return;
+            }
+
             Vector3 origin = FloodBasinManager.BasinOrigin;
             Vector3 floorPos = new Vector3(origin.x, origin.y - 0.5f, origin.z);
 
@@ -122,23 +153,311 @@ namespace ValheimFlood.Arena
                     ZDO zdo = ZDOMan.instance.GetZDO(ActiveBasaltPads[i].ZdoId);
                     if (zdo != null && zdo.IsValid())
                     {
-                        if (!zdo.IsOwner())
-                        {
-                            zdo.SetOwner(sessionId);
-                        }
-
-                        ZDOMan.instance.DestroyZDO(zdo);
+                        FloodBasinManager.DestroyZdoAndDetachInstance(zdo, sessionId);
                     }
                 }
             }
 
             ActiveBasaltPads.Clear();
+            CancelCoastalSlipwayLaunch();
+            RestoreModifiedWaterVolumes();
             ResetLocalSwimmingAndDunkState();
             DestroyWaterVisualObjectsOnly();
 
             if (!FloodBasinManager.IsSkyBasinActive && !IsBuildSafetyWarpActive)
             {
                 DestroyBasinSafetyFloor();
+            }
+        }
+
+        /// <summary>
+        /// Snapshots all surviving vf_raft_piece ZDOs on the server and smoothly launches them down
+        /// from CoastalBuildDeckWorldY (32.2m) to CoastalRaftLaunchTargetWorldY (30.65m) over 2.2s
+        /// so bottom raft planks kiss Valheim's real Y = 30.0m rolling Gerstner waves.
+        /// </summary>
+        public static void BeginCoastalSlipwayLaunchServer(
+            RaftStructuralGraph graph,
+            Dictionary<int, ZDOID> raftPieceZdosById)
+        {
+            CancelCoastalSlipwayLaunch();
+
+            if (!FloodBasinManager.IsCoastalOceanMode ||
+                ZNet.instance == null ||
+                !ZNet.instance.IsServer() ||
+                ZDOMan.instance == null)
+            {
+                return;
+            }
+
+            var seen = new HashSet<ZDOID>();
+            if (raftPieceZdosById != null)
+            {
+                foreach (KeyValuePair<int, ZDOID> kvp in raftPieceZdosById)
+                {
+                    if (kvp.Value.IsNone() || !seen.Add(kvp.Value))
+                    {
+                        continue;
+                    }
+
+                    ZDO zdo = ZDOMan.instance.GetZDO(kvp.Value);
+                    if (zdo == null || !zdo.IsValid())
+                    {
+                        continue;
+                    }
+
+                    ActiveSlipwayPieces.Add(new SlipwayLaunchPiece
+                    {
+                        PieceId = kvp.Key,
+                        ZdoId = kvp.Value,
+                        InitialPos = zdo.GetPosition()
+                    });
+                }
+            }
+
+            foreach (ZDO zdo in ZDOMan.instance.m_objectsByID.Values)
+            {
+                if (zdo == null || !zdo.IsValid() || !zdo.GetBool(FloodZdoKeys.RaftPiece, false))
+                {
+                    continue;
+                }
+
+                if (!seen.Add(zdo.m_uid))
+                {
+                    continue;
+                }
+
+                ActiveSlipwayPieces.Add(new SlipwayLaunchPiece
+                {
+                    PieceId = zdo.GetInt(FloodZdoKeys.PieceId, 0),
+                    ZdoId = zdo.m_uid,
+                    InitialPos = zdo.GetPosition()
+                });
+            }
+
+            if (ActiveSlipwayPieces.Count > 0)
+            {
+                _slipwayLaunchActive = true;
+                _slipwayLaunchElapsed = 0f;
+                _slipwaySplashPlayed = false;
+                _slipwayLaunchGraph = graph;
+            }
+        }
+
+        public static void CompleteCoastalSlipwayLaunchServer(RaftStructuralGraph graph)
+        {
+            if (!_slipwayLaunchActive)
+            {
+                return;
+            }
+
+            if (graph != null)
+            {
+                _slipwayLaunchGraph = graph;
+            }
+
+            ApplyCoastalSlipwayLaunchProgressServer(CoastalHarborMath.CoastalSlipwayLaunchDurationSec);
+            if (!_slipwaySplashPlayed)
+            {
+                _slipwaySplashPlayed = true;
+                PlayCoastalSlipwaySplashEffects();
+            }
+
+            CancelCoastalSlipwayLaunch();
+        }
+
+        private static void CancelCoastalSlipwayLaunch()
+        {
+            _slipwayLaunchActive = false;
+            _slipwayLaunchElapsed = 0f;
+            _slipwaySplashPlayed = false;
+            _clientSlipwaySplashPlayed = false;
+            _slipwayLaunchGraph = null;
+            ActiveSlipwayPieces.Clear();
+        }
+
+        private static void TickCoastalSlipwayLaunchServer(float dt)
+        {
+            if (!_slipwayLaunchActive || dt <= 0f)
+            {
+                return;
+            }
+
+            _slipwayLaunchElapsed += dt;
+            ApplyCoastalSlipwayLaunchProgressServer(_slipwayLaunchElapsed);
+
+            if (!_slipwaySplashPlayed &&
+                _slipwayLaunchElapsed >= CoastalHarborMath.CoastalSlipwayLaunchDurationSec * 0.72f)
+            {
+                _slipwaySplashPlayed = true;
+                PlayCoastalSlipwaySplashEffects();
+            }
+
+            if (_slipwayLaunchElapsed >= CoastalHarborMath.CoastalSlipwayLaunchDurationSec)
+            {
+                CancelCoastalSlipwayLaunch();
+            }
+        }
+
+        private static void ApplyCoastalSlipwayLaunchProgressServer(float elapsedSec)
+        {
+            if (ZDOMan.instance == null || ActiveSlipwayPieces.Count == 0)
+            {
+                return;
+            }
+
+            float offsetY = CoastalHarborMath.EvaluateSlipwayLaunchOffset(
+                elapsedSec,
+                CoastalHarborMath.CoastalSlipwayLaunchDurationSec);
+            long sessionId = ZDOMan.GetSessionID();
+            ZNetScene netScene = ZNetScene.instance;
+
+            for (int i = 0; i < ActiveSlipwayPieces.Count; i++)
+            {
+                SlipwayLaunchPiece item = ActiveSlipwayPieces[i];
+                ZDO zdo = ZDOMan.instance.GetZDO(item.ZdoId);
+                if (zdo == null || !zdo.IsValid())
+                {
+                    continue;
+                }
+
+                Vector3 targetPos = new Vector3(
+                    item.InitialPos.x,
+                    item.InitialPos.y + offsetY,
+                    item.InitialPos.z);
+
+                if (!zdo.IsOwner())
+                {
+                    zdo.SetOwner(sessionId);
+                }
+
+                zdo.SetPosition(targetPos);
+
+                if (netScene != null)
+                {
+                    ZNetView znv = netScene.FindInstance(zdo);
+                    if (znv != null)
+                    {
+                        znv.transform.position = targetPos;
+                    }
+                }
+
+                if (_slipwayLaunchGraph != null &&
+                    item.PieceId > 0 &&
+                    _slipwayLaunchGraph.TryGetNode(item.PieceId, out RaftNode node) &&
+                    node != null)
+                {
+                    node.PosY = targetPos.y;
+                }
+            }
+        }
+
+        private static void PlayCoastalSlipwaySplashEffects()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            for (int bay = 1; bay <= 4; bay++)
+            {
+                Vector3 bayPos = FloodBasinManager.GetBuildBayCenter(bay);
+                Vector3 splashPos = new Vector3(bayPos.x, FloodConstants.SeaLevelY + 0.1f, bayPos.z);
+                FloodSpatialAudioVfx.SpawnFirstExistingEffect(SlipwaySplashVfxCandidates, splashPos, Quaternion.identity, 3.0f);
+            }
+        }
+
+        private static void ApplyCoastalWaterVolumeSurge(float surgeOffsetMeters)
+        {
+            List<WaterVolume> instances = WaterVolume.Instances;
+            if (instances == null || instances.Count == 0)
+            {
+                return;
+            }
+
+            Vector3 origin = FloodBasinManager.BasinOrigin;
+            float clampedSurge = Mathf.Clamp(surgeOffsetMeters, 0f, CoastalHarborMath.CoastalOvertimeMaxSurgeMeters);
+            const float maxRadiusSq = 180f * 180f;
+
+            for (int i = 0; i < instances.Count; i++)
+            {
+                WaterVolume wv = instances[i];
+                if (wv == null)
+                {
+                    continue;
+                }
+
+                Vector3 p = wv.transform.position;
+                float dx = p.x - origin.x;
+                float dz = p.z - origin.z;
+                if ((dx * dx) + (dz * dz) > maxRadiusSq)
+                {
+                    continue;
+                }
+
+                if (!ModifiedWaterVolumeBaseOffsets.TryGetValue(wv, out float baseOffset))
+                {
+                    baseOffset = wv.m_surfaceOffset;
+                    ModifiedWaterVolumeBaseOffsets[wv] = baseOffset;
+                }
+
+                wv.m_surfaceOffset = baseOffset + clampedSurge;
+            }
+        }
+
+        public static void RestoreModifiedWaterVolumes()
+        {
+            if (ModifiedWaterVolumeBaseOffsets.Count == 0)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<WaterVolume, float> kvp in ModifiedWaterVolumeBaseOffsets)
+            {
+                if (kvp.Key != null)
+                {
+                    kvp.Key.m_surfaceOffset = kvp.Value;
+                }
+            }
+
+            ModifiedWaterVolumeBaseOffsets.Clear();
+        }
+
+        private static void SyncClientCoastalRaftPiecePositions()
+        {
+            if (!FloodBasinManager.IsCoastalOceanMode ||
+                !IsFloodActive ||
+                ZNetScene.instance == null ||
+                ZNetScene.instance.m_instances == null)
+            {
+                return;
+            }
+
+            bool isServer = ZNet.instance != null && ZNet.instance.IsServer();
+            if (isServer)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<ZDO, ZNetView> kvp in ZNetScene.instance.m_instances)
+            {
+                ZDO zdo = kvp.Key;
+                ZNetView znv = kvp.Value;
+                if (zdo == null || !zdo.IsValid() || znv == null || !zdo.GetBool(FloodZdoKeys.RaftPiece, false))
+                {
+                    continue;
+                }
+
+                Vector3 zPos = zdo.GetPosition();
+                Vector3 curPos = znv.transform.position;
+                if (Mathf.Abs(curPos.y - zPos.y) > 0.01f)
+                {
+                    znv.transform.position = zPos;
+                    if (!_clientSlipwaySplashPlayed && zPos.y <= CoastalHarborMath.CoastalRaftLaunchTargetWorldY + 0.35f)
+                    {
+                        _clientSlipwaySplashPlayed = true;
+                        PlayCoastalSlipwaySplashEffects();
+                    }
+                }
             }
         }
 
@@ -178,6 +497,8 @@ namespace ValheimFlood.Arena
             }
             else
             {
+                RestoreModifiedWaterVolumes();
+                _clientSlipwaySplashPlayed = false;
                 ResetLocalSwimmingAndDunkState();
                 DestroyWaterVisualObjectsOnly();
                 if (!FloodBasinManager.IsSkyBasinActive && !IsBuildSafetyWarpActive)
@@ -199,14 +520,31 @@ namespace ValheimFlood.Arena
                 EnsureBasinSafetyFloor();
             }
 
+            bool coastal = FloodBasinManager.IsCoastalOceanMode;
+            if (coastal && _slipwayLaunchActive)
+            {
+                TickCoastalSlipwayLaunchServer(dt);
+            }
+
             if (IsFloodActive)
             {
                 if (suddenTideOvertime)
                 {
-                    float maxOvertimeY = FloodBasinManager.BasinOrigin.y + 18.0f;
+                    float maxOvertimeY = coastal
+                        ? (FloodBasinManager.FloodTargetWorldY + CoastalHarborMath.CoastalOvertimeMaxSurgeMeters)
+                        : (FloodBasinManager.BasinOrigin.y + 18.0f);
                     CurrentWaterY = Mathf.Min(maxOvertimeY, CurrentWaterY + SuddenTideRiseRateMetersPerSec * dt);
                     TargetWaterY = Mathf.Max(TargetWaterY, CurrentWaterY);
                     CurrentRiseRate = SuddenTideRiseRateMetersPerSec;
+
+                    if (coastal)
+                    {
+                        float surge = Mathf.Clamp(
+                            CurrentWaterY - FloodBasinManager.FloodTargetWorldY,
+                            0f,
+                            CoastalHarborMath.CoastalOvertimeMaxSurgeMeters);
+                        ApplyCoastalWaterVolumeSurge(surge);
+                    }
                 }
                 else if (Mathf.Abs(TargetWaterY - CurrentWaterY) > 0.001f)
                 {
@@ -237,6 +575,11 @@ namespace ValheimFlood.Arena
 
             if (!IsFloodActive)
             {
+                if (ModifiedWaterVolumeBaseOffsets.Count > 0)
+                {
+                    RestoreModifiedWaterVolumes();
+                }
+
                 if (_visualRoot != null)
                 {
                     DestroyWaterVisualObjectsOnly();
@@ -255,6 +598,24 @@ namespace ValheimFlood.Arena
                 {
                     CurrentWaterY = Mathf.MoveTowards(CurrentWaterY, TargetWaterY, Mathf.Abs(CurrentRiseRate) * dt);
                 }
+            }
+
+            if (FloodBasinManager.IsCoastalOceanMode)
+            {
+                float surge = Mathf.Clamp(
+                    CurrentWaterY - FloodBasinManager.FloodTargetWorldY,
+                    0f,
+                    CoastalHarborMath.CoastalOvertimeMaxSurgeMeters);
+                if (surge > 0.01f)
+                {
+                    ApplyCoastalWaterVolumeSurge(surge);
+                }
+                else if (ModifiedWaterVolumeBaseOffsets.Count > 0)
+                {
+                    RestoreModifiedWaterVolumes();
+                }
+
+                SyncClientCoastalRaftPiecePositions();
             }
 
             EnsureWaterVisuals();
@@ -337,6 +698,8 @@ namespace ValheimFlood.Arena
         {
             IsSkySwimmingActive = false;
             IsBuildSafetyWarpActive = false;
+            CancelCoastalSlipwayLaunch();
+            RestoreModifiedWaterVolumes();
             ResetLocalSwimmingAndDunkState();
             DestroyWaterVisualObjectsOnly();
             DestroyBasinSafetyFloor();
@@ -412,12 +775,7 @@ namespace ValheimFlood.Arena
 
                 if (pad.RemainingSeconds <= 0f)
                 {
-                    if (!zdo.IsOwner())
-                    {
-                        zdo.SetOwner(sessionId);
-                    }
-
-                    ZDOMan.instance.DestroyZDO(zdo);
+                    FloodBasinManager.DestroyZdoAndDetachInstance(zdo, sessionId);
                     ActiveBasaltPads.RemoveAt(i);
                     continue;
                 }
@@ -493,7 +851,22 @@ namespace ValheimFlood.Arena
                 _visualRoot = new GameObject("ValheimFlood_WaterVisuals");
             }
 
-            if (_waterPlane == null)
+            if (FloodBasinManager.IsCoastalOceanMode)
+            {
+                // Retire fake flat blue Quad in Coastal Ocean mode: real Valheim WaterVolume waves render natively.
+                if (_waterPlane != null)
+                {
+                    UnityEngine.Object.Destroy(_waterPlane);
+                    _waterPlane = null;
+                }
+
+                if (_waterMaterial != null)
+                {
+                    UnityEngine.Object.Destroy(_waterMaterial);
+                    _waterMaterial = null;
+                }
+            }
+            else if (_waterPlane == null)
             {
                 _waterPlane = GameObject.CreatePrimitive(PrimitiveType.Quad);
                 _waterPlane.name = "ValheimFlood_WaterPlane";
@@ -604,6 +977,7 @@ namespace ValheimFlood.Arena
                 for (int i = 0; i < VisualSerpentCount; i++)
                 {
                     GameObject clone = null;
+                    bool prevForceDisable = ZNetView.m_forceDisableInit;
                     ZNetView.m_forceDisableInit = true;
                     try
                     {
@@ -611,7 +985,7 @@ namespace ValheimFlood.Arena
                     }
                     finally
                     {
-                        ZNetView.m_forceDisableInit = false;
+                        ZNetView.m_forceDisableInit = prevForceDisable;
                     }
 
                     if (clone == null)
@@ -621,6 +995,14 @@ namespace ValheimFlood.Arena
 
                     clone.name = $"ValheimFlood_VisualSerpent_{i + 1}";
                     StripNetworkAiAndPhysics(clone);
+                    Character.s_characters?.RemoveAll(c => c == null);
+
+                    Animator anim = clone.GetComponentInChildren<Animator>(true);
+                    if (anim != null)
+                    {
+                        anim.fireEvents = false;
+                    }
+
                     clone.transform.SetParent(_visualRoot.transform, false);
                     clone.SetActive(true);
                     VisualSerpents.Add(clone);
@@ -628,6 +1010,7 @@ namespace ValheimFlood.Arena
             }
             finally
             {
+                Character.s_characters?.RemoveAll(c => c == null);
                 UnityEngine.Object.Destroy(stagingHolder);
             }
         }
@@ -635,16 +1018,24 @@ namespace ValheimFlood.Arena
         private static void StripNetworkAiAndPhysics(GameObject root)
         {
             // Strip dependents first so Unity never blocks removal of required base components.
+            DestroyComponentsInChildren<EffectArea>(root);
+            DestroyComponentsInChildren<RandomMaterialValues>(root);
             DestroyComponentsInChildren<MonsterAI>(root);
             DestroyComponentsInChildren<BaseAI>(root);
+            DestroyComponentsInChildren<CharacterDrop>(root);
             DestroyComponentsInChildren<CharacterAnimEvent>(root);
             DestroyComponentsInChildren<FootStep>(root);
+            DestroyComponentsInChildren<MaterialVariation>(root);
+            DestroyComponentsInChildren<StaticPhysics>(root);
             DestroyComponentsInChildren<ZSyncAnimation>(root);
             DestroyComponentsInChildren<ZSyncTransform>(root);
+            DestroyComponentsInChildren<Floating>(root);
+            DestroyComponentsInChildren<ImpactEffect>(root);
             DestroyComponentsInChildren<Character>(root);
             DestroyComponentsInChildren<ZNetView>(root);
-            DestroyComponentsInChildren<Rigidbody>(root);
+            DestroyComponentsInChildren<Joint>(root);
             DestroyComponentsInChildren<Collider>(root);
+            DestroyComponentsInChildren<Rigidbody>(root);
         }
 
         private static void DestroyComponentsInChildren<T>(GameObject root) where T : Component
@@ -781,6 +1172,7 @@ namespace ValheimFlood.Arena
                 }
 
                 Vector3 origin = FloodBasinManager.BasinOrigin;
+                bool coastal = FloodBasinManager.IsCoastalOceanMode;
                 Vector3 pos = __instance.transform.position;
                 bool inBasinXZ =
                     Mathf.Abs(pos.x - origin.x) <= BasinHalfExtentXZ &&
@@ -789,7 +1181,10 @@ namespace ValheimFlood.Arena
                 if (IsBuildSafetyWarpActive)
                 {
                     EnsureBasinSafetyFloor();
-                    if (inBasinXZ && pos.y < origin.y - 1.0f)
+                    float buildWarpThresholdY = coastal
+                        ? (FloodConstants.SeaLevelY + 0.15f)
+                        : (origin.y - 1.0f);
+                    if (inBasinXZ && pos.y < buildWarpThresholdY)
                     {
                         int safeTeam = Math.Max(1, LocalPlayerTeamIdForSafetyWarp);
                         Vector3 safePos = FloodBasinManager.GetBuildBayCenter(safeTeam) + Vector3.up * 1.5f;
@@ -810,8 +1205,18 @@ namespace ValheimFlood.Arena
                 if (IsSkySwimmingActive && inBasinXZ && inBasinY)
                 {
                     EnsureBasinSafetyFloor();
-                    __instance.SetLiquidLevel(CurrentWaterY, LiquidType.Water, null);
-                    _droveLocalLiquidLevel = true;
+                    bool needsManualLiquidLevel = !coastal ||
+                                                  CurrentWaterY > (FloodBasinManager.FloodTargetWorldY + 0.05f);
+                    if (needsManualLiquidLevel)
+                    {
+                        __instance.SetLiquidLevel(CurrentWaterY, LiquidType.Water, null);
+                        _droveLocalLiquidLevel = true;
+                    }
+                    else if (_droveLocalLiquidLevel)
+                    {
+                        __instance.SetLiquidLevel(-10000f, LiquidType.Water, null);
+                        _droveLocalLiquidLevel = false;
+                    }
 
                     if (IsFloodActive &&
                         pos.y < CurrentWaterY - 0.35f &&

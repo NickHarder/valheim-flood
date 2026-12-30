@@ -442,7 +442,10 @@ namespace ValheimFlood.Combat
 
             if (!_leviathanSpawnedThisRound && phaseElapsedSec >= balance.LeviathanBreachTimeSec)
             {
-                bool waterReady = mode == FloodGameMode.DrakkarWars || currentWaterY >= (FloodConstants.BuildDeckY - 0.25f);
+                float readyThresholdY = FloodBasinManager.IsCoastalOceanMode
+                    ? (FloodBasinManager.FloodTargetWorldY - 0.45f)
+                    : (FloodConstants.BuildDeckY - 0.25f);
+                bool waterReady = mode == FloodGameMode.DrakkarWars || currentWaterY >= readyThresholdY;
                 if (waterReady)
                 {
                     SpawnLeviathanServer(mode, arenaCenter, currentWaterY, balance);
@@ -454,7 +457,9 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            if (!_leviathanDiving && _leviathanIsSkyBasinMode)
+            bool clampSkyLeviathan = _leviathanIsSkyBasinMode &&
+                                     FloodBasinManager.BasinOrigin.y >= CoastalHarborMath.SkyBasinAltitudeThresholdY;
+            if (!_leviathanDiving && clampSkyLeviathan)
             {
                 _activeLeviathan.m_movementSpeed = 0f;
                 _activeLeviathan.m_maxSpeed = 0f;
@@ -468,7 +473,7 @@ namespace ValheimFlood.Combat
                 {
                     _leviathanDiving = true;
                     _leviathanCleanupTimer = LeviathanPostDiveCleanupSec;
-                    if (_leviathanIsSkyBasinMode)
+                    if (clampSkyLeviathan)
                     {
                         _activeLeviathan.m_movementSpeed = LeviathanDiveMovementSpeed;
                         _activeLeviathan.m_maxSpeed = LeviathanDiveMaxSpeed;
@@ -545,14 +550,16 @@ namespace ValheimFlood.Combat
                 }
             }
 
-            _leviathanIsSkyBasinMode = !isOceanMode;
+            bool isSkyBasinAltitude = !isOceanMode &&
+                                      FloodBasinManager.BasinOrigin.y >= CoastalHarborMath.SkyBasinAltitudeThresholdY;
+            _leviathanIsSkyBasinMode = isSkyBasinAltitude;
             _leviathanSkyAnchorXZ = spawnPos;
 
             if (lev != null)
             {
                 lev.m_hitReactionChance = 0f;
                 lev.m_leaveDelay = Math.Max(3, Mathf.RoundToInt(balance.LeviathanDiveDelaySec));
-                if (!isOceanMode)
+                if (isSkyBasinAltitude)
                 {
                     lev.m_movementSpeed = 0f;
                     lev.m_maxSpeed = 0f;
@@ -634,6 +641,7 @@ namespace ValheimFlood.Combat
         {
             if (!FloodDamageFirewall.IsMatchActive ||
                 FloodDamageFirewall.ActiveMode == FloodGameMode.DrakkarWars ||
+                FloodBasinManager.BasinOrigin.y < CoastalHarborMath.SkyBasinAltitudeThresholdY ||
                 __instance == null)
             {
                 return;
