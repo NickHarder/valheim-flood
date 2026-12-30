@@ -906,6 +906,19 @@ namespace ValheimFlood.Match
             if (IsMatchActive && IsOceanShipMode(CurrentMode))
             {
                 DrakkarShipEngine.TickClient(dt);
+                Player localShipPlayer = Player.m_localPlayer;
+                if (CurrentPhase == FloodPhase.Lobby &&
+                    _arrivalHoldCoroutine == null &&
+                    localShipPlayer != null &&
+                    !localShipPlayer.IsDead() &&
+                    localShipPlayer.transform.position.y < 27.5f)
+                {
+                    Vector3 deckPos = DrakkarShipEngine.GetTeamDeckSpawn(GetLocalTeamOrDefault());
+                    if (deckPos.sqrMagnitude > 0.01f && deckPos.y >= 29.5f)
+                    {
+                        TeleportLocalPlayer(localShipPlayer, deckPos);
+                    }
+                }
             }
             else if (IsMatchActive)
             {
@@ -5836,10 +5849,11 @@ namespace ValheimFlood.Match
                     bool zoneLoaded = ZoneSystem.instance != null &&
                                       ZoneSystem.instance.IsZoneLoaded(ZoneSystem.GetZone(holdPos));
 
-                    if (areaReady &&
-                        (player.GetStandingOnShip() != null ||
-                         hasFloorOrShipCollider ||
-                         (elapsed >= ArrivalHoldZoneFallbackDelaySec && zoneLoaded)))
+                    bool shipMode = IsOceanShipMode(CurrentMode);
+                    bool readyToRelease = shipMode
+                        ? (areaReady && hasFloorOrShipCollider && elapsed >= 0.75f && holdPos.y >= 30.5f)
+                        : (areaReady && (hasFloorOrShipCollider || (elapsed >= ArrivalHoldZoneFallbackDelaySec && zoneLoaded)));
+                    if (readyToRelease)
                     {
                         yield break;
                     }

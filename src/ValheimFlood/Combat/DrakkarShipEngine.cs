@@ -193,8 +193,8 @@ namespace ValheimFlood.Combat
         private static Vector3 GetDeckSpawnLocalOffset(FloodShipClass shipClass)
         {
             return shipClass == FloodShipClass.Karve
-                ? new Vector3(0f, 1.85f, -0.8f)
-                : new Vector3(0.85f, 2.65f, -1.6f);
+                ? new Vector3(0f, 1.95f, -1.0f)
+                : new Vector3(0f, 3.1f, -3.2f);
         }
 
         public static void SpawnFleetServer(Vector3 oceanCenter, FloodShipClass shipClass, FloodBalanceData balance)
@@ -1149,6 +1149,24 @@ namespace ValheimFlood.Combat
             // Enforce 260m inward drift boundary, AI helmsman inputs, and Maelstrom/Winch forces on the authoritative ZDO owner.
             if (__instance.m_nview.IsOwner())
             {
+                // Guard freshly spawned ocean ships against plunging below Y=30m before WaterVolume streams in on unloaded zones.
+                ShipZoneState ownedState = shipTeam == RedTeamId ? RedShipState : BlueShipState;
+                bool shipSunk = ownedState != null && ownedState.IsSunk;
+                if (!shipSunk && shipTr.position.y < OceanSeaLevelY - 0.8f)
+                {
+                    Vector3 clampedPos = new Vector3(shipTr.position.x, OceanSeaLevelY, shipTr.position.z);
+                    shipTr.position = clampedPos;
+                    Rigidbody shipBody = __instance.m_body;
+                    if (shipBody != null)
+                    {
+                        shipBody.position = clampedPos;
+                        if (!shipBody.isKinematic && shipBody.linearVelocity.y < 0f)
+                        {
+                            shipBody.linearVelocity = new Vector3(shipBody.linearVelocity.x, 0f, shipBody.linearVelocity.z);
+                        }
+                    }
+                }
+
                 EnforceOwnerDriftBoundary(__instance);
                 ApplyAiHelmsmanControlsIfOwner(shipTeam, __instance);
                 ApplyOwnerMaelstromAndWinchForces(shipTeam, __instance);

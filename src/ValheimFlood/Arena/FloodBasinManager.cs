@@ -874,6 +874,7 @@ namespace ValheimFlood.Arena
             DestroyComponentsImmediate<RandomMaterialValues>(root);
             DestroyComponentsImmediate<MaterialVariation>(root);
             DestroyComponentsImmediate<StaticPhysics>(root);
+            DestroyComponentsImmediate<CinderSpawner>(root);
             DestroyComponentsImmediate<Fireplace>(root);
             DestroyComponentsImmediate<SmokeSpawner>(root);
             DestroyComponentsImmediate<Piece>(root);
