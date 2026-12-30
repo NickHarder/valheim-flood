@@ -209,6 +209,22 @@ namespace ValheimFlood.UI
             }
         }
 
+        internal static Matrix4x4 BeginGuiScale(out float vw, out float vh)
+        {
+            float uiScale = FloodConfig.UiScale != null ? FloodConfig.UiScale.Value : 1.0f;
+            float scale = Mathf.Clamp((Screen.height / 1080f) * uiScale, 0.80f, 2.25f);
+            vw = Screen.width / scale;
+            vh = Screen.height / scale;
+            Matrix4x4 prev = GUI.matrix;
+            GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(scale, scale, 1f));
+            return prev;
+        }
+
+        internal static void EndGuiScale(Matrix4x4 prev)
+        {
+            GUI.matrix = prev;
+        }
+
         public static void OnGuiDraw()
         {
             if (GUIManager.IsHeadless() || !FloodStateMachine.IsMatchActive || Player.m_localPlayer == null)
@@ -218,59 +234,67 @@ namespace ValheimFlood.UI
 
             EnsureStyles();
 
-            // 1. Icy water hazard vignette when submerged
-            if (FloodStateMachine.IsLocalSubmerged)
+            Matrix4x4 prevMatrix = BeginGuiScale(out float vw, out float vh);
+            try
             {
-                DrawSubmergedVignette();
+                // 1. Icy water hazard vignette when submerged
+                if (FloodStateMachine.IsLocalSubmerged)
+                {
+                    DrawSubmergedVignette(vw, vh);
+                }
+
+                // 2. Top Phase / Timer / WaterY / Ready Bar
+                DrawTopPhaseAndWaterBar(vw);
+
+                // 3. Tactical Status Panel (Raft Buoyancy in Flood, or 4-Zone Drakkar Fleet Panel in Drakkar Wars)
+                if (FloodStateMachine.CurrentMode == FloodGameMode.DrakkarWars)
+                {
+                    DrawDrakkarFleetPanel();
+                }
+                else
+                {
+                    DrawRaftBuoyancyPanel();
+                }
+
+                // 4. Bottom-Center [P] Utility Bar & Repair Channel Progress
+                DrawUtilityBar(vw, vh);
+
+                // 5. Bottom-Right Gold & Quick Hotkey Card
+                DrawGoldAndHotkeysCard(vw, vh);
+
+                // 6. Event Toast Banner
+                if (!string.IsNullOrEmpty(_toastMessage) && Time.unscaledTime <= _toastUntilTime)
+                {
+                    float toastW = 540f;
+                    float toastX = (vw - toastW) * 0.5f;
+                    float toastY = FloodStateMachine.CurrentPhase == FloodPhase.Build ? 116f : 94f;
+                    GUI.Box(new Rect(toastX, toastY, toastW, 34f), GUIContent.none, _panelStyle);
+                    GUI.Label(new Rect(toastX + 8f, toastY + 6f, toastW - 16f, 24f), _cachedToastFormatted, _centerWarnStyle);
+                }
+
+                // 7. 3.5s Remote Phase Banner (with fade-out)
+                if (FloodStateMachine.ActivePhaseBanner != null && FloodStateMachine.ActivePhaseBannerRemainingSec > 0f)
+                {
+                    DrawRemotePhaseBanner(FloodStateMachine.ActivePhaseBanner, FloodStateMachine.ActivePhaseBannerRemainingSec, vw, vh);
+                }
+
+                // 8. MatchOver Podium Superlatives Card
+                if (FloodStateMachine.CurrentPhase == FloodPhase.MatchOver &&
+                    FloodStateMachine.LatestMatchAwards != null &&
+                    !_scoreboardOpen)
+                {
+                    DrawMatchOverPodium(FloodStateMachine.LatestMatchAwards, vw, vh);
+                }
+
+                // 9. [O] Scoreboard Overlay
+                if (_scoreboardOpen)
+                {
+                    DrawScoreboardOverlay(vw, vh);
+                }
             }
-
-            // 2. Top Phase / Timer / WaterY / Ready Bar
-            DrawTopPhaseAndWaterBar();
-
-            // 3. Tactical Status Panel (Raft Buoyancy in Flood, or 4-Zone Drakkar Fleet Panel in Drakkar Wars)
-            if (FloodStateMachine.CurrentMode == FloodGameMode.DrakkarWars)
+            finally
             {
-                DrawDrakkarFleetPanel();
-            }
-            else
-            {
-                DrawRaftBuoyancyPanel();
-            }
-
-            // 4. Bottom-Center [P] Utility Bar & Repair Channel Progress
-            DrawUtilityBar();
-
-            // 5. Bottom-Right Gold & Quick Hotkey Card
-            DrawGoldAndHotkeysCard();
-
-            // 6. Event Toast Banner
-            if (!string.IsNullOrEmpty(_toastMessage) && Time.unscaledTime <= _toastUntilTime)
-            {
-                float toastW = 540f;
-                float toastX = (Screen.width - toastW) * 0.5f;
-                float toastY = FloodStateMachine.CurrentPhase == FloodPhase.Build ? 116f : 94f;
-                GUI.Box(new Rect(toastX, toastY, toastW, 34f), GUIContent.none, _panelStyle);
-                GUI.Label(new Rect(toastX + 8f, toastY + 6f, toastW - 16f, 24f), _cachedToastFormatted, _centerWarnStyle);
-            }
-
-            // 7. 3.5s Remote Phase Banner (with fade-out)
-            if (FloodStateMachine.ActivePhaseBanner != null && FloodStateMachine.ActivePhaseBannerRemainingSec > 0f)
-            {
-                DrawRemotePhaseBanner(FloodStateMachine.ActivePhaseBanner, FloodStateMachine.ActivePhaseBannerRemainingSec);
-            }
-
-            // 8. MatchOver Podium Superlatives Card
-            if (FloodStateMachine.CurrentPhase == FloodPhase.MatchOver &&
-                FloodStateMachine.LatestMatchAwards != null &&
-                !_scoreboardOpen)
-            {
-                DrawMatchOverPodium(FloodStateMachine.LatestMatchAwards);
-            }
-
-            // 9. [O] Scoreboard Overlay
-            if (_scoreboardOpen)
-            {
-                DrawScoreboardOverlay();
+                EndGuiScale(prevMatrix);
             }
         }
 
@@ -278,7 +302,7 @@ namespace ValheimFlood.UI
         // HUD Sections (FL-5 Dirty-Checked Zero-GC String Caching)
         // -----------------------------------------------------------------
 
-        private static void DrawTopPhaseAndWaterBar()
+        private static void DrawTopPhaseAndWaterBar(float vw)
         {
             FloodGameMode mode = FloodStateMachine.CurrentMode;
             FloodPhase phase = FloodStateMachine.CurrentPhase;
@@ -292,7 +316,7 @@ namespace ValheimFlood.UI
                 h += 22f;
             }
 
-            float x = (Screen.width - w) * 0.5f;
+            float x = (vw - w) * 0.5f;
             float y = 12f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
@@ -385,7 +409,7 @@ namespace ValheimFlood.UI
             float w = 276f;
             float h = 116f;
             float x = 16f;
-            float y = 16f;
+            float y = 108f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
             GUI.Label(new Rect(x + 10f, y + 8f, w - 20f, 20f), "<color=#FFD466><b>RAFT BUOYANCY MONITOR</b></color>", _labelStyle);
@@ -455,7 +479,7 @@ namespace ValheimFlood.UI
             float w = 310f;
             float h = 178f;
             float x = 16f;
-            float y = 16f;
+            float y = 108f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
             GUI.Label(new Rect(x + 10f, y + 8f, w - 20f, 20f), "<color=#FFD466><b>DRAKKAR FLEET INTEGRITY (4-ZONE)</b></color>", _labelStyle);
@@ -511,13 +535,13 @@ namespace ValheimFlood.UI
             GUI.Label(new Rect(rect.x, rect.y + 36f, rect.width, 24f), CachedShipSub[slot], _subLabelStyle);
         }
 
-        private static void DrawUtilityBar()
+        private static void DrawUtilityBar(float vw, float vh)
         {
             float repairProgress = FloodStateMachine.PlankRepairChannelProgress;
             float w = 290f;
             float h = repairProgress > 0.001f ? 70f : 48f;
-            float x = (Screen.width - w) * 0.5f;
-            float y = Screen.height - h - 18f;
+            float x = (vw - w) * 0.5f;
+            float y = vh - h - 18f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
 
@@ -570,12 +594,12 @@ namespace ValheimFlood.UI
             }
         }
 
-        private static void DrawGoldAndHotkeysCard()
+        private static void DrawGoldAndHotkeysCard(float vw, float vh)
         {
             float w = 246f;
             float h = 84f;
-            float x = Screen.width - w - 16f;
-            float y = Screen.height - h - 18f;
+            float x = vw - w - 16f;
+            float y = vh - h - 18f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
 
@@ -601,7 +625,7 @@ namespace ValheimFlood.UI
                 _subLabelStyle);
         }
 
-        private static void DrawRemotePhaseBanner(FloodPhaseBannerData banner, float remainingSec)
+        private static void DrawRemotePhaseBanner(FloodPhaseBannerData banner, float remainingSec, float vw, float vh)
         {
             if (!ReferenceEquals(banner, _lastBannerRef))
             {
@@ -628,10 +652,10 @@ namespace ValheimFlood.UI
                 return;
             }
 
-            float w = Mathf.Min(600f, Screen.width - 48f);
+            float w = Mathf.Min(600f, vw - 48f);
             float h = string.IsNullOrEmpty(banner.Subtitle) ? 58f : 86f;
-            float x = (Screen.width - w) * 0.5f;
-            float y = Mathf.Max(128f, Screen.height * 0.21f);
+            float x = (vw - w) * 0.5f;
+            float y = Mathf.Max(128f, vh * 0.21f);
 
             Color prevColor = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, alpha);
@@ -653,7 +677,7 @@ namespace ValheimFlood.UI
             GUI.color = prevColor;
         }
 
-        private static void DrawMatchOverPodium(FloodMatchAwardsData awards)
+        private static void DrawMatchOverPodium(FloodMatchAwardsData awards, float vw, float vh)
         {
             if (!ReferenceEquals(awards, _lastAwardsRef))
             {
@@ -685,10 +709,10 @@ namespace ValheimFlood.UI
                 _cachedPodiumCount = count;
             }
 
-            float w = Mathf.Min(640f, Screen.width - 48f);
+            float w = Mathf.Min(640f, vw - 48f);
             float h = 122f + (_cachedPodiumCount * 36f);
-            float x = (Screen.width - w) * 0.5f;
-            float y = Mathf.Max(128f, (Screen.height - h) * 0.46f);
+            float x = (vw - w) * 0.5f;
+            float y = Mathf.Max(128f, (vh - h) * 0.46f);
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
 
@@ -718,22 +742,22 @@ namespace ValheimFlood.UI
             GUILayout.EndArea();
         }
 
-        private static void DrawSubmergedVignette()
+        private static void DrawSubmergedVignette(float vw, float vh)
         {
             float pulse = 0.22f + (0.14f * Mathf.Abs(Mathf.Sin(Time.unscaledTime * 4.5f)));
             Color prev = GUI.color;
             GUI.color = new Color(0.25f, 0.72f, 1.0f, pulse);
 
             float border = 26f;
-            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, border), _vignetteTex);
-            GUI.DrawTexture(new Rect(0f, Screen.height - border, Screen.width, border), _vignetteTex);
-            GUI.DrawTexture(new Rect(0f, border, border, Screen.height - (border * 2f)), _vignetteTex);
-            GUI.DrawTexture(new Rect(Screen.width - border, border, border, Screen.height - (border * 2f)), _vignetteTex);
+            GUI.DrawTexture(new Rect(0f, 0f, vw, border), _vignetteTex);
+            GUI.DrawTexture(new Rect(0f, vh - border, vw, border), _vignetteTex);
+            GUI.DrawTexture(new Rect(0f, border, border, vh - (border * 2f)), _vignetteTex);
+            GUI.DrawTexture(new Rect(vw - border, border, border, vh - (border * 2f)), _vignetteTex);
             GUI.color = prev;
 
             float warnW = 420f;
-            float warnX = (Screen.width - warnW) * 0.5f;
-            float warnY = Screen.height - 120f;
+            float warnX = (vw - warnW) * 0.5f;
+            float warnY = vh - 120f;
             GUI.Box(new Rect(warnX, warnY, warnW, 34f), GUIContent.none, _panelStyle);
             GUI.Label(
                 new Rect(warnX + 8f, warnY + 6f, warnW - 16f, 24f),
@@ -741,12 +765,12 @@ namespace ValheimFlood.UI
                 _centerWarnStyle);
         }
 
-        private static void DrawScoreboardOverlay()
+        private static void DrawScoreboardOverlay(float vw, float vh)
         {
-            float w = Mathf.Min(680f, Screen.width - 48f);
-            float h = Mathf.Min(420f, Screen.height - 96f);
-            float x = (Screen.width - w) * 0.5f;
-            float y = (Screen.height - h) * 0.5f;
+            float w = Mathf.Min(680f, vw - 48f);
+            float h = Mathf.Min(420f, vh - 96f);
+            float x = (vw - w) * 0.5f;
+            float y = (vh - h) * 0.5f;
 
             GUI.Box(new Rect(x, y, w, h), GUIContent.none, _panelStyle);
 

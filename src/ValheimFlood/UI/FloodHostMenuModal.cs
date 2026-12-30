@@ -43,6 +43,8 @@ namespace ValheimFlood.UI
         private static readonly GUILayoutOption[] OptCaptureBtn = { GUILayout.Width(96f), GUILayout.Height(28f) };
         private static readonly GUILayoutOption[] OptToggleCol = { GUILayout.Width(385f), GUILayout.Height(24f) };
         private static readonly GUILayoutOption[] OptFooterAction = { GUILayout.Height(38f) };
+        private static readonly string HostTitleText =
+            $"<color=#FFD466><b>VALHEIM FLOOD v{FloodConstants.PluginVersion} — HOST CONTROL PANEL</b></color>  <size=12><color=#C0C8D0>[F7]</color></size>";
 
         private static bool _isOpen;
         private static bool _isBlockingInput;
@@ -189,19 +191,22 @@ namespace ValheimFlood.UI
             EnsureStyles();
             EnsureDefaultsLoaded();
 
-            float width = Mathf.Min(880f, Screen.width - 48f);
-            float height = Mathf.Min(700f, Screen.height - 48f);
-            float x = (Screen.width - width) * 0.5f;
-            float y = (Screen.height - height) * 0.5f;
+            Matrix4x4 prevMatrix = FloodHudOverlay.BeginGuiScale(out float vw, out float vh);
+            try
+            {
+                float width = Mathf.Min(880f, vw - 48f);
+                float height = Mathf.Min(700f, vh - 48f);
+                float x = (vw - width) * 0.5f;
+                float y = (vh - height) * 0.5f;
 
-            GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
+                GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
 
-            // Header bar
-            GUILayout.BeginHorizontal(OptNone);
-            GUILayout.Label(
-                "<color=#FFD466><b>VALHEIM FLOOD v1.1.0 — HOST CONTROL PANEL</b></color>  <size=12><color=#C0C8D0>[F7]</color></size>",
-                _titleStyle,
-                OptNone);
+                // Header bar
+                GUILayout.BeginHorizontal(OptNone);
+                GUILayout.Label(
+                    HostTitleText,
+                    _titleStyle,
+                    OptNone);
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Close [Esc]", _btnStyle, OptCloseButton))
             {
@@ -436,6 +441,11 @@ namespace ValheimFlood.UI
                 OptNone);
 
             GUILayout.EndArea();
+            }
+            finally
+            {
+                FloodHudOverlay.EndGuiScale(prevMatrix);
+            }
         }
 
         private static void DrawBasinPickerGrid()
@@ -463,7 +473,11 @@ namespace ValheimFlood.UI
 
         private static void DrawCaptureNearbyHarborRow()
         {
-            GUILayout.Label("<color=#9CE0FF><b>Capture Nearby Harbor (Custom Sky Basin)</b></color>", _subStyle, OptNone);
+            bool isRemoteClient = ZNet.instance != null && !ZNet.instance.IsServer();
+            string headerText = isRemoteClient
+                ? "<color=#9CE0FF><b>Capture Nearby Harbor (Custom Sky Basin)</b></color>  <color=#FFBE55>(Host / Server only)</color>"
+                : "<color=#9CE0FF><b>Capture Nearby Harbor (Custom Sky Basin)</b></color>";
+            GUILayout.Label(headerText, _subStyle, OptNone);
             GUILayout.Space(2f);
 
             GUILayout.BeginHorizontal(OptNone);
@@ -487,6 +501,8 @@ namespace ValheimFlood.UI
             _captureAutoClearBays = GUILayout.Toggle(_captureAutoClearBays, " Auto-Clear Bays", _toggleStyle, OptWidth130);
 
             GUILayout.FlexibleSpace();
+            bool prevEnabled = GUI.enabled;
+            GUI.enabled = !isRemoteClient;
             if (GUILayout.Button("Capture", _btnSelectedStyle, OptCaptureBtn))
             {
                 FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
@@ -498,6 +514,7 @@ namespace ValheimFlood.UI
                           status.IndexOf("cannot", StringComparison.OrdinalIgnoreCase) < 0;
                 SetFeedback(string.IsNullOrEmpty(status) ? "Capture command dispatched." : status, ok);
             }
+            GUI.enabled = prevEnabled;
             GUILayout.EndHorizontal();
         }
 

@@ -29,6 +29,7 @@ namespace ValheimFlood.Config
         public static ConfigEntry<bool> DebugLogging { get; private set; }
         public static ConfigEntry<string> AdminSteamIds { get; private set; }
         public static ConfigEntry<bool> AutoCleanupOrphansOnBoot { get; private set; }
+        public static ConfigEntry<float> UiScale { get; private set; }
 
         public static void Bind(ConfigFile config)
         {
@@ -130,6 +131,14 @@ namespace ValheimFlood.Config
                 "AutoCleanupOrphansOnBoot",
                 true,
                 "Automatically sweep orphaned vf_round_piece ZDOs in the NW sky sector after an unexpected crash.");
+
+            UiScale = config.Bind(
+                "UI",
+                "UiScale",
+                1.0f,
+                new ConfigDescription(
+                    "Multiplier for 1440p/4K HUD and modal scaling (0.75 - 2.0, default: 1.0).",
+                    new AcceptableValueRange<float>(0.75f, 2.0f)));
         }
 
         public static bool IsAdminPeer(string rawPeerId)

@@ -537,7 +537,7 @@ namespace ValheimFlood.Tests
                 Assert.True(providers!.TryGetValue("Flood", out IDictionary<string, object>? entry));
                 Assert.NotNull(entry);
                 Assert.Equal("Flood", entry!["ModId"]);
-                Assert.Equal("1.1.0", entry["Version"]);
+                Assert.Equal("1.1.1", entry["Version"]);
                 Assert.Equal("F7", entry["MenuKey"]);
 
                 IDictionary<string, object>? received = null;
@@ -590,9 +590,9 @@ namespace ValheimFlood.Tests
         // =================================================================
 
         [Fact]
-        public void PluginVersionConstant_IsV110()
+        public void PluginVersionConstant_IsV111()
         {
-            Assert.Equal("1.1.0", FloodConstants.PluginVersion);
+            Assert.Equal("1.1.1", FloodConstants.PluginVersion);
         }
 
         [Fact]

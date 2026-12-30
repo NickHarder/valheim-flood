@@ -1,4 +1,4 @@
-# ValheimFlood (`v1.1.0`) — Viking Flood: Build-a-Raft & Drakkar Ship Wars
+# ValheimFlood (`v1.1.1`) — Viking Flood: Build-a-Raft & Drakkar Ship Wars
 
 **ValheimFlood** brings two classic Garry's Mod party gamemodes — **Flood** (*build a makeshift raft from timber, corewood, darkwood, stone, and black marble on a dry basin, survive the rising tide, and shatter rival rafts into serpent-infested waters*) and **Drakkar Ship Wars** (*crewed wooden warships trading broadside siege catapults, harpoon winches, powder keg sabotage, and boarding skirmishes on the open ocean*) — into **Valheim 1.0**.
 
@@ -17,7 +17,15 @@ Built for Steam PC friend groups (`1–16` players, listen-server and headless d
 
 ---
 
-## What's New in `v1.1.0`
+## What's New in `v1.1.1`
+
+- **1440p/4K Resolution-Aware UI Scaling**: New `[UI] UiScale` BepInEx setting (`0.75–2.0`, default `1.0`) scales the HUD overlay, `[N]` Haldor Shop, and `[F7]` Host Control Panel crisply across 1080p, 1440p, and 4K displays.
+- **Hotbar-Safe HUD Layout & Shop Clarity**: Shifted top-left Raft Buoyancy and Drakkar Fleet panels below Valheim's `1–8` hotbar (`y = 108`), renamed Starter Raft replace to **`REPLACE (100% Refund)`**, added functional descriptions for `piece_shieldgenerator` and `piece_turret`, and guarded Capture Nearby Harbor on remote clients (`Host / Server only`).
+- **PartyHub Polish & Non-Leaking Twists**: Added friendly PartyHub arena aliases (`MeadowsBay`, `BlackForestFjord`, `Ashlands`/`Caldera`/`OceanArena`), `Karve`/`Drakkar` leg selection, mapped `HighTide` / `StormSurge` / `ChaosWaves` twist presets with automatic pre-leg balance snapshot/restore, Emergency Life-Raft deployment alerts, and round-winner announcements on `PlaylistRotate`.
+
+---
+
+## Highlights from `v1.1.0`
 
 ### 1. Multiplayer Hardening & Sky Arena Polish
 - **Sky Arena Recast NavMesh Unlock (`SkyArenaPathfindingPatches`)**: Unlocks `Pathfinding` tile baking at `Y = 5600m` exclusively within `±128m` of the active Flood basin without disturbing survival quadrants.
@@ -79,7 +87,7 @@ Toggle any twist with 1 click in **`[F7]` Host Menu -> Valheim 1.0 Twists & Poli
 
 ## Suite Coexistence Contract (Zero Collisions)
 
-`ValheimFlood v1.1.0` installs cleanly alongside `ValheimPropHunt`, `ValheimTTT`, and `ValheimPartyHub`:
+`ValheimFlood v1.1.1` installs cleanly alongside `ValheimPropHunt`, `ValheimTTT`, and `ValheimPartyHub`:
 - **BepInEx GUID**: `com.nharder.valheimflood` (depends on `BepInExPack_Valheim 5.4.2360` & `Jötunn 2.30.3`).
 - **4 Conflict-Free Default Hotkeys** (rebindable via BepInEx config):
   - **`F7`** — Host Control Menu (Mode, Basin/Ship, Capture Harbor, Bots, Profiles, Twists, Start/Stop)
@@ -108,7 +116,7 @@ Toggle any twist with 1 click in **`[F7]` Host Menu -> Valheim 1.0 Twists & Poli
 ## Installation
 
 1. Install **`denikson-BepInExPack_Valheim` (`5.4.2360`)** and **`ValheimModding-Jotunn` (`2.30.3`)** in r2modman, Gale, or your Valheim dedicated server.
-2. Import `ValheimFlood-1.1.0.zip` or copy `plugins/ValheimFlood/ValheimFlood.dll` into `BepInEx/plugins/ValheimFlood/`.
+2. Import `ValheimFlood-1.1.1.zip` or copy `plugins/ValheimFlood/ValheimFlood.dll` into `BepInEx/plugins/ValheimFlood/`.
 3. For dedicated servers, launch via `./start_server_bepinex.sh` with `-crossplay` disabled.
 
 ---

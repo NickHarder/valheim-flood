@@ -299,6 +299,24 @@ namespace ValheimFlood.Arena
                 }
             }
 
+            // Friendly ValheimPartyHub arena aliases mapped before fallback
+            if (string.Equals(trimmed, "MeadowsBay", StringComparison.OrdinalIgnoreCase))
+            {
+                return "MeadhallBasin";
+            }
+
+            if (string.Equals(trimmed, "BlackForestFjord", StringComparison.OrdinalIgnoreCase))
+            {
+                return "DvergrAtoll";
+            }
+
+            if (string.Equals(trimmed, "Ashlands", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "Caldera", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "OceanArena", StringComparison.OrdinalIgnoreCase))
+            {
+                return "AshlandsCaldera";
+            }
+
             return BuiltInBasinNames[0];
         }
 

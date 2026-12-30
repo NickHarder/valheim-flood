@@ -104,6 +104,8 @@ namespace ValheimFlood.Match
         private static FloodShipClass _configuredShipClass = FloodShipClass.Drakkar;
         private static int _configuredBotCount = 2;
         private static int _partyHubRoundOverride;
+        private static FloodBalanceData _prePartyHubBalanceSnapshot;
+        private static string _lastRoundWinnerBanner = string.Empty;
         private static Vector3 _activeOceanCenter;
         private static bool _suddenTideOvertime;
         private static float _suddenTideElapsed;
@@ -277,6 +279,9 @@ namespace ValheimFlood.Match
                 return false;
             }
 
+            // Ensure no prior PartyHub twist leaks into a new leg
+            RestorePrePartyHubBalanceServer();
+
             FloodGameMode mode = _configuredMode;
             string arenaOrShip = string.Empty;
             int bots = _configuredBotCount;
@@ -308,33 +313,79 @@ namespace ValheimFlood.Match
 
                 if (TryGetSpecString(spec, "TwistPreset", out string twistPreset) && !string.IsNullOrWhiteSpace(twistPreset))
                 {
-                    if (FloodProfileManager.TryLoadProfile(twistPreset, out FloodBalanceData loaded, out _))
+                    string twistToken = twistPreset.Trim();
+                    FloodBalanceData twisted = null;
+
+                    if (string.Equals(twistToken, "HighTide", StringComparison.OrdinalIgnoreCase))
                     {
-                        FloodBalanceConfig.ApplyBalance(loaded);
+                        twisted = (FloodBalanceConfig.Current ?? new FloodBalanceData()).Clone();
+                        twisted.FloodRiseDurationSec = Mathf.Min(twisted.FloodRiseDurationSec, 9f);
+                        twisted.EnableBoilingScaldTide = true;
+                    }
+                    else if (string.Equals(twistToken, "StormSurge", StringComparison.OrdinalIgnoreCase))
+                    {
+                        twisted = (FloodBalanceConfig.Current ?? new FloodBalanceData()).Clone();
+                        twisted.EnableOdinWindSqualls = true;
+                        twisted.EnableMaelstromWhirlpool = true;
+                        twisted.EnableLeviathanIslandTwist = true;
+                        twisted.WindSquallIntervalSec = Mathf.Min(twisted.WindSquallIntervalSec, 30f);
+                    }
+                    else if (string.Equals(twistToken, "ChaosWaves", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(twistToken, "ChaosMode", StringComparison.OrdinalIgnoreCase))
+                    {
+                        twisted = FloodProfileManager.TryLoadProfile("turbo_chaos", out FloodBalanceData turbo, out _) && turbo != null
+                            ? turbo.Clone()
+                            : (FloodBalanceConfig.Current ?? new FloodBalanceData()).Clone();
+                        twisted.EnableLeviathanIslandTwist = true;
+                        twisted.EnableYardarmGrappleAndHarpoonWinch = true;
+                        twisted.EnableMaelstromWhirlpool = true;
+                        twisted.EnableBoilingScaldTide = true;
+                        twisted.EnableFlotsamAndGjallOvertime = true;
+                        twisted.EnableOdinWindSqualls = true;
+                    }
+                    else if (FloodProfileManager.TryLoadProfile(twistToken, out FloodBalanceData loaded, out _))
+                    {
+                        twisted = loaded;
+                    }
+
+                    if (twisted != null)
+                    {
+                        _prePartyHubBalanceSnapshot = (FloodBalanceConfig.Current ?? new FloodBalanceData()).Clone();
+                        FloodBalanceConfig.ApplyBalance(twisted);
                         FloodRpcBus.BroadcastBalanceJson(FloodBalanceConfig.SerializeJson(FloodBalanceConfig.Current));
                     }
                 }
             }
 
-            if (string.IsNullOrWhiteSpace(arenaOrShip))
+            if (mode == FloodGameMode.DrakkarWars)
             {
-                if (mode == FloodGameMode.DrakkarWars)
+                if (string.Equals(arenaOrShip, "Karve", StringComparison.OrdinalIgnoreCase))
+                {
+                    arenaOrShip = FloodShipClass.Karve.ToString();
+                }
+                else if (string.Equals(arenaOrShip, "Drakkar", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(arenaOrShip, "OceanArena", StringComparison.OrdinalIgnoreCase))
+                {
+                    arenaOrShip = FloodShipClass.Drakkar.ToString();
+                }
+                else if (string.IsNullOrWhiteSpace(arenaOrShip))
                 {
                     arenaOrShip = _configuredShipClass.ToString();
                 }
-                else
-                {
-                    string[] available = FloodBasinManager.ListAvailableBasins();
-                    arenaOrShip = available != null && available.Length > 0
-                        ? available[UnityEngine.Random.Range(0, available.Length)]
-                        : _configuredBasin;
-                }
+            }
+            else if (string.IsNullOrWhiteSpace(arenaOrShip))
+            {
+                string[] available = FloodBasinManager.ListAvailableBasins();
+                arenaOrShip = available != null && available.Length > 0
+                    ? available[UnityEngine.Random.Range(0, available.Length)]
+                    : _configuredBasin;
             }
 
             bool started = StartMatchServer(mode, arenaOrShip, bots, out string feedback);
             if (!started)
             {
                 _partyHubRoundOverride = 0;
+                RestorePrePartyHubBalanceServer();
                 Jotunn.Logger.LogWarning($"[ValheimFlood] PartyHub StartLegServer failed: {feedback}");
             }
 
@@ -348,8 +399,44 @@ namespace ValheimFlood.Match
                 return;
             }
 
+            bool isPlaylistRotate = string.Equals(reason, "PlaylistRotate", StringComparison.OrdinalIgnoreCase);
+            string winnerBanner = _lastRoundWinnerBanner;
+
             _partyHubRoundOverride = 0;
             StopMatchServer(string.IsNullOrWhiteSpace(reason) ? "Stopped by ValheimPartyHub" : reason);
+            RestorePrePartyHubBalanceServer();
+
+            if (isPlaylistRotate && !string.IsNullOrWhiteSpace(winnerBanner))
+            {
+                string summary = $"ValheimFlood Round Winner: {winnerBanner}";
+                Jotunn.Logger.LogInfo("[ValheimFlood] " + summary);
+                if (!GUIManager.IsHeadless())
+                {
+                    Player local = Player.m_localPlayer;
+                    if (local != null)
+                    {
+                        local.Message(MessageHud.MessageType.Center, summary, 0, null, false);
+                    }
+
+                    FloodHudOverlay.ShowToast(summary, 4.0f);
+                }
+            }
+        }
+
+        private static void RestorePrePartyHubBalanceServer()
+        {
+            if (_prePartyHubBalanceSnapshot == null)
+            {
+                return;
+            }
+
+            FloodBalanceData restored = _prePartyHubBalanceSnapshot;
+            _prePartyHubBalanceSnapshot = null;
+            FloodBalanceConfig.ApplyBalance(restored);
+            if (ZNet.instance != null && ZNet.instance.IsServer())
+            {
+                FloodRpcBus.BroadcastBalanceJson(FloodBalanceConfig.SerializeJson(FloodBalanceConfig.Current));
+            }
         }
 
         // -----------------------------------------------------------------
@@ -404,6 +491,7 @@ namespace ValheimFlood.Match
                 LatestMatchAwards = null;
                 ActivePhaseBanner = null;
                 ActivePhaseBannerRemainingSec = 0f;
+                _lastRoundWinnerBanner = string.Empty;
 
                 CurrentMode = mode;
                 CurrentRound = 1;
@@ -468,6 +556,7 @@ namespace ValheimFlood.Match
             ReadyPeers.Clear();
             SubmergedPeersLastTick.Clear();
             _partyHubRoundOverride = 0;
+            _lastRoundWinnerBanner = string.Empty;
 
             FloodBuildAndShopService.Reset();
             FloodDamageFirewall.Reset();
@@ -1545,6 +1634,8 @@ namespace ValheimFlood.Match
             ActivePhaseBanner = null;
             ActivePhaseBannerRemainingSec = 0f;
             LatestMatchAwards = null;
+            _prePartyHubBalanceSnapshot = null;
+            _lastRoundWinnerBanner = string.Empty;
             LocalBuoyancy = null;
             IsLocalSubmerged = false;
 
@@ -1934,6 +2025,7 @@ namespace ValheimFlood.Match
             _scoreboardSyncAccum = 0f;
             ReadyPeers.Clear();
             SubmergedPeersLastTick.Clear();
+            _lastRoundWinnerBanner = string.Empty;
             FloodNavalTwistsController.ResetAll();
 
             Player localPlayer = !GUIManager.IsHeadless() ? Player.m_localPlayer : null;
@@ -2052,10 +2144,11 @@ namespace ValheimFlood.Match
 
         private static void TransitionToFloodRiseServer(FloodBalanceData balance)
         {
+            bool deployedEmergencyRaft = false;
             // Track 3: Automatic 80g Emergency Life-Raft Safety Net for empty teams before the flood rises!
             if (balance.EnableAutoLifeRaftSafetyNet && CurrentMode != FloodGameMode.DrakkarWars)
             {
-                DeployEmergencyLifeRaftsForEmptyTeamsServer();
+                deployedEmergencyRaft = DeployEmergencyLifeRaftsForEmptyTeamsServer() > 0;
             }
 
             FloodBuildAndShopService.IsFloodBuildActive = false;
@@ -2079,10 +2172,13 @@ namespace ValheimFlood.Match
             }
 
             BroadcastCurrentMatchStateServer();
-            BroadcastPhaseBannerServer(
-                "THE TIDE RISES!",
-                "Board your raft — freezing serpent waters ascending!",
-                "#4DC8FF");
+            if (!deployedEmergencyRaft)
+            {
+                BroadcastPhaseBannerServer(
+                    "THE TIDE RISES!",
+                    "Board your raft — freezing serpent waters ascending!",
+                    "#4DC8FF");
+            }
         }
 
         private static void TransitionToFloodFightServer(FloodBalanceData balance)
@@ -2402,6 +2498,28 @@ namespace ValheimFlood.Match
         private static void EndRoundServer(int winningTeamId, string winningPeerId, string banner, FloodBalanceData balance)
         {
             Economy.AwardRoundEndPayouts(winningTeamId, winningPeerId);
+
+            if (winningTeamId > 0 || !string.IsNullOrWhiteSpace(winningPeerId))
+            {
+                string winnerLabel = banner;
+                if (!string.IsNullOrWhiteSpace(winningPeerId))
+                {
+                    string normWin = FloodPeerIdHelper.NormalizePeerId(winningPeerId);
+                    if (Economy.Players.TryGetValue(normWin, out PlayerMatchState winnerState) &&
+                        !string.IsNullOrWhiteSpace(winnerState.DisplayName))
+                    {
+                        winnerLabel = $"{winnerState.DisplayName} ({banner})";
+                    }
+                }
+
+                _lastRoundWinnerBanner = !string.IsNullOrWhiteSpace(winnerLabel)
+                    ? winnerLabel
+                    : $"Team {winningTeamId} won the round!";
+            }
+            else
+            {
+                _lastRoundWinnerBanner = string.Empty;
+            }
 
             foreach (PlayerMatchState p in Economy.Players.Values)
             {
@@ -3090,14 +3208,15 @@ namespace ValheimFlood.Match
             }
         }
 
-        private static void DeployEmergencyLifeRaftsForEmptyTeamsServer()
+        private static int DeployEmergencyLifeRaftsForEmptyTeamsServer()
         {
             StarterRaftTemplate lifeRaft = StarterRaftCatalog.EmergencyLifeRaft;
             if (lifeRaft == null)
             {
-                return;
+                return 0;
             }
 
+            int deployedCount = 0;
             var handledTeams = new HashSet<int>();
             foreach (PlayerMatchState p in Economy.Players.Values)
             {
@@ -3121,9 +3240,22 @@ namespace ValheimFlood.Match
                     SpawnStarterTemplatePiecesServer(p.TeamId, lifeRaft);
                     BroadcastSingleEconomyServer(p.PeerId);
                     FloodRpcBus.BroadcastBuoyancy(Graph.GetTeamSummary(p.TeamId));
+                    deployedCount++;
                     Jotunn.Logger.LogInfo($"[ValheimFlood] Deployed automatic {lifeRaft.CostGold}g Emergency Life-Raft for Team {p.TeamId}.");
                 }
             }
+
+            if (deployedCount > 0)
+            {
+                string alert = $"Auto Life-Raft deployed (-{lifeRaft.CostGold}g) — jump aboard!";
+                BroadcastPhaseBannerServer("THE TIDE RISES!", alert, "#FFD700", 4.0f);
+                if (!GUIManager.IsHeadless())
+                {
+                    FloodHudOverlay.ShowToast(alert, 4.5f);
+                }
+            }
+
+            return deployedCount;
         }
 
         // -----------------------------------------------------------------
@@ -3957,7 +4089,7 @@ namespace ValheimFlood.Match
                 return FloodShipClass.Karve;
             }
 
-            if (clean.Contains("drakkar") || clean.Contains("ashlands"))
+            if (clean.Contains("drakkar") || clean.Contains("ashlands") || clean.Contains("oceanarena"))
             {
                 return FloodShipClass.Drakkar;
             }

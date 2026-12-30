@@ -818,7 +818,7 @@ namespace ValheimFlood.Tests
             Assert.True(tomlMatch.Success, "Could not locate versionNumber in packaging/thunderstore.toml.");
             string tomlVer = tomlMatch.Groups[1].Value.Trim();
 
-            Assert.Equal("1.1.0", manifestVer);
+            Assert.Equal("1.1.1", manifestVer);
             Assert.Equal(manifestVer, csprojVer);
             Assert.Equal(manifestVer, pluginVer);
             Assert.Equal(manifestVer, tomlVer);

@@ -55,7 +55,7 @@ namespace ValheimFlood.Core
     {
         public const string PluginGuid = "com.nharder.valheimflood";
         public const string PluginName = "ValheimFlood";
-        public const string PluginVersion = "1.1.0";
+        public const string PluginVersion = "1.1.1";
 
         public const string CrossModMutexKey = "ValheimPartyMods.ActiveGamemode";
         public const string CrossModMutexToken = "Flood";

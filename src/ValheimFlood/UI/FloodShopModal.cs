@@ -32,7 +32,7 @@ namespace ValheimFlood.UI
         private static readonly GUILayoutOption[] OptTabButton = { GUILayout.Height(28f) };
         private static readonly GUILayoutOption[] OptBuyButton = { GUILayout.Width(132f), GUILayout.Height(36f) };
         private static readonly GUILayoutOption[] OptStarterBuildButton = { GUILayout.Width(116f), GUILayout.Height(34f) };
-        private static readonly GUILayoutOption[] OptStarterReplaceButton = { GUILayout.Width(82f), GUILayout.Height(34f) };
+        private static readonly GUILayoutOption[] OptStarterReplaceButton = { GUILayout.Width(164f), GUILayout.Height(34f) };
         private static readonly GUILayoutOption[] OptScrollExpand = { GUILayout.ExpandHeight(true) };
 
         private static bool _isOpen;
@@ -144,12 +144,15 @@ namespace ValheimFlood.UI
 
             EnsureStyles();
 
-            float width = Mathf.Min(800f, Screen.width - 48f);
-            float height = Mathf.Min(620f, Screen.height - 48f);
-            float x = (Screen.width - width) * 0.5f;
-            float y = (Screen.height - height) * 0.5f;
+            Matrix4x4 prevMatrix = FloodHudOverlay.BeginGuiScale(out float vw, out float vh);
+            try
+            {
+                float width = Mathf.Min(800f, vw - 48f);
+                float height = Mathf.Min(620f, vh - 48f);
+                float x = (vw - width) * 0.5f;
+                float y = (vh - height) * 0.5f;
 
-            GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
+                GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
 
             // Header
             GUILayout.BeginHorizontal(OptNone);
@@ -267,12 +270,17 @@ namespace ValheimFlood.UI
                     RaftPieceSpec p = raftPieces[i];
                     string hullTag = p.IsHullFoundation ? "<color=#66E68A>HULL</color>" : "<color=#A8B0B8>DECK</color>";
                     string capTag = p.TeamCap > 0 ? $"  <color=#FFBE55>(Max {p.TeamCap}/team)</color>" : string.Empty;
-                    GUILayout.BeginHorizontal(_cardStyle, OptNone);
+                    string funcDesc = GetSpecialRaftPieceDescription(p.PrefabName);
+                    GUILayout.BeginVertical(_cardStyle, OptNone);
                     GUILayout.Label(
                         $"<b>{p.DisplayName}</b>  [{hullTag}]  <color=#FFE066>{p.CostGold}g</color>  |  HP: {p.MaxHp:F0}  |  Buoyancy: +{p.BuoyancyScore:F1}  |  Weight: {p.WeightScore:F1}{capTag}",
                         _subStyle,
                         OptNone);
-                    GUILayout.EndHorizontal();
+                    if (!string.IsNullOrEmpty(funcDesc))
+                    {
+                        GUILayout.Label($"<color=#9CE0FF>{funcDesc}</color>", _subStyle, OptNone);
+                    }
+                    GUILayout.EndVertical();
                 }
             }
 
@@ -285,6 +293,26 @@ namespace ValheimFlood.UI
                 OptNone);
 
             GUILayout.EndArea();
+            }
+            finally
+            {
+                FloodHudOverlay.EndGuiScale(prevMatrix);
+            }
+        }
+
+        private static string GetSpecialRaftPieceDescription(string prefabName)
+        {
+            if (string.Equals(prefabName, "piece_shieldgenerator", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Blocks enemy projectiles (pre-fueled)";
+            }
+
+            if (string.Equals(prefabName, "piece_turret", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Auto-fires bolts at rival rafts";
+            }
+
+            return string.Empty;
         }
 
         private static void DrawStarterRaftBlueprintsSection()
@@ -353,7 +381,7 @@ namespace ValheimFlood.UI
 
                     GUILayout.Space(4f);
 
-                    if (GUILayout.Button("REPLACE", _replaceButtonStyle, OptStarterReplaceButton))
+                    if (GUILayout.Button("REPLACE (100% Refund)", _replaceButtonStyle, OptStarterReplaceButton))
                     {
                         FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
                         FloodStateMachine.RequestStarterRaftClient(tpl.Id, clearExisting: true);

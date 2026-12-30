@@ -4,6 +4,19 @@ All notable changes to **ValheimFlood** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1]
+
+### Added
+- **1440p/4K UI Scaling (`[UI] UiScale`)**: Added `UiScale` config option (`0.75–2.0`, default `1.0`) and resolution-aware `GUI.matrix` scaling (`FloodHudOverlay.BeginGuiScale` / `EndGuiScale`) across the HUD overlay, `[N]` Haldor Shop modal, and `[F7]` Host Control Panel.
+- **PartyHub Twist Preset Mapping & Non-Leaking Balance Snapshots**: `StartLegFromPartyHub` now maps `"HighTide"`, `"StormSurge"`, and `"ChaosWaves"`/`"ChaosMode"` (in addition to named profiles) and snapshots/restores pre-leg `FloodBalanceData` cleanly in `StopLegFromPartyHub` so twists never leak across playlist legs.
+- **PartyHub Arena & Warship Alias Support**: `FloodBasinManager.ResolveBasinName` maps friendly PartyHub arena aliases (`MeadowsBay` -> `MeadhallBasin`, `BlackForestFjord` -> `DvergrAtoll`, `Ashlands`/`Caldera`/`OceanArena` -> `AshlandsCaldera`) and `DrakkarWars` legs accept `"Karve"`, `"Drakkar"`, and `"OceanArena"`.
+- **Emergency Life-Raft & PlaylistRotate Winner Feedback**: Automatic `80g` Emergency Life-Raft deployment now broadcasts a crisp banner & toast (`"Auto Life-Raft deployed (-80g) — jump aboard!"`), and `StopLegFromPartyHub("PlaylistRotate")` displays the round winner via Valheim 1.0 5-arg center message before PartyHub intermission.
+
+### Changed
+- **Top-Left Hotbar Clearance**: Shifted the Raft Buoyancy Monitor and Drakkar Fleet Integrity HUD panels from `y = 16` to `y = 108` so they never overlap Valheim's top-left `1–8` item hotbar.
+- **Haldor Shop UX Clarity**: Renamed the Starter Raft replace action to `REPLACE (100% Refund)` and added concise 1-line functional descriptions for `piece_shieldgenerator` (`"Blocks enemy projectiles (pre-fueled)"`) and `piece_turret` (`"Auto-fires bolts at rival rafts"`).
+- **Host-Only Harbor Capture Guard**: Disabled the `[F7]` Capture Nearby Harbor button on non-server remote clients with a clear `(Host / Server only)` indicator.
+
 ## [1.1.0]
 
 ### Added
