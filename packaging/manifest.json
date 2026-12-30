@@ -1,6 +1,6 @@
 {
   "name": "ValheimFlood",
-  "version_number": "1.1.1",
+  "version_number": "1.1.2",
   "website_url": "https://github.com/NickHarder/valheim-flood",
   "description": "Valheim 1.0 Viking Flood (Build-a-Raft with structural buoyancy physics & rising tide) and Drakkar Ship Wars (deck catapults, 4-zone ship damage, harpoons, powder kegs & boarding) with Haldor Gold shop, AI practice rafts, and 3 sky basins.",
   "dependencies": [

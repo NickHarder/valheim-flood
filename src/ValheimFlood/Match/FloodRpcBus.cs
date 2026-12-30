@@ -34,6 +34,7 @@ namespace ValheimFlood.Match
         public static event Action<long, ZDOID, string, Vector3> OnRegisterPieceReqServer;
         public static event Action<long, int, ZDOID, string> OnDismantlePieceReqServer;
         public static event Action<long, string, bool> OnStarterRaftReqServer;
+        public static event Action<long, ZDOID, Vector3> OnHarpoonWinchReqServer;
 
         // -----------------------------------------------------------------
         // Typed Client Inbound Events
@@ -83,6 +84,7 @@ namespace ValheimFlood.Match
             rpc.Register<ZPackage>(FloodRpcNames.CustomBasinSync, RPC_CustomBasinSync);
             rpc.Register<ZPackage>(FloodRpcNames.WindSquallSync, RPC_WindSquallSync);
             rpc.Register<ZPackage>(FloodRpcNames.PhaseBanner, RPC_PhaseBanner);
+            rpc.Register<ZPackage>(FloodRpcNames.HarpoonWinchReq, RPC_HarpoonWinchReq);
         }
 
         public static void ResetRegistration()
@@ -486,6 +488,23 @@ namespace ValheimFlood.Match
             pkg.Write(shipPos.z);
             pkg.Write(mastSnapped);
 
+            // v1.1.2 backward-safe Maelstrom & Harpoon Winch hazard sync fields
+            DrakkarShipEngine.GetSyncedHazardParams(
+                out bool maelstromActive,
+                out float maelstromRadius,
+                out bool winchActive,
+                out int winchTeamA,
+                out int winchTeamB,
+                out float winchRemainingSec,
+                out float winchForce);
+            pkg.Write(maelstromActive);
+            pkg.Write(maelstromRadius);
+            pkg.Write(winchActive);
+            pkg.Write(winchTeamA);
+            pkg.Write(winchTeamB);
+            pkg.Write(winchRemainingSec);
+            pkg.Write(winchForce);
+
             InvokeBroadcast(FloodRpcNames.ShipZoneSync, pkg);
         }
 
@@ -865,6 +884,33 @@ namespace ValheimFlood.Match
             pkg.Write(cleanId);
             pkg.Write(clearExisting);
             rpc.InvokeRoutedRPC(rpc.GetServerPeerID(), FloodRpcNames.StarterRaftReq, pkg);
+        }
+
+        public static void SendHarpoonWinchReq(ZDOID hitShipZdoId, Vector3 hitPoint)
+        {
+            if (hitShipZdoId.IsNone())
+            {
+                return;
+            }
+
+            if (ZNet.instance != null && ZNet.instance.IsServer())
+            {
+                OnHarpoonWinchReqServer?.Invoke(0L, hitShipZdoId, hitPoint);
+                return;
+            }
+
+            ZRoutedRpc rpc = ZRoutedRpc.instance;
+            if (rpc == null)
+            {
+                return;
+            }
+
+            var pkg = new ZPackage();
+            pkg.Write(hitShipZdoId);
+            pkg.Write(hitPoint.x);
+            pkg.Write(hitPoint.y);
+            pkg.Write(hitPoint.z);
+            rpc.InvokeRoutedRPC(rpc.GetServerPeerID(), FloodRpcNames.HarpoonWinchReq, pkg);
         }
 
         // -----------------------------------------------------------------
@@ -1267,6 +1313,26 @@ namespace ValheimFlood.Match
                     state.MastSnapped = sync.MastSnapped;
                 }
 
+                if (pkg.GetPos() < pkg.Size())
+                {
+                    bool maelstromActive = pkg.ReadBool();
+                    float maelstromRadius = pkg.ReadSingle();
+                    bool winchActive = pkg.ReadBool();
+                    int winchTeamA = pkg.ReadInt();
+                    int winchTeamB = pkg.ReadInt();
+                    float winchRemainingSec = pkg.ReadSingle();
+                    float winchForce = pkg.ReadSingle();
+
+                    DrakkarShipEngine.ApplySyncedHazardState(
+                        maelstromActive,
+                        maelstromRadius,
+                        winchActive,
+                        winchTeamA,
+                        winchTeamB,
+                        winchRemainingSec,
+                        winchForce);
+                }
+
                 OnShipZoneSyncClient?.Invoke(sync);
                 DrakkarShipEngine.ApplySyncedZoneState(state);
             }
@@ -1635,6 +1701,27 @@ namespace ValheimFlood.Match
             catch (Exception ex)
             {
                 Jotunn.Logger.LogWarning($"[FloodRpcBus] Failed to read VF_PhaseBanner: {ex.Message}");
+            }
+        }
+
+        private static void RPC_HarpoonWinchReq(long sender, ZPackage pkg)
+        {
+            if (pkg == null || ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            try
+            {
+                ZDOID hitShipZdoId = pkg.ReadZDOID();
+                float x = pkg.ReadSingle();
+                float y = pkg.ReadSingle();
+                float z = pkg.ReadSingle();
+                OnHarpoonWinchReqServer?.Invoke(sender, hitShipZdoId, new Vector3(x, y, z));
+            }
+            catch (Exception ex)
+            {
+                Jotunn.Logger.LogWarning($"[FloodRpcBus] Failed to read VF_HarpoonWinchReq: {ex.Message}");
             }
         }
     }

@@ -75,9 +75,12 @@ namespace ValheimFlood.UI
 
         private static readonly Color32[] PixelBuffer = new Color32[RadarTextureSize * RadarTextureSize];
         private static readonly Color32[] BackgroundTemplate = BuildBackgroundTemplate();
+        private static readonly Rect FullUvRect = new Rect(0f, 0f, 1f, 1f);
 
         private static Texture2D _radarTex;
         private static Texture _originalSmallMapTex;
+        private static Material _originalSmallMapMat;
+        private static Rect _originalSmallMapUvRect = new Rect(0f, 0f, 1f, 1f);
         private static bool _isSwapped;
         private static bool _suppressWorldMapExplore;
         private static float _accumSec;
@@ -177,15 +180,22 @@ namespace ValheimFlood.UI
 
             if (!GUIManager.IsHeadless() &&
                 Minimap.instance != null &&
-                Minimap.instance.m_mapImageSmall != null &&
-                _originalSmallMapTex != null &&
-                Minimap.instance.m_mapImageSmall.texture == _radarTex)
+                Minimap.instance.m_mapImageSmall != null)
             {
-                Minimap.instance.m_mapImageSmall.texture = _originalSmallMapTex;
+                RawImage smallMapImage = Minimap.instance.m_mapImageSmall;
+                if (_originalSmallMapTex != null && smallMapImage.texture == _radarTex)
+                {
+                    smallMapImage.texture = _originalSmallMapTex;
+                }
+
+                smallMapImage.material = _originalSmallMapMat;
+                smallMapImage.uvRect = _originalSmallMapUvRect;
             }
 
             _isSwapped = false;
             _originalSmallMapTex = null;
+            _originalSmallMapMat = null;
+            _originalSmallMapUvRect = FullUvRect;
         }
 
         public static void Dispose()
@@ -212,26 +222,46 @@ namespace ValheimFlood.UI
                 };
             }
 
+            bool swappedNow = false;
             if (!_isSwapped)
             {
                 if (smallMapImage.texture != _radarTex)
                 {
                     _originalSmallMapTex = smallMapImage.texture;
-                    smallMapImage.texture = _radarTex;
                 }
 
+                _originalSmallMapMat = smallMapImage.material;
+                _originalSmallMapUvRect = smallMapImage.uvRect;
                 _isSwapped = true;
-                return true;
+                swappedNow = true;
             }
-
-            if (smallMapImage.texture != _radarTex)
+            else if (smallMapImage.texture != _radarTex)
             {
                 _originalSmallMapTex = smallMapImage.texture;
-                smallMapImage.texture = _radarTex;
-                return true;
+                swappedNow = true;
             }
 
-            return false;
+            EnforceRadarRawImageLock(smallMapImage);
+            return swappedNow;
+        }
+
+        private static void EnforceRadarRawImageLock(RawImage smallMapImage)
+        {
+            if (smallMapImage == null)
+            {
+                return;
+            }
+
+            if (_radarTex != null && smallMapImage.texture != _radarTex)
+            {
+                smallMapImage.texture = _radarTex;
+            }
+
+            smallMapImage.material = null;
+            if (smallMapImage.uvRect != FullUvRect)
+            {
+                smallMapImage.uvRect = FullUvRect;
+            }
         }
 
         private static void RenderRadarFrame(
@@ -618,6 +648,21 @@ namespace ValheimFlood.UI
             private static bool Prefix()
             {
                 return !_suppressWorldMapExplore;
+            }
+        }
+
+        [HarmonyPatch(typeof(Minimap), nameof(Minimap.CenterMap), new[] { typeof(Vector3) })]
+        private static class MinimapCenterMapRadarLockPatch
+        {
+            [HarmonyPostfix]
+            private static void Postfix(Minimap __instance)
+            {
+                if (!_isSwapped || __instance == null || __instance.m_mapImageSmall == null)
+                {
+                    return;
+                }
+
+                EnforceRadarRawImageLock(__instance.m_mapImageSmall);
             }
         }
     }

@@ -8,6 +8,7 @@ using Jotunn.Managers;
 using UnityEngine;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
+using ValheimFlood.Match;
 
 namespace ValheimFlood.Arena
 {
@@ -998,6 +999,71 @@ namespace ValheimFlood.Arena
             }
 
             return protectedIds;
+        }
+
+        private static bool IsFloodProtectedZdo(ZDO zdo)
+        {
+            return zdo.GetBool(FloodZdoKeys.RoundPiece, false) ||
+                   zdo.GetBool(FloodZdoKeys.BasinStatic, false) ||
+                   zdo.GetBool(FloodZdoKeys.DockScaffold, false) ||
+                   zdo.GetBool(FloodZdoKeys.RaftPiece, false) ||
+                   zdo.GetBool(FloodZdoKeys.BasaltPad, false) ||
+                   zdo.GetBool(FloodZdoKeys.ShipCatapult, false) ||
+                   zdo.GetBool(FloodZdoKeys.PowderKeg, false) ||
+                   zdo.GetBool(FloodZdoKeys.Leviathan, false) ||
+                   zdo.GetBool(FloodZdoKeys.FlotsamCrate, false) ||
+                   zdo.GetBool(FloodZdoKeys.OvertimeGjall, false) ||
+                   zdo.GetBool(FloodZdoKeys.YardarmGrapple, false) ||
+                   zdo.GetInt(FloodZdoKeys.ShipTeam, 0) != 0;
+        }
+
+        [HarmonyPatch(typeof(ZNetScene), nameof(ZNetScene.RemoveObjects), new[] { typeof(List<ZDO>), typeof(List<ZDO>) })]
+        private static class FloodArenaZNetScenePinPatch
+        {
+            private const float ArenaProtectRadiusSq = 220f * 220f;
+
+            [HarmonyPrefix]
+            private static void Prefix(ZNetScene __instance, List<ZDO> currentNearObjects, List<ZDO> currentDistantObjects)
+            {
+                if (!FloodStateMachine.IsMatchActive ||
+                    __instance == null ||
+                    __instance.m_instances == null ||
+                    ZNet.instance == null ||
+                    !ZNet.instance.IsServer())
+                {
+                    return;
+                }
+
+                Vector3 activeCenter = FloodStateMachine.GetActiveArenaCenter();
+                bool hasCenter = activeCenter.sqrMagnitude > 1f;
+                byte earmark = (byte)(Time.frameCount & 255);
+
+                foreach (KeyValuePair<ZDO, ZNetView> kvp in __instance.m_instances)
+                {
+                    ZDO zdo = kvp.Key;
+                    if (zdo == null || !zdo.IsValid())
+                    {
+                        continue;
+                    }
+
+                    bool isProtected = IsFloodProtectedZdo(zdo);
+                    if (!isProtected && hasCenter)
+                    {
+                        Vector3 pos = zdo.GetPosition();
+                        float dx = pos.x - activeCenter.x;
+                        float dz = pos.z - activeCenter.z;
+                        if ((dx * dx) + (dz * dz) <= ArenaProtectRadiusSq)
+                        {
+                            isProtected = true;
+                        }
+                    }
+
+                    if (isProtected)
+                    {
+                        zdo.TempRemoveEarmark = earmark;
+                    }
+                }
+            }
         }
 
         [HarmonyPatch(typeof(EnvMan), nameof(EnvMan.GetCurrentEnvironment))]

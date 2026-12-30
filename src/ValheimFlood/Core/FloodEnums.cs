@@ -55,7 +55,7 @@ namespace ValheimFlood.Core
     {
         public const string PluginGuid = "com.nharder.valheimflood";
         public const string PluginName = "ValheimFlood";
-        public const string PluginVersion = "1.1.1";
+        public const string PluginVersion = "1.1.2";
 
         public const string CrossModMutexKey = "ValheimPartyMods.ActiveGamemode";
         public const string CrossModMutexToken = "Flood";
@@ -156,6 +156,7 @@ namespace ValheimFlood.Core
         public const string CustomBasinSync = "VF_CustomBasinSync";
         public const string WindSquallSync = "VF_WindSquallSync";
         public const string PhaseBanner = "VF_PhaseBanner";
+        public const string HarpoonWinchReq = "VF_HarpoonWinchReq";
     }
 
     /// <summary>

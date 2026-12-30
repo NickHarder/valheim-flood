@@ -75,6 +75,7 @@ namespace ValheimFlood.Combat
         private const float MaelstromBroadcastIntervalSec = 0.25f;
         private const float MaelstromSplashIntervalSec = 0.85f;
         private const float WinchMinSeparationMeters = 9.0f;
+        private const float HarpoonWinchCooldownSec = 3.0f;
 
         private static readonly Vector3 YardarmLocalOffset = new Vector3(0f, 6.8f, 0f);
 
@@ -82,6 +83,8 @@ namespace ValheimFlood.Combat
         public static ShipZoneState BlueShipState { get; private set; }
         public static bool IsDrakkarMatchActive { get; private set; }
         public static bool IsMaelstromActive { get; private set; }
+        public static bool IsWinchActive => _winchActive;
+        public static float ActiveMaelstromRadius => _activeMaelstromRadius;
 
         /// <summary>
         /// Optional server callbacks wired by FloodStateMachine / FloodRpcBus for network sync &amp; VFX.
@@ -153,11 +156,14 @@ namespace ValheimFlood.Combat
         private static int _winchTeamA;
         private static int _winchTeamB;
         private static float _winchRemainingSec;
+        private static float _winchCooldownRemainingSec;
+        private static float _activeWinchForce = 18500f;
         private static Vector3 _winchHitWorldPos;
         private static GameObject _winchLineObject;
         private static LineRenderer _winchLineRenderer;
 
         // Track 4: Maelstrom Whirlpool state & client zero-ZDO VFX
+        private static float _activeMaelstromRadius = 55f;
         private static float _maelstromSyncAccum;
         private static float _maelstromSplashAccum;
         private static int _maelstromSplashIndex;
@@ -213,7 +219,14 @@ namespace ValheimFlood.Combat
             }
 
             IsDrakkarMatchActive = true;
-            IsMaelstromActive = balance != null && balance.EnableMaelstromWhirlpool;
+            IsMaelstromActive = false;
+            _activeMaelstromRadius = balance != null && balance.MaelstromRadiusMeters > 1f
+                ? balance.MaelstromRadiusMeters
+                : 55f;
+            _activeWinchForce = balance != null && balance.HarpoonWinchForce > 0f
+                ? balance.HarpoonWinchForce
+                : 18500f;
+            _winchCooldownRemainingSec = 0f;
 
             BroadcastShipStateWithMetadata(RedShipState, _redShip, mastSnapped: false);
             BroadcastShipStateWithMetadata(BlueShipState, _blueShip, mastSnapped: false);
@@ -346,20 +359,30 @@ namespace ValheimFlood.Combat
 
         public static void RegisterHarpoonWinchServer(int teamA, int teamB, Vector3 hitWorldPos)
         {
+            TryRegisterHarpoonWinchServer(teamA, teamB, hitWorldPos);
+        }
+
+        public static bool TryRegisterHarpoonWinchServer(int teamA, int teamB, Vector3 hitWorldPos)
+        {
             if (!IsDrakkarMatchActive || ZNet.instance == null || !ZNet.instance.IsServer())
             {
-                return;
+                return false;
+            }
+
+            if (_winchCooldownRemainingSec > 0f)
+            {
+                return false;
             }
 
             if (teamA == teamB || (teamA != RedTeamId && teamA != BlueTeamId) || (teamB != RedTeamId && teamB != BlueTeamId))
             {
-                return;
+                return false;
             }
 
             FloodBalanceData balance = FloodBalanceConfig.Current;
             if (balance != null && !balance.EnableYardarmGrappleAndHarpoonWinch)
             {
-                return;
+                return false;
             }
 
             float duration = balance != null && balance.HarpoonWinchDurationSec > 0f
@@ -370,11 +393,109 @@ namespace ValheimFlood.Combat
             _winchTeamA = teamA;
             _winchTeamB = teamB;
             _winchRemainingSec = duration;
+            _winchCooldownRemainingSec = HarpoonWinchCooldownSec;
+            _activeWinchForce = balance != null && balance.HarpoonWinchForce > 0f
+                ? balance.HarpoonWinchForce
+                : 18500f;
             _winchHitWorldPos = hitWorldPos;
 
             if (!GUIManager.IsHeadless())
             {
                 FloodSpatialAudioVfx.SpawnLocalEffect("sfx_ship_impact", hitWorldPos, Quaternion.identity, 3.0f);
+            }
+
+            BroadcastHazardStateServer();
+            return true;
+        }
+
+        public static void SyncHazardStateToClientsServer(bool maelstromActive, FloodBalanceData balance)
+        {
+            if (!IsDrakkarMatchActive || ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            IsMaelstromActive = maelstromActive;
+            if (balance != null)
+            {
+                if (balance.MaelstromRadiusMeters > 1f)
+                {
+                    _activeMaelstromRadius = balance.MaelstromRadiusMeters;
+                }
+
+                if (balance.HarpoonWinchForce > 0f)
+                {
+                    _activeWinchForce = balance.HarpoonWinchForce;
+                }
+            }
+
+            BroadcastHazardStateServer();
+        }
+
+        public static void DeactivateMaelstromAndWinchServer()
+        {
+            bool changed = IsMaelstromActive || _winchActive;
+            IsMaelstromActive = false;
+            _winchActive = false;
+            _winchRemainingSec = 0f;
+            DestroyWinchLineVisual();
+
+            if (changed && IsDrakkarMatchActive && ZNet.instance != null && ZNet.instance.IsServer())
+            {
+                BroadcastHazardStateServer();
+            }
+        }
+
+        public static void GetSyncedHazardParams(
+            out bool maelstromActive,
+            out float maelstromRadius,
+            out bool winchActive,
+            out int winchTeamA,
+            out int winchTeamB,
+            out float winchRemainingSec,
+            out float winchForce)
+        {
+            maelstromActive = IsMaelstromActive;
+            maelstromRadius = _activeMaelstromRadius;
+            winchActive = _winchActive;
+            winchTeamA = _winchTeamA;
+            winchTeamB = _winchTeamB;
+            winchRemainingSec = _winchRemainingSec;
+            winchForce = _activeWinchForce;
+        }
+
+        public static void ApplySyncedHazardState(
+            bool maelstromActive,
+            float maelstromRadius,
+            bool winchActive,
+            int winchTeamA,
+            int winchTeamB,
+            float winchRemainingSec,
+            float winchForce)
+        {
+            if (ZNet.instance != null && ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            IsMaelstromActive = maelstromActive;
+            if (maelstromRadius > 1f)
+            {
+                _activeMaelstromRadius = maelstromRadius;
+            }
+
+            _winchActive = winchActive && winchRemainingSec > 0f;
+            _winchTeamA = winchTeamA;
+            _winchTeamB = winchTeamB;
+            _winchRemainingSec = Mathf.Max(0f, winchRemainingSec);
+            if (winchForce > 0f)
+            {
+                _activeWinchForce = winchForce;
+            }
+
+            if (!_winchActive)
+            {
+                DestroyWinchLineVisual();
             }
         }
 
@@ -392,7 +513,19 @@ namespace ValheimFlood.Combat
                 return;
             }
 
+            bool prevMaelstrom = IsMaelstromActive;
+            bool prevWinch = _winchActive;
+
             IsMaelstromActive = maelstromEnabled;
+            if (maelstromRadius > 1f)
+            {
+                _activeMaelstromRadius = maelstromRadius;
+            }
+
+            if (winchForce > 0f)
+            {
+                _activeWinchForce = winchForce;
+            }
 
             if (maelstromEnabled && maelstromRadius > 1f)
             {
@@ -424,25 +557,11 @@ namespace ValheimFlood.Combat
                     _winchRemainingSec = 0f;
                     DestroyWinchLineVisual();
                 }
-                else
-                {
-                    Vector3 delta = shipB.transform.position - shipA.transform.position;
-                    delta.y = 0f;
-                    float dist = delta.magnitude;
-                    if (dist > WinchMinSeparationMeters && winchForce > 0f)
-                    {
-                        Vector3 pullDir = delta / dist;
-                        if (shipA.m_body != null && !shipA.m_body.isKinematic)
-                        {
-                            shipA.m_body.AddForce(pullDir * winchForce, ForceMode.Force);
-                        }
+            }
 
-                        if (shipB.m_body != null && !shipB.m_body.isKinematic)
-                        {
-                            shipB.m_body.AddForce(-pullDir * winchForce, ForceMode.Force);
-                        }
-                    }
-                }
+            if (prevMaelstrom != IsMaelstromActive || prevWinch != _winchActive)
+            {
+                BroadcastHazardStateServer();
             }
         }
 
@@ -519,19 +638,13 @@ namespace ValheimFlood.Combat
                 }
             }
 
+            if (_winchCooldownRemainingSec > 0f)
+            {
+                _winchCooldownRemainingSec = Mathf.Max(0f, _winchCooldownRemainingSec - dt);
+            }
+
             CheckShipBoundariesAndIntegrity(RedTeamId, _redShip, RedShipState);
             CheckShipBoundariesAndIntegrity(BlueTeamId, _blueShip, BlueShipState);
-
-            if (balance != null)
-            {
-                TickMaelstromAndWinchServer(
-                    dt,
-                    balance.EnableMaelstromWhirlpool,
-                    balance.MaelstromRadiusMeters,
-                    balance.MaelstromEyeRadiusMeters,
-                    balance.MaelstromEyeCrushDps,
-                    balance.HarpoonWinchForce);
-            }
 
             if (!GUIManager.IsHeadless())
             {
@@ -554,18 +667,30 @@ namespace ValheimFlood.Combat
 
             _lastClientVisualFrame = frame;
 
-            FloodBalanceData balance = FloodBalanceConfig.Current;
-            bool shouldShowMaelstrom = IsDrakkarMatchActive &&
-                                       balance != null &&
-                                       balance.EnableMaelstromWhirlpool &&
-                                       _oceanCenter.sqrMagnitude > 0.01f;
+            bool isServer = ZNet.instance != null && ZNet.instance.IsServer();
+            if (!isServer && _winchActive && dt > 0f)
+            {
+                _winchRemainingSec -= dt;
+                if (_winchRemainingSec <= 0f)
+                {
+                    _winchActive = false;
+                    _winchRemainingSec = 0f;
+                }
+            }
 
-            IsMaelstromActive = shouldShowMaelstrom;
+            FloodBalanceData balance = FloodBalanceConfig.Current;
+            float maelstromRadius = _activeMaelstromRadius > 1f
+                ? _activeMaelstromRadius
+                : (balance != null && balance.MaelstromRadiusMeters > 1f ? balance.MaelstromRadiusMeters : 55f);
+
+            bool shouldShowMaelstrom = IsDrakkarMatchActive &&
+                                       IsMaelstromActive &&
+                                       _oceanCenter.sqrMagnitude > 0.01f;
 
             if (shouldShowMaelstrom)
             {
-                EnsureMaelstromVortexVisual(balance.MaelstromRadiusMeters);
-                UpdateMaelstromSplashRing(dt, balance.MaelstromRadiusMeters);
+                EnsureMaelstromVortexVisual(maelstromRadius);
+                UpdateMaelstromSplashRing(dt, maelstromRadius);
             }
             else if (_maelstromVortexRoot != null)
             {
@@ -792,7 +917,12 @@ namespace ValheimFlood.Combat
             DestroyMaelstromVortexVisual();
 
             _winchActive = false;
+            _winchTeamA = 0;
+            _winchTeamB = 0;
             _winchRemainingSec = 0f;
+            _winchCooldownRemainingSec = 0f;
+            _activeMaelstromRadius = 55f;
+            _activeWinchForce = 18500f;
             _redAiControl = default;
             _blueAiControl = default;
             _hasSyncedClientArena = false;
@@ -800,6 +930,41 @@ namespace ValheimFlood.Combat
             _syncedBlueDeckSpawn = Vector3.zero;
             _nextClientMountScanTime = 0f;
 
+            RedShipState = null;
+            BlueShipState = null;
+            IsDrakkarMatchActive = false;
+            IsMaelstromActive = false;
+        }
+
+        public static void ResetClientState()
+        {
+            DestroyWinchLineVisual();
+            DestroyMaelstromVortexVisual();
+            ClientCachedMounts.Clear();
+
+            if (_redYardarmAnchor != null)
+            {
+                UnityEngine.Object.Destroy(_redYardarmAnchor);
+                _redYardarmAnchor = null;
+            }
+
+            if (_blueYardarmAnchor != null)
+            {
+                UnityEngine.Object.Destroy(_blueYardarmAnchor);
+                _blueYardarmAnchor = null;
+            }
+
+            _redShip = null;
+            _blueShip = null;
+            _winchActive = false;
+            _winchTeamA = 0;
+            _winchTeamB = 0;
+            _winchRemainingSec = 0f;
+            _winchCooldownRemainingSec = 0f;
+            _hasSyncedClientArena = false;
+            _syncedRedDeckSpawn = Vector3.zero;
+            _syncedBlueDeckSpawn = Vector3.zero;
+            _nextClientMountScanTime = 0f;
             RedShipState = null;
             BlueShipState = null;
             IsDrakkarMatchActive = false;
@@ -879,11 +1044,12 @@ namespace ValheimFlood.Combat
             FloodBalanceData balance = FloodBalanceConfig.Current;
             SyncYardarmAnchorToShip(shipTeam, __instance, balance);
 
-            // Enforce 260m inward drift boundary and AI helmsman inputs on the authoritative ZDO owner.
+            // Enforce 260m inward drift boundary, AI helmsman inputs, and Maelstrom/Winch forces on the authoritative ZDO owner.
             if (__instance.m_nview.IsOwner())
             {
                 EnforceOwnerDriftBoundary(__instance);
                 ApplyAiHelmsmanControlsIfOwner(shipTeam, __instance);
+                ApplyOwnerMaelstromAndWinchForces(shipTeam, __instance);
             }
 
             if (!GUIManager.IsHeadless())
@@ -1310,6 +1476,73 @@ namespace ValheimFlood.Combat
             }
         }
 
+        private static void ApplyOwnerMaelstromAndWinchForces(int shipTeam, Ship ship)
+        {
+            if (ship == null || ship.m_body == null || ship.m_body.isKinematic)
+            {
+                return;
+            }
+
+            ShipZoneState state = GetStateForTeam(shipTeam);
+            if (state == null || state.IsSunk)
+            {
+                return;
+            }
+
+            // 1. Maelstrom orbital & inward vortex pull (applied on whichever peer owns ship.m_nview)
+            if (IsMaelstromActive && _activeMaelstromRadius > 1f && _oceanCenter.sqrMagnitude > 0.01f)
+            {
+                Vector3 pos = ship.transform.position;
+                float dx = pos.x - _oceanCenter.x;
+                float dz = pos.z - _oceanCenter.z;
+                float r = Mathf.Sqrt((dx * dx) + (dz * dz));
+                if (r <= _activeMaelstromRadius)
+                {
+                    Vector3 tangent;
+                    Vector3 inward;
+                    if (r > 0.05f)
+                    {
+                        float invR = 1f / r;
+                        tangent = new Vector3(-dz * invR, 0f, dx * invR);
+                        inward = new Vector3(-dx * invR, 0f, -dz * invR);
+                    }
+                    else
+                    {
+                        tangent = Vector3.right;
+                        inward = Vector3.zero;
+                    }
+
+                    bool isCrippled = state.MastStagesRemaining <= 0 || state.RudderHp <= 0.001f;
+                    float falloff = Mathf.Clamp01(1f - (r / _activeMaelstromRadius) * 0.45f);
+                    Vector3 force = isCrippled
+                        ? (tangent * (4.0f * falloff)) + (inward * (2.2f * 2.8f * falloff))
+                        : (tangent * (8.5f * falloff)) + (inward * (2.2f * falloff));
+                    ship.m_body.AddForce(force, ForceMode.Acceleration);
+                }
+            }
+
+            // 2. Harpoon Winch tether pull (applied on whichever peer owns ship.m_nview)
+            if (_winchActive && _winchRemainingSec > 0f && _activeWinchForce > 0f &&
+                (shipTeam == _winchTeamA || shipTeam == _winchTeamB))
+            {
+                int otherTeam = shipTeam == _winchTeamA ? _winchTeamB : _winchTeamA;
+                Ship otherShip = ResolveLiveShipForTeam(otherTeam);
+                ShipZoneState otherState = GetStateForTeam(otherTeam);
+
+                if (otherShip != null && otherState != null && !otherState.IsSunk)
+                {
+                    Vector3 delta = otherShip.transform.position - ship.transform.position;
+                    delta.y = 0f;
+                    float dist = delta.magnitude;
+                    if (dist > WinchMinSeparationMeters)
+                    {
+                        Vector3 pullDir = delta / dist;
+                        ship.m_body.AddForce(pullDir * _activeWinchForce, ForceMode.Force);
+                    }
+                }
+            }
+        }
+
         private static void ApplyMaelstromToShipServer(
             int teamId,
             Ship ship,
@@ -1334,38 +1567,6 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            Vector3 tangent;
-            Vector3 inward;
-            if (r > 0.05f)
-            {
-                float invR = 1f / r;
-                tangent = new Vector3(-dz * invR, 0f, dx * invR);
-                inward = new Vector3(-dx * invR, 0f, -dz * invR);
-            }
-            else
-            {
-                tangent = Vector3.right;
-                inward = Vector3.zero;
-            }
-
-            bool isCrippled = state.MastStagesRemaining <= 0 || state.RudderHp <= 0.001f;
-            if (ship.m_body != null && !ship.m_body.isKinematic)
-            {
-                float falloff = Mathf.Clamp01(1f - (r / maelstromRadius) * 0.45f);
-                if (isCrippled)
-                {
-                    // Crippled ships suffer 2.8x inward drag into the crushing eye.
-                    Vector3 force = (tangent * (4.0f * falloff)) + (inward * (2.2f * 2.8f * falloff));
-                    ship.m_body.AddForce(force, ForceMode.Acceleration);
-                }
-                else
-                {
-                    // Intact ships gain an orbital tangential speed boost with counter-steerable inward pull.
-                    Vector3 force = (tangent * (8.5f * falloff)) + (inward * (2.2f * falloff));
-                    ship.m_body.AddForce(force, ForceMode.Acceleration);
-                }
-            }
-
             if (r <= eyeRadius && eyeCrushDps > 0f)
             {
                 state.ApplyZoneDamage(FloodShipZone.Hull, eyeCrushDps * dt, out _, out bool shipSunk);
@@ -1382,6 +1583,18 @@ namespace ValheimFlood.Combat
                         FloodSpatialAudioVfx.SpawnLocalEffect("sfx_ship_impact", pos, Quaternion.identity, 2.5f);
                     }
                 }
+            }
+        }
+
+        private static void BroadcastHazardStateServer()
+        {
+            if (RedShipState != null)
+            {
+                BroadcastShipStateWithMetadata(RedShipState, _redShip, mastSnapped: false);
+            }
+            else if (BlueShipState != null)
+            {
+                BroadcastShipStateWithMetadata(BlueShipState, _blueShip, mastSnapped: false);
             }
         }
 

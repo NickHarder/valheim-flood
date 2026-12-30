@@ -177,6 +177,7 @@ namespace ValheimFlood.Match
             FloodRpcBus.OnRegisterPieceReqServer += HandleRegisterPieceReqServer;
             FloodRpcBus.OnDismantlePieceReqServer += HandleDismantlePieceReqServer;
             FloodRpcBus.OnStarterRaftReqServer += HandleStarterRaftReqServer;
+            FloodRpcBus.OnHarpoonWinchReqServer += HandleHarpoonWinchReqServer;
 
             // Wire v1.1.0 FloodRpcBus client inbound handlers
             FloodRpcBus.OnMatchStateSnapshotClient += HandleMatchStateSnapshotClient;
@@ -503,6 +504,7 @@ namespace ValheimFlood.Match
                         25);
                 _partyHubRoundOverride = 0;
 
+                RefreshHeadlessReferencePositionServer();
                 RegisterConnectedParticipantsServer(mode);
 
                 // Snapshot local listen-host player safely before modifying inventory or teleporting.
@@ -548,6 +550,8 @@ namespace ValheimFlood.Match
             bool wasActive = IsMatchActive || FloodCrossModMutex.IsOwnedByFlood();
 
             CleanupRoundEntitiesServer();
+            ResetHeadlessReferencePositionServer();
+            RestorePrePartyHubBalanceServer();
             FloodBotController.ResetMatchProgression();
             Graph.Clear();
             RaftPieceZdosById.Clear();
@@ -637,6 +641,7 @@ namespace ValheimFlood.Match
 
             _serverClock += dt;
             _phaseElapsedSec += dt;
+            RefreshHeadlessReferencePositionServer();
             FloodBalanceData balance = FloodBalanceConfig.Current ?? new FloodBalanceData();
 
             // Periodic disconnect pruning & late-joiner spectator registration
@@ -659,13 +664,20 @@ namespace ValheimFlood.Match
             if (CurrentMode == FloodGameMode.DrakkarWars)
             {
                 DrakkarShipEngine.TickServer(dt, balance);
-                DrakkarShipEngine.TickMaelstromAndWinchServer(
-                    dt,
-                    balance.EnableMaelstromWhirlpool && CurrentPhase == FloodPhase.Fight,
-                    balance.MaelstromRadiusMeters,
-                    balance.MaelstromEyeRadiusMeters,
-                    balance.MaelstromEyeCrushDps,
-                    balance.HarpoonWinchForce);
+                if (CurrentPhase == FloodPhase.Fight)
+                {
+                    DrakkarShipEngine.TickMaelstromAndWinchServer(
+                        dt,
+                        balance.EnableMaelstromWhirlpool,
+                        balance.MaelstromRadiusMeters,
+                        balance.MaelstromEyeRadiusMeters,
+                        balance.MaelstromEyeCrushDps,
+                        balance.HarpoonWinchForce);
+                }
+                else if (DrakkarShipEngine.IsMaelstromActive || DrakkarShipEngine.IsWinchActive)
+                {
+                    DrakkarShipEngine.DeactivateMaelstromAndWinchServer();
+                }
             }
             else
             {
@@ -1601,9 +1613,79 @@ namespace ValheimFlood.Match
             }
         }
 
+        public static void HandleHarpoonWinchReqServer(long senderPeerId, ZDOID hitShipZdoId, Vector3 hitPoint)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            if (!IsMatchActive ||
+                CurrentMode != FloodGameMode.DrakkarWars ||
+                CurrentPhase != FloodPhase.Fight ||
+                hitShipZdoId.IsNone() ||
+                ZDOMan.instance == null)
+            {
+                return;
+            }
+
+            FloodBalanceData balance = FloodBalanceConfig.Current ?? new FloodBalanceData();
+            if (!balance.EnableYardarmGrappleAndHarpoonWinch)
+            {
+                return;
+            }
+
+            ZDO hitShipZdo = ZDOMan.instance.GetZDO(hitShipZdoId);
+            if (hitShipZdo == null || !hitShipZdo.IsValid())
+            {
+                return;
+            }
+
+            int teamB = hitShipZdo.GetInt(FloodZdoKeys.ShipTeam, 0);
+            if (teamB != 1 && teamB != 2)
+            {
+                return;
+            }
+
+            string peerId = FloodRpcBus.ResolvePeerIdFromSender(senderPeerId);
+            if (!Economy.Players.TryGetValue(peerId, out PlayerMatchState pState) || !pState.IsAlive)
+            {
+                return;
+            }
+
+            int teamA = pState.TeamId;
+            if ((teamA != 1 && teamA != 2) || teamA == teamB)
+            {
+                return;
+            }
+
+            // Validate hitPoint is plausibly near the target ship and within harpoon winch range of shooter.
+            Vector3 shipPos = hitShipZdo.GetPosition();
+            if ((shipPos - hitPoint).sqrMagnitude > 25f * 25f)
+            {
+                hitPoint = shipPos;
+            }
+
+            ZNetPeer senderPeer = senderPeerId != 0L ? ZNet.instance.GetPeer(senderPeerId) : null;
+            if (senderPeer != null && !senderPeer.m_characterID.IsNone())
+            {
+                ZDO charZdo = ZDOMan.instance.GetZDO(senderPeer.m_characterID);
+                if (charZdo != null && charZdo.IsValid())
+                {
+                    if ((charZdo.GetPosition() - hitPoint).sqrMagnitude > 48f * 48f)
+                    {
+                        return;
+                    }
+                }
+            }
+
+            DrakkarShipEngine.TryRegisterHarpoonWinchServer(teamA, teamB, hitPoint);
+        }
+
         public static void OnShutdown()
         {
             CancelLocalPlankRepair(applyPenalty: false);
+            ResetHeadlessReferencePositionServer();
             FloodBotController.ClearBotsServer();
             FloodBotController.DisposeMaterials();
             FloodBotController.ResetMatchProgression();
@@ -1742,6 +1824,8 @@ namespace ValheimFlood.Match
                 LocalBuoyancy = null;
                 ActivePhaseBanner = null;
                 ActivePhaseBannerRemainingSec = 0f;
+                OceanLocatorService.RestoreVanillaWind();
+                DrakkarShipEngine.ResetClientState();
                 FloodSpatialAudioVfx.StopRisingWaterLoop();
                 FloodAtmosphereController.Reset();
                 FloodTacticalRadar.RestoreOriginalMap();
@@ -1754,6 +1838,18 @@ namespace ValheimFlood.Match
                 }
 
                 return;
+            }
+
+            if (mode == FloodGameMode.DrakkarWars && (phase == FloodPhase.Lobby || phase == FloodPhase.Fight))
+            {
+                if (!FloodNavalTwistsController.IsClientWindSquallActive)
+                {
+                    OceanLocatorService.ApplyDeterministicWind(90f, 0.65f);
+                }
+            }
+            else if (mode != FloodGameMode.DrakkarWars || phase == FloodPhase.RoundEnd || phase == FloodPhase.MatchOver)
+            {
+                OceanLocatorService.RestoreVanillaWind();
             }
 
             if (previousPhase != phase)
@@ -2047,7 +2143,15 @@ namespace ValheimFlood.Match
                     return false;
                 }
 
+                RefreshHeadlessReferencePositionServer();
                 OceanLocatorService.ApplyDeterministicWind(90f, 0.65f);
+                FloodRpcBus.BroadcastWindSquall(new FloodWindSquallData
+                {
+                    AngleDeg = 90f,
+                    Intensity = 0.65f,
+                    DurationSec = 0f,
+                    ResetToVanilla = false
+                });
                 DrakkarShipEngine.SpawnFleetServer(_activeOceanCenter, _configuredShipClass, balance);
 
                 // Spawn 3-role Drakkar AI Warship Crew whenever opposing team has no human crew and bots > 0.
@@ -2093,6 +2197,7 @@ namespace ValheimFlood.Match
             }
 
             // Sky Basin Flood modes (ClassicFlood, TeamFlood, PracticeDockyard)
+            RefreshHeadlessReferencePositionServer();
             if (!FloodBasinManager.SpawnBasinServer(_configuredBasin))
             {
                 error = $"Failed to spawn Sky Basin '{_configuredBasin}'.";
@@ -2211,6 +2316,7 @@ namespace ValheimFlood.Match
             CurrentPhase = FloodPhase.Fight;
             _phaseElapsedSec = 0f;
             PhaseRemainingSec = Mathf.Max(30f, balance.DrakkarFightDurationSec);
+            DrakkarShipEngine.SyncHazardStateToClientsServer(balance.EnableMaelstromWhirlpool, balance);
             BroadcastCurrentMatchStateServer();
             BroadcastPhaseBannerServer(
                 "DRAKKAR WARFARE!",
@@ -3417,6 +3523,7 @@ namespace ValheimFlood.Match
             FloodBotController.ClearBotsServer();
             DrakkarShipEngine.CleanupFleetServer();
             FloodNavalTwistsController.ResetAll();
+            OceanLocatorService.RestoreVanillaWind();
             FloodBasinManager.CleanupAllRoundZdosServer();
         }
 
@@ -3658,11 +3765,33 @@ namespace ValheimFlood.Match
             return LocalUnlockedItems;
         }
 
-        private static Vector3 GetActiveArenaCenter()
+        public static Vector3 GetActiveArenaCenter()
         {
             return CurrentMode == FloodGameMode.DrakkarWars
                 ? _activeOceanCenter
                 : FloodBasinManager.BasinOrigin;
+        }
+
+        private static void RefreshHeadlessReferencePositionServer()
+        {
+            if (!GUIManager.IsHeadless() || ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            Vector3 activeCenter = GetActiveArenaCenter();
+            if (activeCenter.sqrMagnitude > 1f)
+            {
+                ZNet.instance.SetReferencePosition(activeCenter);
+            }
+        }
+
+        private static void ResetHeadlessReferencePositionServer()
+        {
+            if (GUIManager.IsHeadless() && ZNet.instance != null && ZNet.instance.IsServer())
+            {
+                ZNet.instance.SetReferencePosition(Vector3.zero);
+            }
         }
 
         private static Vector3 ResolvePrimaryPlayerTargetPos()

@@ -6,6 +6,7 @@ using Splatform;
 using UnityEngine;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
+using ValheimFlood.Match;
 
 namespace ValheimFlood.Combat
 {
@@ -354,12 +355,13 @@ namespace ValheimFlood.Combat
         {
             _activeCatapultHitTeam = 0;
 
-            if (!IsMatchActive || ActiveMode != FloodGameMode.DrakkarWars || __instance == null || water || collider == null)
-            {
-                return;
-            }
-
-            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            if (!IsMatchActive ||
+                ActiveMode != FloodGameMode.DrakkarWars ||
+                FloodStateMachine.CurrentPhase != FloodPhase.Fight ||
+                __instance == null ||
+                water ||
+                collider == null ||
+                ZNet.instance == null)
             {
                 return;
             }
@@ -380,7 +382,7 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            int teamB = ResolveShipTeamFromCollider(collider);
+            int teamB = ResolveShipTeamAndZdoFromCollider(collider, out ZDOID hitShipZdoId);
             if (teamB <= 0)
             {
                 return;
@@ -403,7 +405,14 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            DrakkarShipEngine.RegisterHarpoonWinchServer(teamA, teamB, hitPoint);
+            if (ZNet.instance.IsServer())
+            {
+                DrakkarShipEngine.RegisterHarpoonWinchServer(teamA, teamB, hitPoint);
+            }
+            else if (shooter == Player.m_localPlayer && !hitShipZdoId.IsNone())
+            {
+                FloodRpcBus.SendHarpoonWinchReq(hitShipZdoId, hitPoint);
+            }
         }
 
         // -----------------------------------------------------------------
@@ -576,6 +585,12 @@ namespace ValheimFlood.Combat
 
         private static int ResolveShipTeamFromCollider(Collider collider)
         {
+            return ResolveShipTeamAndZdoFromCollider(collider, out _);
+        }
+
+        private static int ResolveShipTeamAndZdoFromCollider(Collider collider, out ZDOID shipZdoId)
+        {
+            shipZdoId = ZDOID.None;
             if (collider == null)
             {
                 return 0;
@@ -590,6 +605,7 @@ namespace ValheimFlood.Combat
                     int team = zdo.GetInt(FloodZdoKeys.ShipTeam, 0);
                     if (team > 0)
                     {
+                        shipZdoId = zdo.m_uid;
                         return team;
                     }
                 }
@@ -601,7 +617,12 @@ namespace ValheimFlood.Combat
                 ZDO zdo = nview.GetZDO();
                 if (zdo != null)
                 {
-                    return zdo.GetInt(FloodZdoKeys.ShipTeam, 0);
+                    int team = zdo.GetInt(FloodZdoKeys.ShipTeam, 0);
+                    if (team > 0)
+                    {
+                        shipZdoId = zdo.m_uid;
+                        return team;
+                    }
                 }
             }
 

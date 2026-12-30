@@ -251,6 +251,9 @@ namespace ValheimFlood.Tests
 
             Assert.True(verifiedHandlers > 0, "Expected at least one verified [HarmonyPatch] handler in ValheimFlood.dll.");
             Assert.Contains("Minimap.UpdateExplore", verifiedTargetNames);
+            Assert.Contains("Minimap.CenterMap", verifiedTargetNames);
+            Assert.Contains("ZNetScene.RemoveObjects", verifiedTargetNames);
+            Assert.Contains("Leviathan.FixedUpdate", verifiedTargetNames);
             Assert.Contains("AudioMan.SetIndoor", verifiedTargetNames);
             Assert.Contains("Player.FixedUpdate", verifiedTargetNames);
             Assert.Contains("Pathfinding.GetTilePos", verifiedTargetNames);
@@ -269,6 +272,9 @@ namespace ValheimFlood.Tests
             var requiredTargets = new (string TypeName, string MethodName)[]
             {
                 ("Minimap", "UpdateExplore"),
+                ("Minimap", "CenterMap"),
+                ("ZNetScene", "RemoveObjects"),
+                ("Leviathan", "FixedUpdate"),
                 ("Destructible", "RPC_Damage"),
                 ("Ship", "CustomFixedUpdate"),
                 ("AudioMan", "SetIndoor"),
@@ -818,7 +824,7 @@ namespace ValheimFlood.Tests
             Assert.True(tomlMatch.Success, "Could not locate versionNumber in packaging/thunderstore.toml.");
             string tomlVer = tomlMatch.Groups[1].Value.Trim();
 
-            Assert.Equal("1.1.1", manifestVer);
+            Assert.Equal("1.1.2", manifestVer);
             Assert.Equal(manifestVer, csprojVer);
             Assert.Equal(manifestVer, pluginVer);
             Assert.Equal(manifestVer, tomlVer);

@@ -537,7 +537,7 @@ namespace ValheimFlood.Tests
                 Assert.True(providers!.TryGetValue("Flood", out IDictionary<string, object>? entry));
                 Assert.NotNull(entry);
                 Assert.Equal("Flood", entry!["ModId"]);
-                Assert.Equal("1.1.1", entry["Version"]);
+                Assert.Equal("1.1.2", entry["Version"]);
                 Assert.Equal("F7", entry["MenuKey"]);
 
                 IDictionary<string, object>? received = null;
@@ -590,9 +590,239 @@ namespace ValheimFlood.Tests
         // =================================================================
 
         [Fact]
-        public void PluginVersionConstant_IsV111()
+        public void PluginVersionConstant_IsV112()
         {
-            Assert.Equal("1.1.1", FloodConstants.PluginVersion);
+            Assert.Equal("1.1.2", FloodConstants.PluginVersion);
+        }
+
+        [Fact]
+        public void HarpoonWinchReq_HasVfPrefixRegisteredAndWiredToFirewallAndStateMachine()
+        {
+            Assert.Equal("VF_HarpoonWinchReq", FloodRpcNames.HarpoonWinchReq);
+            Assert.StartsWith("VF_", FloodRpcNames.HarpoonWinchReq, StringComparison.Ordinal);
+
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            TypeDefinition? rpcBus = modAssembly.MainModule.GetType("ValheimFlood.Match.FloodRpcBus");
+            TypeDefinition? firewall = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodDamageFirewall");
+            TypeDefinition? stateMachine = modAssembly.MainModule.GetType("ValheimFlood.Match.FloodStateMachine");
+            Assert.NotNull(rpcBus);
+            Assert.NotNull(firewall);
+            Assert.NotNull(stateMachine);
+
+            MethodDefinition? registerRpcs = rpcBus!.Methods.FirstOrDefault(m => m.Name == "RegisterRpcs");
+            Assert.NotNull(registerRpcs);
+            bool registersHarpoonReq = registerRpcs!.Body.Instructions.Any(i =>
+                i.OpCode == OpCodes.Ldstr &&
+                string.Equals(i.Operand as string, FloodRpcNames.HarpoonWinchReq, StringComparison.Ordinal));
+            Assert.True(registersHarpoonReq, "FloodRpcBus.RegisterRpcs must register VF_HarpoonWinchReq.");
+
+            bool hasHandlerMethod = rpcBus.Methods.Any(m => m.Name == "RPC_HarpoonWinchReq");
+            Assert.True(hasHandlerMethod, "FloodRpcBus must define RPC_HarpoonWinchReq.");
+
+            MethodDefinition? onHitPostfix = firewall!.Methods.FirstOrDefault(m => m.Name == "Projectile_OnHit_Postfix");
+            Assert.NotNull(onHitPostfix);
+            bool sendsHarpoonReq = onHitPostfix!.Body.Instructions.Any(i =>
+                i.Operand is MethodReference mr &&
+                mr.DeclaringType?.Name == "FloodRpcBus" &&
+                mr.Name == "SendHarpoonWinchReq");
+            Assert.True(sendsHarpoonReq, "FloodDamageFirewall.Projectile_OnHit_Postfix must send VF_HarpoonWinchReq for remote clients.");
+
+            MethodDefinition? initMethod = stateMachine!.Methods.FirstOrDefault(m => m.Name == "Initialize");
+            Assert.NotNull(initMethod);
+            bool wiresServerEvent = initMethod!.Body.Instructions.Any(i =>
+                i.Operand is MethodReference mr &&
+                mr.DeclaringType?.Name == "FloodRpcBus" &&
+                mr.Name == "add_OnHarpoonWinchReqServer");
+            Assert.True(wiresServerEvent, "FloodStateMachine.Initialize must wire FloodRpcBus.OnHarpoonWinchReqServer.");
+
+            MethodDefinition? serverHandler = stateMachine.Methods.FirstOrDefault(m => m.Name == "HandleHarpoonWinchReqServer");
+            Assert.NotNull(serverHandler);
+            bool engagesWinch = serverHandler!.Body.Instructions.Any(i =>
+                i.Operand is MethodReference mr &&
+                mr.DeclaringType?.Name == "DrakkarShipEngine" &&
+                mr.Name == "TryRegisterHarpoonWinchServer");
+            Assert.True(engagesWinch, "FloodStateMachine.HandleHarpoonWinchReqServer must engage DrakkarShipEngine.TryRegisterHarpoonWinchServer.");
+        }
+
+        [Fact]
+        public void DrakkarMaelstromAndWinch_SingleTickFightOnlyGuardAndOwnerForceSync()
+        {
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            TypeDefinition? shipEngine = modAssembly.MainModule.GetType("ValheimFlood.Combat.DrakkarShipEngine");
+            TypeDefinition? stateMachine = modAssembly.MainModule.GetType("ValheimFlood.Match.FloodStateMachine");
+            Assert.NotNull(shipEngine);
+            Assert.NotNull(stateMachine);
+
+            // 1. DrakkarShipEngine.TickServer must NOT call TickMaelstromAndWinchServer (no duplicate / Lobby tick).
+            MethodDefinition? shipTickServer = shipEngine!.Methods.FirstOrDefault(m => m.Name == "TickServer");
+            Assert.NotNull(shipTickServer);
+            int shipTickMaelstromCalls = shipTickServer!.Body.Instructions.Count(i =>
+                i.Operand is MethodReference mr &&
+                mr.DeclaringType?.Name == "DrakkarShipEngine" &&
+                mr.Name == "TickMaelstromAndWinchServer");
+            Assert.Equal(0, shipTickMaelstromCalls);
+
+            // 2. FloodStateMachine.TickServer must call TickMaelstromAndWinchServer exactly ONCE and guard with Fight phase.
+            MethodDefinition? smTickServer = stateMachine!.Methods.FirstOrDefault(m => m.Name == "TickServer");
+            Assert.NotNull(smTickServer);
+            var smInstrs = smTickServer!.Body.Instructions;
+            int smMaelstromCallIdx = -1;
+            int smMaelstromCallCount = 0;
+            for (int idx = 0; idx < smInstrs.Count; idx++)
+            {
+                if (smInstrs[idx].Operand is MethodReference mr &&
+                    mr.DeclaringType?.Name == "DrakkarShipEngine" &&
+                    mr.Name == "TickMaelstromAndWinchServer")
+                {
+                    smMaelstromCallIdx = idx;
+                    smMaelstromCallCount++;
+                }
+            }
+
+            Assert.Equal(1, smMaelstromCallCount);
+            Assert.True(smMaelstromCallIdx > 0);
+
+            bool checksCurrentPhaseFightBeforeCall = false;
+            int scanStart = Math.Max(0, smMaelstromCallIdx - 25);
+            for (int idx = scanStart; idx < smMaelstromCallIdx; idx++)
+            {
+                if (smInstrs[idx].Operand is MethodReference mr &&
+                    mr.Name == "get_CurrentPhase")
+                {
+                    for (int k = idx + 1; k < Math.Min(smMaelstromCallIdx, idx + 4); k++)
+                    {
+                        if (smInstrs[k].OpCode == OpCodes.Ldc_I4_4 ||
+                            (smInstrs[k].OpCode == OpCodes.Ldc_I4_S && smInstrs[k].Operand is sbyte sb && sb == (sbyte)FloodPhase.Fight))
+                        {
+                            checksCurrentPhaseFightBeforeCall = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            Assert.True(checksCurrentPhaseFightBeforeCall, "FloodStateMachine.TickServer must guard TickMaelstromAndWinchServer with CurrentPhase == FloodPhase.Fight.");
+
+            // 3. Maelstrom & Winch physics forces must be applied in Ship_CustomFixedUpdate_Postfix on the ZDO owner, not in server tick.
+            MethodDefinition? shipFixedPostfix = shipEngine.Methods.FirstOrDefault(m => m.Name == "Ship_CustomFixedUpdate_Postfix");
+            Assert.NotNull(shipFixedPostfix);
+            bool callsOwnerForces = shipFixedPostfix!.Body.Instructions.Any(i =>
+                i.Operand is MethodReference mr &&
+                mr.DeclaringType?.Name == "DrakkarShipEngine" &&
+                mr.Name == "ApplyOwnerMaelstromAndWinchForces");
+            Assert.True(callsOwnerForces, "Ship_CustomFixedUpdate_Postfix must call ApplyOwnerMaelstromAndWinchForces on ZDO owner.");
+
+            MethodDefinition? tickMaelstrom = shipEngine.Methods.FirstOrDefault(m => m.Name == "TickMaelstromAndWinchServer");
+            MethodDefinition? applyMaelstromServer = shipEngine.Methods.FirstOrDefault(m => m.Name == "ApplyMaelstromToShipServer");
+            Assert.NotNull(tickMaelstrom);
+            Assert.NotNull(applyMaelstromServer);
+            Assert.False(
+                tickMaelstrom!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "AddForce"),
+                "TickMaelstromAndWinchServer must not directly call Rigidbody.AddForce (owner applies force in Ship.CustomFixedUpdate).");
+            Assert.False(
+                applyMaelstromServer!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "AddForce"),
+                "ApplyMaelstromToShipServer must not directly call Rigidbody.AddForce (owner applies force in Ship.CustomFixedUpdate).");
+        }
+
+        [Fact]
+        public void StopMatchServer_RestoresPrePartyHubBalanceAndResetsHeadlessReferencePosition()
+        {
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            TypeDefinition? stateMachine = modAssembly.MainModule.GetType("ValheimFlood.Match.FloodStateMachine");
+            Assert.NotNull(stateMachine);
+
+            MethodDefinition? stopMatch = stateMachine!.Methods.FirstOrDefault(m => m.Name == "StopMatchServer");
+            MethodDefinition? onShutdown = stateMachine.Methods.FirstOrDefault(m => m.Name == "OnShutdown");
+            MethodDefinition? startMatch = stateMachine.Methods.FirstOrDefault(m => m.Name == "StartMatchServer");
+            MethodDefinition? beginRound = stateMachine.Methods.FirstOrDefault(m => m.Name == "BeginRoundServer");
+            MethodDefinition? tickServer = stateMachine.Methods.FirstOrDefault(m => m.Name == "TickServer");
+
+            Assert.NotNull(stopMatch);
+            Assert.NotNull(onShutdown);
+            Assert.NotNull(startMatch);
+            Assert.NotNull(beginRound);
+            Assert.NotNull(tickServer);
+
+            Assert.True(
+                stopMatch!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RestorePrePartyHubBalanceServer"),
+                "FloodStateMachine.StopMatchServer must call RestorePrePartyHubBalanceServer so /flood stop and [F7] Stop never leak PartyHub balance twists.");
+            Assert.True(
+                stopMatch.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResetHeadlessReferencePositionServer"),
+                "FloodStateMachine.StopMatchServer must reset headless server reference position.");
+            Assert.True(
+                onShutdown!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResetHeadlessReferencePositionServer"),
+                "FloodStateMachine.OnShutdown must reset headless server reference position.");
+            Assert.True(
+                startMatch!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RefreshHeadlessReferencePositionServer"),
+                "FloodStateMachine.StartMatchServer must refresh headless server reference position.");
+            Assert.True(
+                beginRound!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RefreshHeadlessReferencePositionServer"),
+                "FloodStateMachine.BeginRoundServer must refresh headless server reference position.");
+            Assert.True(
+                tickServer!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RefreshHeadlessReferencePositionServer"),
+                "FloodStateMachine.TickServer must refresh headless server reference position.");
+        }
+
+        [Fact]
+        public void TacticalRadarAndSkyBasinLeviathan_LockMaterialUvRectAndZeroSkyLeviathanSpeed()
+        {
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            TypeDefinition? radar = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodTacticalRadar");
+            TypeDefinition? twists = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodNavalTwistsController");
+            Assert.NotNull(radar);
+            Assert.NotNull(twists);
+
+            MethodDefinition? lockMethod = radar!.Methods.FirstOrDefault(m => m.Name == "EnforceRadarRawImageLock");
+            MethodDefinition? restoreMethod = radar.Methods.FirstOrDefault(m => m.Name == "RestoreOriginalMap");
+            Assert.NotNull(lockMethod);
+            Assert.NotNull(restoreMethod);
+
+            Assert.True(lockMethod!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "set_material"));
+            Assert.True(lockMethod.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "set_uvRect"));
+            Assert.True(restoreMethod!.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "set_material"));
+            Assert.True(restoreMethod.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "set_uvRect"));
+
+            MethodDefinition? spawnLev = twists!.Methods.FirstOrDefault(m => m.Name == "SpawnLeviathanServer");
+            MethodDefinition? tickLev = twists.Methods.FirstOrDefault(m => m.Name == "TickLeviathanServer");
+            Assert.NotNull(spawnLev);
+            Assert.NotNull(tickLev);
+
+            Assert.True(spawnLev!.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "m_movementSpeed"));
+            Assert.True(spawnLev.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "m_maxSpeed"));
+            Assert.True(tickLev!.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "m_movementSpeed"));
+            Assert.True(tickLev.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "m_maxSpeed"));
         }
 
         [Fact]

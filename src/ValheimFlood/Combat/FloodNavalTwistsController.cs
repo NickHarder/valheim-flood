@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimFlood.Arena;
 using ValheimFlood.Audio;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
@@ -94,6 +95,10 @@ namespace ValheimFlood.Combat
         private const int FlotsamBasaltBonus = 1;
         private const int MaxActiveFlotsamCrates = 4;
         private const float LeviathanPostDiveCleanupSec = 6.0f;
+        private const float LeviathanDiveMovementSpeed = 12f;
+        private const float LeviathanDiveMaxSpeed = 8f;
+        private const float DrakkarBaselineWindAngleDeg = 90f;
+        private const float DrakkarBaselineWindIntensity = 0.65f;
         private const float BoilingScaldTickIntervalSec = 1.0f;
         private const float ClientTwistCacheScanIntervalSec = 1.0f;
 
@@ -130,6 +135,8 @@ namespace ValheimFlood.Combat
         private static bool _leviathanSpawnedThisRound;
         private static bool _leviathanAwakened;
         private static bool _leviathanDiving;
+        private static bool _leviathanIsSkyBasinMode;
+        private static Vector3 _leviathanSkyAnchorXZ;
         private static float _leviathanDiveCountdown;
         private static float _leviathanCleanupTimer;
 
@@ -150,6 +157,8 @@ namespace ValheimFlood.Combat
         private static int _squallSequence;
         private static bool _clientWindSquallActive;
         private static float _clientWindSquallRemaining;
+
+        public static bool IsClientWindSquallActive => _clientWindSquallActive;
 
         // Twist 5: Ashlands Boiling Scald Tide state
         private static float _boilingScaldAccum;
@@ -201,6 +210,8 @@ namespace ValheimFlood.Combat
             _leviathanSpawnedThisRound = false;
             _leviathanAwakened = false;
             _leviathanDiving = false;
+            _leviathanIsSkyBasinMode = false;
+            _leviathanSkyAnchorXZ = Vector3.zero;
             _leviathanDiveCountdown = 0f;
             _leviathanCleanupTimer = 0f;
 
@@ -298,7 +309,7 @@ namespace ValheimFlood.Combat
                 {
                     _clientWindSquallActive = false;
                     _clientWindSquallRemaining = 0f;
-                    EnvMan.instance?.ResetDebugWind();
+                    RestorePostSquallWindClient();
                 }
             }
 
@@ -334,8 +345,35 @@ namespace ValheimFlood.Combat
 
             float intensity = Mathf.Clamp01(squall.Intensity);
             EnvMan.instance.SetDebugWind(squall.AngleDeg, intensity);
-            _clientWindSquallActive = true;
-            _clientWindSquallRemaining = squall.DurationSec > 0f ? squall.DurationSec : 20f;
+            if (squall.DurationSec > 0f)
+            {
+                _clientWindSquallActive = true;
+                _clientWindSquallRemaining = squall.DurationSec;
+            }
+            else
+            {
+                _clientWindSquallActive = false;
+                _clientWindSquallRemaining = 0f;
+            }
+        }
+
+        private static void RestorePostSquallWindClient()
+        {
+            if (EnvMan.instance == null)
+            {
+                return;
+            }
+
+            if (FloodStateMachine.IsMatchActive &&
+                FloodStateMachine.CurrentMode == FloodGameMode.DrakkarWars &&
+                (FloodStateMachine.CurrentPhase == FloodPhase.Lobby || FloodStateMachine.CurrentPhase == FloodPhase.Fight))
+            {
+                EnvMan.instance.SetDebugWind(DrakkarBaselineWindAngleDeg, DrakkarBaselineWindIntensity);
+            }
+            else
+            {
+                EnvMan.instance.ResetDebugWind();
+            }
         }
 
         public static bool TryGetLeviathanPosition(out Vector3 pos)
@@ -416,6 +454,13 @@ namespace ValheimFlood.Combat
                 return;
             }
 
+            if (!_leviathanDiving && _leviathanIsSkyBasinMode)
+            {
+                _activeLeviathan.m_movementSpeed = 0f;
+                _activeLeviathan.m_maxSpeed = 0f;
+                PinSkyBasinLeviathanToWaterline(_activeLeviathan, _leviathanSkyAnchorXZ, DynamicWaterController.CurrentWaterY);
+            }
+
             if (_leviathanAwakened && !_leviathanDiving)
             {
                 _leviathanDiveCountdown -= dt;
@@ -423,6 +468,12 @@ namespace ValheimFlood.Combat
                 {
                     _leviathanDiving = true;
                     _leviathanCleanupTimer = LeviathanPostDiveCleanupSec;
+                    if (_leviathanIsSkyBasinMode)
+                    {
+                        _activeLeviathan.m_movementSpeed = LeviathanDiveMovementSpeed;
+                        _activeLeviathan.m_maxSpeed = LeviathanDiveMaxSpeed;
+                    }
+
                     _activeLeviathan.Leave();
                 }
             }
@@ -459,8 +510,9 @@ namespace ValheimFlood.Combat
                 return;
             }
 
+            bool isOceanMode = mode == FloodGameMode.DrakkarWars;
             Vector3 spawnPos;
-            if (mode == FloodGameMode.DrakkarWars)
+            if (isOceanMode)
             {
                 float angleRad = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
                 float radius = UnityEngine.Random.Range(35f, 50f);
@@ -471,7 +523,7 @@ namespace ValheimFlood.Combat
             }
             else
             {
-                spawnPos = new Vector3(arenaCenter.x, currentWaterY - 0.5f, arenaCenter.z);
+                spawnPos = new Vector3(arenaCenter.x, DynamicWaterController.CurrentWaterY - 0.5f, arenaCenter.z);
             }
 
             GameObject go = UnityEngine.Object.Instantiate(prefab, spawnPos, Quaternion.Euler(0f, UnityEngine.Random.Range(0f, 360f), 0f));
@@ -493,10 +545,19 @@ namespace ValheimFlood.Combat
                 }
             }
 
+            _leviathanIsSkyBasinMode = !isOceanMode;
+            _leviathanSkyAnchorXZ = spawnPos;
+
             if (lev != null)
             {
                 lev.m_hitReactionChance = 0f;
                 lev.m_leaveDelay = Math.Max(3, Mathf.RoundToInt(balance.LeviathanDiveDelaySec));
+                if (!isOceanMode)
+                {
+                    lev.m_movementSpeed = 0f;
+                    lev.m_maxSpeed = 0f;
+                    PinSkyBasinLeviathanToWaterline(lev, _leviathanSkyAnchorXZ, DynamicWaterController.CurrentWaterY);
+                }
             }
 
             MineRock mineRock = lev != null && lev.m_mineRock != null
@@ -534,6 +595,88 @@ namespace ValheimFlood.Combat
                 $"Mine barnacles for +{balance.LeviathanBarnacleGoldBonus}g & Basalt Bombs!",
                 "#FFA22A",
                 4.0f);
+        }
+
+        private static void PinSkyBasinLeviathanToWaterline(Leviathan lev, Vector3 anchorXZ, float currentWaterY)
+        {
+            if (lev == null)
+            {
+                return;
+            }
+
+            float targetY = currentWaterY - 0.5f;
+            Vector3 pinnedPos = new Vector3(anchorXZ.x, targetY, anchorXZ.z);
+            lev.transform.position = pinnedPos;
+
+            if (lev.m_body != null)
+            {
+                lev.m_body.position = pinnedPos;
+                if (!lev.m_body.isKinematic)
+                {
+                    lev.m_body.linearVelocity = Vector3.zero;
+                    lev.m_body.angularVelocity = Vector3.zero;
+                }
+            }
+
+            if (lev.m_nview != null && lev.m_nview.IsValid())
+            {
+                ZDO zdo = lev.m_nview.GetZDO();
+                if (zdo != null && zdo.IsOwner())
+                {
+                    zdo.SetPosition(pinnedPos);
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(Leviathan), nameof(Leviathan.FixedUpdate), new Type[0])]
+        [HarmonyPostfix]
+        private static void Leviathan_FixedUpdate_Postfix(Leviathan __instance)
+        {
+            if (!FloodDamageFirewall.IsMatchActive ||
+                FloodDamageFirewall.ActiveMode == FloodGameMode.DrakkarWars ||
+                __instance == null)
+            {
+                return;
+            }
+
+            bool isTrackedSkyLeviathan = _activeLeviathan != null && __instance == _activeLeviathan;
+            if (!isTrackedSkyLeviathan)
+            {
+                if (__instance.m_nview == null || !__instance.m_nview.IsValid())
+                {
+                    return;
+                }
+
+                ZDO zdo = __instance.m_nview.GetZDO();
+                if (zdo == null || !zdo.GetBool(FloodZdoKeys.Leviathan, false))
+                {
+                    return;
+                }
+            }
+
+            bool isDiving = (isTrackedSkyLeviathan && _leviathanDiving) || __instance.m_left;
+            if (isDiving)
+            {
+                if (__instance.m_movementSpeed <= 0f)
+                {
+                    __instance.m_movementSpeed = LeviathanDiveMovementSpeed;
+                }
+
+                if (__instance.m_maxSpeed <= 0f)
+                {
+                    __instance.m_maxSpeed = LeviathanDiveMaxSpeed;
+                }
+
+                return;
+            }
+
+            __instance.m_movementSpeed = 0f;
+            __instance.m_maxSpeed = 0f;
+
+            Vector3 anchor = isTrackedSkyLeviathan && _leviathanSkyAnchorXZ.sqrMagnitude > 1f
+                ? _leviathanSkyAnchorXZ
+                : __instance.transform.position;
+            PinSkyBasinLeviathanToWaterline(__instance, anchor, DynamicWaterController.CurrentWaterY);
         }
 
         [HarmonyPatch(typeof(MineRock), nameof(MineRock.RPC_Hit), new[] { typeof(long), typeof(HitData), typeof(int) })]
@@ -1017,9 +1160,17 @@ namespace ValheimFlood.Combat
                 if (_windSquallActive)
                 {
                     _windSquallActive = false;
-                    var reset = new FloodWindSquallData { ResetToVanilla = true };
-                    FloodRpcBus.BroadcastWindSquall(reset);
-                    ApplyWindSquallClient(reset);
+                    var restore = mode == FloodGameMode.DrakkarWars
+                        ? new FloodWindSquallData
+                        {
+                            AngleDeg = DrakkarBaselineWindAngleDeg,
+                            Intensity = DrakkarBaselineWindIntensity,
+                            DurationSec = 0f,
+                            ResetToVanilla = false
+                        }
+                        : new FloodWindSquallData { ResetToVanilla = true };
+                    FloodRpcBus.BroadcastWindSquall(restore);
+                    ApplyWindSquallClient(restore);
                 }
 
                 return;
@@ -1072,16 +1223,16 @@ namespace ValheimFlood.Combat
                     _windSquallActive = false;
                     _windSquallRemaining = 0f;
 
-                    var reset = new FloodWindSquallData
+                    var restoreBaseline = new FloodWindSquallData
                     {
-                        AngleDeg = 0f,
-                        Intensity = 0f,
+                        AngleDeg = DrakkarBaselineWindAngleDeg,
+                        Intensity = DrakkarBaselineWindIntensity,
                         DurationSec = 0f,
-                        ResetToVanilla = true
+                        ResetToVanilla = false
                     };
 
-                    FloodRpcBus.BroadcastWindSquall(reset);
-                    ApplyWindSquallClient(reset);
+                    FloodRpcBus.BroadcastWindSquall(restoreBaseline);
+                    ApplyWindSquallClient(restoreBaseline);
                 }
             }
         }

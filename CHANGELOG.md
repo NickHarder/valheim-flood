@@ -4,6 +4,18 @@ All notable changes to **ValheimFlood** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2]
+
+### Fixed
+- **Headless Dedicated Server Arena/Ship Wipe (`[P0-1]`)**: Refreshed `ZNet.instance.SetReferencePosition(activeCenter)` on match/round start and during `FloodStateMachine.TickServer` on headless servers (resetting to `Vector3.zero` in `StopMatchServer` and `OnShutdown`), and added a `ZNetScene.RemoveObjects` Harmony prefix in `FloodBasinManager` earmarking all ZDOs within `220m` 2D of the active arena center or tagged with Flood ZDO keys so ephemeral (`Persistent = false`) Sky Basin, Drakkar, raft, catapult, powder keg, and Leviathan ZDOs are never prematurely culled.
+- **Sky-Basin Leviathan Plunge on Spawn (`[P0-3]`)**: Zeroed `Leviathan.m_movementSpeed` and `m_maxSpeed` and pinned the Leviathan's position/rigidbody to `DynamicWaterController.CurrentWaterY` while surfaced in Sky Basin modes (plus a `Leviathan.FixedUpdate` postfix guard), restoring `12f` / `8f` movement speed only once the dive sequence begins.
+- **Tactical Minimap Radar `_FogTex` Material & `uvRect` Lock (`[P0]`)**: Saved and cleared `Minimap.m_mapImageSmall.material = null` and locked `uvRect = (0, 0, 1, 1)` during swap, every update, and via a `Minimap.CenterMap` postfix so Valheim's fog shader and map pan never obscure or crop the tactical radar; restored original texture, material, and `uvRect` in `RestoreOriginalMap()`.
+- **Drakkar Maelstrom/Winch Single-Tick Fight Guard, Remote Harpoon Winch & Owner Force Sync (`[P1-1]`, `[P1-3]`)**:
+  - Removed the duplicate unconditional `TickMaelstromAndWinchServer` call from `DrakkarShipEngine.TickServer` so Maelstrom and Harpoon Winch tick once per frame exclusively during `FloodPhase.Fight` (never during `FloodPhase.Lobby`).
+  - Added `VF_HarpoonWinchReq` RPC (`FloodRpcNames.HarpoonWinchReq`) so remote clients hitting an enemy warship with `SpearChitin` during `DrakkarWars` Fight trigger server-validated, cooldown-gated ship-to-ship winching.
+  - Synced active Maelstrom and Winch tether state over backward-safe `VF_ShipZoneSync` fields so remote clients render the winch `LineRenderer`, apply deterministic `(90°, 0.65)` Drakkar baseline wind (and restore it after Odin Wind Squalls end mid-match, resetting to vanilla on round/match cleanup), and apply Maelstrom/Winch forces on whichever peer owns `ship.m_nview.IsOwner()`.
+- **PartyHub Balance Snapshot Restore on Manual Stop**: `FloodStateMachine.StopMatchServer` now calls `RestorePrePartyHubBalanceServer()` so stopping an active PartyHub leg via `/flood stop` or `[F7] Stop` restores standalone `FloodBalanceConfig`.
+
 ## [1.1.1]
 
 ### Added
