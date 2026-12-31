@@ -4,6 +4,7 @@ using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
 using ValheimFlood.Audio;
+using ValheimFlood.Combat;
 using ValheimFlood.Core;
 
 namespace ValheimFlood.Arena
@@ -199,6 +200,11 @@ namespace ValheimFlood.Arena
                         continue;
                     }
 
+                    if (DrakkarShipEngine.IsPieceAnchoredToSailingChassis(kvp.Value))
+                    {
+                        continue;
+                    }
+
                     ZDO zdo = ZDOMan.instance.GetZDO(kvp.Value);
                     if (zdo == null || !zdo.IsValid())
                     {
@@ -222,6 +228,11 @@ namespace ValheimFlood.Arena
                 }
 
                 if (!seen.Add(zdo.m_uid))
+                {
+                    continue;
+                }
+
+                if (DrakkarShipEngine.IsPieceAnchoredToSailingChassis(zdo.m_uid))
                 {
                     continue;
                 }
@@ -448,8 +459,16 @@ namespace ValheimFlood.Arena
                 }
 
                 Vector3 zPos = zdo.GetPosition();
+                Quaternion zRot = zdo.GetRotation();
                 Vector3 curPos = znv.transform.position;
-                if (Mathf.Abs(curPos.y - zPos.y) > 0.01f)
+                if (DrakkarShipEngine.IsCoastalSailingActive)
+                {
+                    if ((curPos - zPos).sqrMagnitude > 0.0004f || Quaternion.Angle(znv.transform.rotation, zRot) > 0.25f)
+                    {
+                        znv.transform.SetPositionAndRotation(zPos, zRot);
+                    }
+                }
+                else if (Mathf.Abs(curPos.y - zPos.y) > 0.01f)
                 {
                     znv.transform.position = zPos;
                     if (!_clientSlipwaySplashPlayed && zPos.y <= CoastalHarborMath.CoastalRaftLaunchTargetWorldY + 0.35f)

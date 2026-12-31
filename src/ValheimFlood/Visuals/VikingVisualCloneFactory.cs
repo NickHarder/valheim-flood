@@ -83,12 +83,22 @@ namespace ValheimFlood.Visuals
             return KnownWeaponHashStances.TryGetValue(weaponHash, out int stance) ? stance : 1;
         }
 
-        private static readonly Color[] TeamCloakColors =
+        private static readonly string[] TeamBannerPrefabs =
         {
-            new Color(0.86f, 0.24f, 0.20f, 1f),
-            new Color(0.24f, 0.56f, 0.92f, 1f),
-            new Color(0.92f, 0.72f, 0.18f, 1f),
-            new Color(0.26f, 0.80f, 0.42f, 1f)
+            "piece_banner01",
+            "piece_banner04",
+            "piece_banner03",
+            "piece_banner02"
+        };
+
+        private static readonly string[] FallbackVikingPrefabs =
+        {
+            "piece_banner01",
+            "piece_banner02",
+            "piece_banner03",
+            "piece_banner04",
+            "piece_groundtorch_wood",
+            "piece_brazier_standing01"
         };
 
         private static readonly Vector3[] HairPalette =
@@ -106,7 +116,6 @@ namespace ValheimFlood.Visuals
         private static readonly List<Component> Stage4Physics = new List<Component>(32);
 
         private static readonly List<VikingVisualProxy> ActiveProxies = new List<VikingVisualProxy>(16);
-        private static readonly List<Material> FallbackMaterials = new List<Material>(16);
 
         private static GameObject _stagingHolder;
         private static GameObject _dummyNetViewHolder;
@@ -783,16 +792,6 @@ namespace ValheimFlood.Visuals
 
             ActiveProxies.Clear();
 
-            for (int i = 0; i < FallbackMaterials.Count; i++)
-            {
-                if (FallbackMaterials[i] != null)
-                {
-                    UnityEngine.Object.Destroy(FallbackMaterials[i]);
-                }
-            }
-
-            FallbackMaterials.Clear();
-
             if (_stagingHolder != null)
             {
                 UnityEngine.Object.Destroy(_stagingHolder);
@@ -948,22 +947,41 @@ namespace ValheimFlood.Visuals
             var root = new GameObject("VF_VikingFallback_" + (displayName ?? "Bot"));
             root.transform.SetPositionAndRotation(worldPos, Quaternion.Euler(0f, yawDeg, 0f));
 
-            Color cloakColor = TeamCloakColors[Math.Abs(Math.Max(0, teamId - 1)) % TeamCloakColors.Length];
-            Material tunicMat = CreateSolidMaterial(cloakColor);
-            Material ironMat = CreateSolidMaterial(new Color(0.55f, 0.58f, 0.62f, 1f));
-            Material woodMat = CreateSolidMaterial(new Color(0.46f, 0.30f, 0.16f, 1f));
-            Material skinMat = CreateSolidMaterial(new Color(0.84f, 0.68f, 0.55f, 1f));
+            GameObject fallbackPrefab = ResolveFallbackVikingPrefab(teamId, out string resolvedPrefabName);
+            if (fallbackPrefab != null)
+            {
+                GameObject staging = EnsureStagingHolder();
+                if (staging != null)
+                {
+                    GameObject visual = null;
+                    bool prevForceDisable = ZNetView.m_forceDisableInit;
+                    ZNetView.m_forceDisableInit = true;
+                    try
+                    {
+                        visual = UnityEngine.Object.Instantiate(fallbackPrefab, Vector3.zero, Quaternion.identity, staging.transform);
+                    }
+                    finally
+                    {
+                        ZNetView.m_forceDisableInit = prevForceDisable;
+                    }
 
-            CreateVisualPrimitive(PrimitiveType.Capsule, "Torso", root.transform, new Vector3(0f, 0.95f, 0f), new Vector3(0.55f, 0.55f, 0.45f), tunicMat);
-            CreateVisualPrimitive(PrimitiveType.Sphere, "Head", root.transform, new Vector3(0f, 1.68f, 0f), new Vector3(0.38f, 0.38f, 0.38f), skinMat);
-            CreateVisualPrimitive(PrimitiveType.Sphere, "Helm", root.transform, new Vector3(0f, 1.80f, 0f), new Vector3(0.42f, 0.24f, 0.42f), ironMat);
-            CreateVisualPrimitive(PrimitiveType.Cylinder, "Shield", root.transform, new Vector3(-0.36f, 1.05f, 0.15f), new Vector3(0.58f, 0.06f, 0.58f), woodMat)
-                .transform.localRotation = Quaternion.Euler(90f, 0f, 25f);
+                    if (visual != null)
+                    {
+                        visual.name = "FallbackVisual";
+                        StripFallbackDecorativeComponents(visual);
+                        visual.transform.SetParent(root.transform, false);
+                        bool isBanner = !string.IsNullOrEmpty(resolvedPrefabName) &&
+                                        resolvedPrefabName.StartsWith("piece_banner", StringComparison.OrdinalIgnoreCase);
+                        visual.transform.localPosition = isBanner ? new Vector3(0f, 1.85f, 0f) : Vector3.zero;
+                        visual.transform.localRotation = Quaternion.identity;
+                        visual.SetActive(true);
+                    }
+                }
+            }
 
             var pivotObj = new GameObject("WeaponArmPivot");
             pivotObj.transform.SetParent(root.transform, false);
             pivotObj.transform.localPosition = new Vector3(0.34f, 1.22f, 0.08f);
-            CreateVisualPrimitive(PrimitiveType.Cube, "WeaponStave", pivotObj.transform, new Vector3(0f, 0f, 0.38f), new Vector3(0.08f, 0.95f, 0.08f), woodMat);
 
             var proxy = new VikingVisualProxy
             {
@@ -980,47 +998,100 @@ namespace ValheimFlood.Visuals
             return proxy;
         }
 
-        private static GameObject CreateVisualPrimitive(
-            PrimitiveType type,
-            string name,
-            Transform parent,
-            Vector3 localPos,
-            Vector3 localScale,
-            Material mat)
+        private static GameObject ResolveFallbackVikingPrefab(int teamId, out string resolvedName)
         {
-            GameObject go = GameObject.CreatePrimitive(type);
-            go.name = name;
-            Collider col = go.GetComponent<Collider>();
-            if (col != null)
-            {
-                UnityEngine.Object.Destroy(col);
-            }
-
-            go.transform.SetParent(parent, false);
-            go.transform.localPosition = localPos;
-            go.transform.localScale = localScale;
-
-            Renderer r = go.GetComponent<Renderer>();
-            if (r != null && mat != null)
-            {
-                r.sharedMaterial = mat;
-            }
-
-            return go;
-        }
-
-        private static Material CreateSolidMaterial(Color color)
-        {
-            Shader shader = Shader.Find("Standard") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Hidden/Internal-Colored");
-            if (shader == null)
+            resolvedName = string.Empty;
+            ZNetScene netScene = ZNetScene.instance;
+            if (netScene == null)
             {
                 return null;
             }
 
-            var mat = new Material(shader);
-            mat.color = color;
-            FallbackMaterials.Add(mat);
-            return mat;
+            GameObject armorStand = netScene.GetPrefab("armor_stand");
+            if (armorStand != null)
+            {
+                resolvedName = "armor_stand";
+                return armorStand;
+            }
+
+            int slot = teamId > 0 ? ((teamId - 1) % TeamBannerPrefabs.Length + TeamBannerPrefabs.Length) % TeamBannerPrefabs.Length : 0;
+            string teamBannerName = TeamBannerPrefabs[slot];
+            GameObject teamBanner = netScene.GetPrefab(teamBannerName);
+            if (teamBanner != null)
+            {
+                resolvedName = teamBannerName;
+                return teamBanner;
+            }
+
+            for (int i = 0; i < FallbackVikingPrefabs.Length; i++)
+            {
+                string candidate = FallbackVikingPrefabs[i];
+                if (string.Equals(candidate, teamBannerName, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                GameObject prefab = netScene.GetPrefab(candidate);
+                if (prefab != null)
+                {
+                    resolvedName = candidate;
+                    return prefab;
+                }
+            }
+
+            return null;
+        }
+
+        private static void StripFallbackDecorativeComponents(GameObject root)
+        {
+            if (root == null)
+            {
+                return;
+            }
+
+            MonoBehaviour[] behaviours = root.GetComponentsInChildren<MonoBehaviour>(true);
+            for (int i = 0; i < behaviours.Length; i++)
+            {
+                MonoBehaviour mb = behaviours[i];
+                if (mb == null)
+                {
+                    continue;
+                }
+
+                string typeName = mb.GetType().Name;
+                if (string.Equals(typeName, "ArmorStand", StringComparison.Ordinal) ||
+                    string.Equals(typeName, "ItemStand", StringComparison.Ordinal))
+                {
+                    UnityEngine.Object.DestroyImmediate(mb, false);
+                }
+            }
+
+            DestroyFallbackComponentsImmediate<EffectArea>(root);
+            DestroyFallbackComponentsImmediate<RandomMaterialValues>(root);
+            DestroyFallbackComponentsImmediate<MaterialVariation>(root);
+            DestroyFallbackComponentsImmediate<StaticPhysics>(root);
+            DestroyFallbackComponentsImmediate<CinderSpawner>(root);
+            DestroyFallbackComponentsImmediate<Fireplace>(root);
+            DestroyFallbackComponentsImmediate<SmokeSpawner>(root);
+            DestroyFallbackComponentsImmediate<Piece>(root);
+            DestroyFallbackComponentsImmediate<WearNTear>(root);
+            DestroyFallbackComponentsImmediate<ZSyncTransform>(root);
+            DestroyFallbackComponentsImmediate<ZNetView>(root);
+            DestroyFallbackComponentsImmediate<Joint>(root);
+            DestroyFallbackComponentsImmediate<Collider>(root);
+            DestroyFallbackComponentsImmediate<Rigidbody>(root);
+        }
+
+        private static void DestroyFallbackComponentsImmediate<T>(GameObject root) where T : Component
+        {
+            T[] components = root.GetComponentsInChildren<T>(true);
+            for (int i = 0; i < components.Length; i++)
+            {
+                if (components[i] != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(components[i], false);
+                }
+            }
         }
 
         private static GameObject EnsureStagingHolder()

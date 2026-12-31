@@ -296,10 +296,16 @@ namespace ValheimFlood.Tests
             Assert.NotNull(kinematicStore);
             Assert.Equal(OpCodes.Ldc_I4_1, kinematicStore!.Previous.OpCode);
 
-            // Both server mount methods and client discovery call ConfigureKinematicMountPhysics
-            Assert.Contains(
-                mountCats!.Body.Instructions,
+            // Both server mount methods (including extracted MountSingleCatapultOnShip helper) and client discovery call ConfigureKinematicMountPhysics
+            MethodDefinition? mountSingleCat = engineType.Methods.FirstOrDefault(m => m.Name == "MountSingleCatapultOnShip");
+            bool catCallsConfigDirectly = mountCats!.Body.Instructions.Any(
                 i => i.Operand is MethodReference mr && mr.Name == "ConfigureKinematicMountPhysics");
+            bool catCallsHelperThatCallsConfig =
+                mountSingleCat != null &&
+                mountCats.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "MountSingleCatapultOnShip") &&
+                mountSingleCat.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ConfigureKinematicMountPhysics");
+            Assert.True(catCallsConfigDirectly || catCallsHelperThatCallsConfig,
+                "MountBroadsideCatapults must call ConfigureKinematicMountPhysics directly or via MountSingleCatapultOnShip.");
             Assert.Contains(
                 mountKeg!.Body.Instructions,
                 i => i.Operand is MethodReference mr && mr.Name == "ConfigureKinematicMountPhysics");

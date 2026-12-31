@@ -436,7 +436,69 @@ namespace ValheimFlood.Match
 
                 AssignJarlEquipmentHashes(agent, tier, idx, teamId);
 
-                for (int p = 0; p < template.Length; p++)
+                // Coastal Shipwright AI upgrade: in CoastalOcean mode on Round >= 2 (or higher tier with gold),
+                // some AI Jarls upgrade directly to a real sailing Karve or Longship + deck turret mount!
+                bool upgradedToShipwrightHull = false;
+                if (FloodBasinManager.IsCoastalOceanMode && (currentRound >= 2 || tier >= 2))
+                {
+                    int botGold = econState != null ? econState.PersonalGold : (currentRound * 220);
+                    int longshipCost = DrakkarShipEngine.GetShipwrightHullCost(FloodShipClass.Longship);
+                    int karveCost = DrakkarShipEngine.GetShipwrightHullCost(FloodShipClass.Karve);
+                    int turretCost = DrakkarShipEngine.GetShipwrightMountCost("turret");
+                    Vector3 harborOrigin = FloodBasinManager.BasinOrigin;
+
+                    FloodShipClass? desiredHull = null;
+                    int hullCost = 0;
+                    if ((currentRound >= 3 || tier >= 3) && botGold >= longshipCost)
+                    {
+                        desiredHull = FloodShipClass.Longship;
+                        hullCost = longshipCost;
+                    }
+                    else if ((currentRound >= 2 && (idx % 2 == 0 || botGold >= karveCost + turretCost)) && botGold >= karveCost)
+                    {
+                        desiredHull = FloodShipClass.Karve;
+                        hullCost = karveCost;
+                    }
+
+                    if (desiredHull.HasValue &&
+                        DrakkarShipEngine.SpawnOrUpgradeCoastalShipwrightHullServer(
+                            teamId,
+                            desiredHull.Value,
+                            bayCenter,
+                            harborOrigin,
+                            balance))
+                    {
+                        upgradedToShipwrightHull = true;
+                        if (econState != null && hullCost > 0)
+                        {
+                            econState.PersonalGold = Math.Max(0, econState.PersonalGold - hullCost);
+                        }
+
+                        botGold -= hullCost;
+                        if (botGold >= turretCost &&
+                            DrakkarShipEngine.AddCoastalShipwrightMountServer(
+                                teamId,
+                                "turret",
+                                bayCenter,
+                                harborOrigin,
+                                balance))
+                        {
+                            if (econState != null)
+                            {
+                                econState.PersonalGold = Math.Max(0, econState.PersonalGold - turretCost);
+                            }
+                        }
+
+                        Vector3 deckSpawn = DrakkarShipEngine.GetTeamDeckSpawn(teamId);
+                        if (deckSpawn.sqrMagnitude > 0.01f)
+                        {
+                            agent.Pos = deckSpawn;
+                            agent.TargetPos = deckSpawn;
+                        }
+                    }
+                }
+
+                for (int p = 0; !upgradedToShipwrightHull && p < template.Length; p++)
                 {
                     RaftTemplatePiece tpl = template[p];
                     Vector3 piecePos = bayCenter + new Vector3(tpl.LocalX, tpl.LocalY, tpl.LocalZ);
@@ -1058,13 +1120,111 @@ namespace ValheimFlood.Match
                     bot.WaveRoarVisualTimer = Mathf.Max(0f, bot.WaveRoarVisualTimer - dt);
                 }
 
-                // 1. Find highest-net-buoyancy connected component and highest surviving raft piece.
+                // 1. Find highest-net-buoyancy connected component, highest surviving raft piece, or live sailing vessel deck.
                 bool hasDeckAnchor = TryFindBestComponentAnchor(bot, out Vector3 anchorPos);
                 bool hasHighestRecoveryPiece = TryGetHighestSurvivingTeamRaftTarget(bot.TeamId, out Vector3 highestRaftPos);
                 if (!hasHighestRecoveryPiece && hasDeckAnchor)
                 {
                     hasHighestRecoveryPiece = true;
                     highestRaftPos = anchorPos;
+                }
+
+                Vector3 myShipPos = Vector3.zero;
+                Vector3 myShipFwd = Vector3.forward;
+                bool hasLiveVessel = DrakkarShipEngine.IsCoastalSailingActive &&
+                                     DrakkarShipEngine.TryGetShipTransform(bot.TeamId, out myShipPos, out myShipFwd);
+                ShipZoneState myShipState = hasLiveVessel ? DrakkarShipEngine.GetTeamShipState(bot.TeamId) : null;
+                bool myShipAfloat = hasLiveVessel && (myShipState == null || !myShipState.IsSunk);
+
+                if (myShipAfloat)
+                {
+                    Vector3 liveDeckSpawn = DrakkarShipEngine.GetTeamDeckSpawn(bot.TeamId);
+                    Vector3 vesselAnchor = liveDeckSpawn.sqrMagnitude > 0.01f
+                        ? liveDeckSpawn
+                        : (myShipPos + new Vector3(0f, 0.85f, 0f));
+
+                    if (!hasDeckAnchor || DrakkarShipEngine.HasTeamShipwrightHull(bot.TeamId))
+                    {
+                        hasDeckAnchor = true;
+                        anchorPos = vesselAnchor;
+                    }
+
+                    if (!hasHighestRecoveryPiece || vesselAnchor.y > highestRaftPos.y)
+                    {
+                        hasHighestRecoveryPiece = true;
+                        highestRaftPos = vesselAnchor;
+                    }
+                }
+
+                // Resolve combat aim target early so sailing helmsman steering & weapons share the same target.
+                Vector3 aimTarget = playerTargetPos;
+                RaftTargetCandidate bestTarget = null;
+                if (_trackedGraph != null && phase == FloodPhase.Fight)
+                {
+                    bestTarget = RaftTargetSelector.SelectBestTarget(_trackedGraph, bot.TeamId, bot.Pos.x, bot.Pos.z);
+                    if (bestTarget != null)
+                    {
+                        aimTarget = new Vector3(bestTarget.PosX, bestTarget.PosY + 0.4f, bestTarget.PosZ);
+                    }
+                    else if (DrakkarShipEngine.IsCoastalSailingActive)
+                    {
+                        float bestVesselDistSq = float.MaxValue;
+                        for (int otherTeam = 1; otherTeam <= 4; otherTeam++)
+                        {
+                            if (otherTeam == bot.TeamId)
+                            {
+                                continue;
+                            }
+
+                            ShipZoneState otherState = DrakkarShipEngine.GetTeamShipState(otherTeam);
+                            if (otherState != null && otherState.IsSunk)
+                            {
+                                continue;
+                            }
+
+                            if (DrakkarShipEngine.TryGetShipTransform(otherTeam, out Vector3 otherPos, out _))
+                            {
+                                float dSq = (otherPos - bot.Pos).sqrMagnitude;
+                                if (dSq < bestVesselDistSq)
+                                {
+                                    bestVesselDistSq = dSq;
+                                    aimTarget = otherPos + new Vector3(0f, 1.2f, 0f);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Steer the bot's sailing raft / Shipwright warship into broadside combat range during Fight!
+                if (myShipAfloat && phase == FloodPhase.Fight)
+                {
+                    Vector3 fwdFlat = new Vector3(myShipFwd.x, 0f, myShipFwd.z);
+                    if (fwdFlat.sqrMagnitude < 0.0001f)
+                    {
+                        fwdFlat = Vector3.forward;
+                    }
+                    else
+                    {
+                        fwdFlat.Normalize();
+                    }
+
+                    Vector3 harborOrigin = FloodBasinManager.BasinOrigin;
+                    int mastStages = myShipState != null ? myShipState.MastStagesRemaining : 2;
+                    float rudderHp = myShipState != null ? myShipState.RudderHp : 180f;
+                    (float steerInput, int sailStage) = DrakkarCrewTactics.ComputeHelmsmanControl(
+                        myShipPos.x,
+                        myShipPos.z,
+                        fwdFlat.x,
+                        fwdFlat.z,
+                        aimTarget.x,
+                        aimTarget.z,
+                        harborOrigin.x,
+                        harborOrigin.z,
+                        95f,
+                        mastStages,
+                        rudderHp);
+
+                    DrakkarShipEngine.SetAiShipControlInput(bot.TeamId, steerInput, sailStage);
                 }
 
                 float effectiveWaterY = waterActive
@@ -1109,68 +1269,80 @@ namespace ValheimFlood.Match
                         safetyGoal.z);
                 }
 
-                // 2. Ocean Water Swim & Re-Board Recovery + 3-Ray Whisker Avoidance + Dual-Layer Vertical Snap
+                // 2. Sailing deck riding OR Ocean Water Swim & Re-Board Recovery + 3-Ray Whisker Avoidance + Dual-Layer Vertical Snap
                 Vector3 prevPos = bot.Pos;
-                float swimClampedY = bot.Pos.y;
-                float recSteerX = 0f;
-                float recSteerZ = 0f;
-                bool triggerInWaterAnim = false;
-                bool inOceanRecovery = !bot.OnBasaltPad && FloodBotNavMath.ComputeWaterRecoverySteer(
-                    bot.Pos.x,
-                    bot.Pos.y,
-                    bot.Pos.z,
-                    bot.IsAlive,
-                    effectiveWaterY,
-                    hasHighestRecoveryPiece,
-                    highestRaftPos.x,
-                    highestRaftPos.y,
-                    highestRaftPos.z,
-                    out swimClampedY,
-                    out recSteerX,
-                    out recSteerZ,
-                    out triggerInWaterAnim);
+                bool inOceanRecovery = false;
+                bool canReboardNearbyDeck = false;
 
-                bool canReboardNearbyDeck = inOceanRecovery &&
-                    hasHighestRecoveryPiece &&
-                    HorizontalDistance(bot.Pos, highestRaftPos) <= 2.35f &&
-                    highestRaftPos.y <= bot.Pos.y + FloodBotNavMath.MaxStepUpMeters;
-
-                if (inOceanRecovery && !canReboardNearbyDeck)
+                if (myShipAfloat && !bot.OnBasaltPad)
                 {
-                    bot.InWater = true;
-                    bot.IsSwimming = triggerInWaterAnim;
-
-                    Vector3 recoveryGoal = hasHighestRecoveryPiece
-                        ? highestRaftPos
-                        : new Vector3(bot.Pos.x + (recSteerX * 3f), swimClampedY, bot.Pos.z + (recSteerZ * 3f));
-                    Vector3 steppedPos = StepWithWhiskerAndUnwedge(bot, recoveryGoal, 2.8f, dt);
-                    steppedPos.y = swimClampedY;
-                    bot.Pos = steppedPos;
+                    UpdateShipCrewNavigation(bot, bot.TargetPos, dt);
                 }
                 else
                 {
-                    float moveSpeed = bot.IsSwimming ? 2.6f : 4.2f;
-                    Vector3 steppedPos = StepWithWhiskerAndUnwedge(bot, bot.TargetPos, moveSpeed, dt);
-                    steppedPos.y = SampleDualLayerVerticalSnap(
-                        bot.Pos,
-                        steppedPos.x,
-                        steppedPos.z,
-                        bot.TargetPos.y,
+                    float swimClampedY = bot.Pos.y;
+                    float recSteerX = 0f;
+                    float recSteerZ = 0f;
+                    bool triggerInWaterAnim = false;
+                    inOceanRecovery = !bot.OnBasaltPad && FloodBotNavMath.ComputeWaterRecoverySteer(
+                        bot.Pos.x,
+                        bot.Pos.y,
+                        bot.Pos.z,
+                        bot.IsAlive,
                         effectiveWaterY,
-                        isSwimming: false,
-                        dt);
-                    bot.Pos = steppedPos;
-                }
+                        hasHighestRecoveryPiece,
+                        highestRaftPos.x,
+                        highestRaftPos.y,
+                        highestRaftPos.z,
+                        out swimClampedY,
+                        out recSteerX,
+                        out recSteerZ,
+                        out triggerInWaterAnim);
 
-                Vector3 delta = bot.Pos - prevPos;
-                delta.y = 0f;
-                bot.Speed = dt > 0.0001f ? Mathf.Clamp(delta.magnitude / dt, 0f, 6f) : 0f;
+                    canReboardNearbyDeck = inOceanRecovery &&
+                        hasHighestRecoveryPiece &&
+                        HorizontalDistance(bot.Pos, highestRaftPos) <= 2.35f &&
+                        highestRaftPos.y <= bot.Pos.y + FloodBotNavMath.MaxStepUpMeters;
+
+                    if (inOceanRecovery && !canReboardNearbyDeck)
+                    {
+                        bot.InWater = true;
+                        bot.IsSwimming = triggerInWaterAnim;
+
+                        Vector3 recoveryGoal = hasHighestRecoveryPiece
+                            ? highestRaftPos
+                            : new Vector3(bot.Pos.x + (recSteerX * 3f), swimClampedY, bot.Pos.z + (recSteerZ * 3f));
+                        Vector3 steppedPos = StepWithWhiskerAndUnwedge(bot, recoveryGoal, 2.8f, dt);
+                        steppedPos.y = swimClampedY;
+                        bot.Pos = steppedPos;
+                    }
+                    else
+                    {
+                        float moveSpeed = bot.IsSwimming ? 2.6f : 4.2f;
+                        Vector3 steppedPos = StepWithWhiskerAndUnwedge(bot, bot.TargetPos, moveSpeed, dt);
+                        steppedPos.y = SampleDualLayerVerticalSnap(
+                            bot.Pos,
+                            steppedPos.x,
+                            steppedPos.z,
+                            bot.TargetPos.y,
+                            effectiveWaterY,
+                            isSwimming: false,
+                            dt);
+                        bot.Pos = steppedPos;
+                    }
+
+                    Vector3 delta = bot.Pos - prevPos;
+                    delta.y = 0f;
+                    bot.Speed = dt > 0.0001f ? Mathf.Clamp(delta.magnitude / dt, 0f, 6f) : 0f;
+                }
 
                 // 3. Evaluate submersion, 25 HP/s toxic water hazard, and [P] BombLava survival clutch.
                 bool submerged = !bot.OnBasaltPad &&
+                                 !myShipAfloat &&
                                  ((inOceanRecovery && !canReboardNearbyDeck) ||
                                   (waterActive && (waterY > bot.Pos.y + SubmergeHeadOffsetMeters || !hasDeckAnchor)));
-                bot.InWater = (inOceanRecovery && !canReboardNearbyDeck) || (waterActive && (waterY > bot.Pos.y + 0.15f));
+                bot.InWater = !myShipAfloat &&
+                              ((inOceanRecovery && !canReboardNearbyDeck) || (waterActive && (waterY > bot.Pos.y + 0.15f)));
                 bot.IsSwimming = submerged;
 
                 if (submerged)
@@ -1198,18 +1370,6 @@ namespace ValheimFlood.Match
                 else
                 {
                     bot.SwimElapsed = 0f;
-                }
-
-                // 3. Aim & fire via RaftTargetSelector cut-vertex vulnerability engine during Fight.
-                Vector3 aimTarget = playerTargetPos;
-                RaftTargetCandidate bestTarget = null;
-                if (_trackedGraph != null && phase == FloodPhase.Fight)
-                {
-                    bestTarget = RaftTargetSelector.SelectBestTarget(_trackedGraph, bot.TeamId, bot.Pos.x, bot.Pos.z);
-                    if (bestTarget != null)
-                    {
-                        aimTarget = new Vector3(bestTarget.PosX, bestTarget.PosY + 0.4f, bestTarget.PosZ);
-                    }
                 }
 
                 bot.YawDeg = Mathf.LerpAngle(bot.YawDeg, ComputeYawToward(bot.Pos, aimTarget), Mathf.Clamp01(dt * 8f));
@@ -2371,6 +2531,39 @@ namespace ValheimFlood.Match
                         closestTarget.Damage(hit);
                     }
                 }
+                else if (DrakkarShipEngine.IsCoastalSailingActive)
+                {
+                    int closestShipTeam = 0;
+                    float bestShipDistSq = (searchRadius + 3.5f) * (searchRadius + 3.5f);
+                    for (int t = 1; t <= 4; t++)
+                    {
+                        if (t == shot.SourceTeamId)
+                        {
+                            continue;
+                        }
+
+                        if (DrakkarShipEngine.TryGetShipTransform(t, out Vector3 shipPos, out _))
+                        {
+                            float dSq = (shipPos - shot.TargetPos).sqrMagnitude;
+                            if (dSq <= bestShipDistSq)
+                            {
+                                bestShipDistSq = dSq;
+                                closestShipTeam = t;
+                            }
+                        }
+                    }
+
+                    if (closestShipTeam > 0)
+                    {
+                        DrakkarShipEngine.ApplyShipHitServer(
+                            closestShipTeam,
+                            shot.TargetPos,
+                            shot.Damage,
+                            shot.SourcePeerId,
+                            out _,
+                            out _);
+                    }
+                }
             }
 
             if (!GUIManager.IsHeadless() && ZNetScene.instance != null)
@@ -2733,46 +2926,96 @@ namespace ValheimFlood.Match
 
         private static GameObject CreateZeroZdoArcShotVisual(Vector3 startPos, bool isBomb)
         {
-            if (_shotMaterial == null)
+            GameObject prefab = null;
+            if (ZNetScene.instance != null)
             {
-                _shotMaterial = CreateSolidMaterial(new Color(1.0f, 0.55f, 0.15f, 1f));
+                if (isBomb)
+                {
+                    prefab = ZNetScene.instance.GetPrefab("BombLava")
+                        ?? ZNetScene.instance.GetPrefab("ArrowFire")
+                        ?? ZNetScene.instance.GetPrefab("piece_groundtorch_wood");
+                }
+                else
+                {
+                    prefab = ZNetScene.instance.GetPrefab("ArrowFire")
+                        ?? ZNetScene.instance.GetPrefab("BombLava")
+                        ?? ZNetScene.instance.GetPrefab("piece_groundtorch_wood");
+                }
             }
 
-            PrimitiveType prim = isBomb ? PrimitiveType.Sphere : PrimitiveType.Capsule;
-            GameObject obj = GameObject.CreatePrimitive(prim);
-            obj.name = "VF_BotArcShot";
-            Collider col = obj.GetComponent<Collider>();
-            if (col != null)
+            if (prefab != null)
             {
-                UnityEngine.Object.Destroy(col);
+                var stagingHolder = new GameObject("VF_BotArcShotStaging");
+                stagingHolder.SetActive(false);
+
+                try
+                {
+                    GameObject clone = null;
+                    bool prevForceDisable = ZNetView.m_forceDisableInit;
+                    ZNetView.m_forceDisableInit = true;
+                    try
+                    {
+                        clone = UnityEngine.Object.Instantiate(prefab, stagingHolder.transform, false);
+                    }
+                    finally
+                    {
+                        ZNetView.m_forceDisableInit = prevForceDisable;
+                    }
+
+                    if (clone != null)
+                    {
+                        clone.name = "VF_BotArcShot";
+                        StripArcShotComponents(clone);
+                        clone.transform.SetParent(null, false);
+                        clone.transform.position = startPos;
+                        clone.transform.localScale = isBomb
+                            ? new Vector3(0.65f, 0.65f, 0.65f)
+                            : new Vector3(1.0f, 1.0f, 1.0f);
+                        clone.SetActive(true);
+                        return clone;
+                    }
+                }
+                finally
+                {
+                    UnityEngine.Object.Destroy(stagingHolder);
+                }
             }
 
-            obj.transform.position = startPos;
-            obj.transform.localScale = isBomb
-                ? new Vector3(0.45f, 0.45f, 0.45f)
-                : new Vector3(0.14f, 0.45f, 0.14f);
-
-            Renderer r = obj.GetComponent<Renderer>();
-            if (r != null && _shotMaterial != null)
-            {
-                r.sharedMaterial = _shotMaterial;
-            }
-
-            return obj;
+            // Fallback when Valheim prefabs are unavailable: zero-primitive warm amber Point Light marker.
+            var fallback = new GameObject("VF_BotArcShot");
+            fallback.transform.position = startPos;
+            Light glow = fallback.AddComponent<Light>();
+            glow.type = LightType.Point;
+            glow.color = new Color(1.0f, 0.58f, 0.18f, 1f);
+            glow.range = isBomb ? 4.5f : 2.8f;
+            glow.intensity = isBomb ? 2.4f : 1.6f;
+            return fallback;
         }
 
-        private static Material CreateSolidMaterial(Color color)
+        private static void StripArcShotComponents(GameObject root)
         {
-            Shader shader = Shader.Find("Standard") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Hidden/Internal-Colored");
-            if (shader == null)
-            {
-                return null;
-            }
+            DestroyComponentsInChildren<EffectArea>(root);
+            DestroyComponentsInChildren<RandomMaterialValues>(root);
+            DestroyComponentsInChildren<MaterialVariation>(root);
+            DestroyComponentsInChildren<StaticPhysics>(root);
+            DestroyComponentsInChildren<Projectile>(root);
+            DestroyComponentsInChildren<ItemDrop>(root);
+            DestroyComponentsInChildren<ZSyncTransform>(root);
+            DestroyComponentsInChildren<ZNetView>(root);
+            DestroyComponentsInChildren<Collider>(root);
+            DestroyComponentsInChildren<Rigidbody>(root);
+        }
 
-            var mat = new Material(shader);
-            mat.color = color;
-            CreatedMaterials.Add(mat);
-            return mat;
+        private static void DestroyComponentsInChildren<T>(GameObject root) where T : Component
+        {
+            T[] components = root.GetComponentsInChildren<T>(true);
+            for (int i = 0; i < components.Length; i++)
+            {
+                if (components[i] != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(components[i]);
+                }
+            }
         }
     }
 }

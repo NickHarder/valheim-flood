@@ -66,6 +66,7 @@ namespace ValheimFlood.Combat
     {
         private const int RedTeamId = 1;
         private const int BlueTeamId = 2;
+        private const int MaxTeams = 4;
         private const float FleetHalfSeparationMeters = 65f;
         private const float OceanSeaLevelY = 30f;
         private const float ArenaMaxDriftRadiusMeters = 260f;
@@ -91,6 +92,7 @@ namespace ValheimFlood.Combat
         public static ShipZoneState RedShipState { get; private set; }
         public static ShipZoneState BlueShipState { get; private set; }
         public static bool IsDrakkarMatchActive { get; private set; }
+        public static bool IsCoastalSailingActive { get; private set; }
         public static bool IsSingleFlagshipMode { get; private set; }
         public static bool IsMaelstromActive { get; private set; }
         public static bool IsWinchActive => _winchActive;
@@ -129,6 +131,35 @@ namespace ValheimFlood.Combat
             public Quaternion LocalRotation;
         }
 
+        private sealed class MountedDeckPiece
+        {
+            public int TeamId;
+            public string MountId;
+            public int SlotIndex;
+            public Ship ParentShip;
+            public GameObject RootObject;
+            public ZNetView NetView;
+            public Rigidbody Body;
+            public ZSyncTransform SyncTransform;
+            public Vector3 LocalPosition;
+            public Quaternion LocalRotation;
+        }
+
+        private sealed class AnchoredCustomRaftPiece
+        {
+            public int TeamId;
+            public int PieceId;
+            public ZDOID ZdoId;
+            public Ship ParentShip;
+            public GameObject RootObject;
+            public ZNetView NetView;
+            public Rigidbody Body;
+            public ZSyncTransform SyncTransform;
+            public Vector3 LocalPosition;
+            public Quaternion LocalRotation;
+            public RaftStructuralGraph Graph;
+        }
+
         private sealed class ClientCachedMount
         {
             public int TeamId;
@@ -150,9 +181,17 @@ namespace ValheimFlood.Combat
             public float LastUpdatedTime;
         }
 
-        private static readonly List<MountedCatapult> MountedCatapults = new List<MountedCatapult>(8);
+        private static readonly List<MountedCatapult> MountedCatapults = new List<MountedCatapult>(12);
         private static readonly List<MountedPowderKeg> MountedPowderKegs = new List<MountedPowderKeg>(4);
-        private static readonly List<ClientCachedMount> ClientCachedMounts = new List<ClientCachedMount>(12);
+        private static readonly List<MountedDeckPiece> MountedDeckPieces = new List<MountedDeckPiece>(24);
+        private static readonly List<AnchoredCustomRaftPiece> AnchoredCustomRaftPieces = new List<AnchoredCustomRaftPiece>(128);
+        private static readonly List<ClientCachedMount> ClientCachedMounts = new List<ClientCachedMount>(16);
+
+        private static readonly Ship[] TeamShips = new Ship[MaxTeams + 1];
+        private static readonly ShipZoneState[] TeamShipStates = new ShipZoneState[MaxTeams + 1];
+        private static readonly AiControlState[] TeamAiControls = new AiControlState[MaxTeams + 1];
+        private static readonly FloodShipClass[] TeamShipClasses = new FloodShipClass[MaxTeams + 1];
+        private static readonly bool[] TeamHasShipwrightHull = new bool[MaxTeams + 1];
 
         private static Ship _redShip;
         private static Ship _blueShip;
@@ -163,9 +202,6 @@ namespace ValheimFlood.Combat
         private static Vector3 _syncedBlueDeckSpawn;
         private static bool _hasSyncedClientArena;
         private static FloodShipClass _activeShipClass = FloodShipClass.Drakkar;
-
-        private static AiControlState _redAiControl;
-        private static AiControlState _blueAiControl;
 
         // Track 4: Harpoon Ship-to-Ship Winch state
         private static bool _winchActive;
@@ -190,11 +226,152 @@ namespace ValheimFlood.Combat
         private static float _nextClientMountScanTime;
         private static int _lastClientVisualFrame = -1;
 
+        private static bool IsValidTeam(int teamId)
+        {
+            return teamId >= 1 && teamId <= MaxTeams;
+        }
+
+        private static void SetShipForTeam(int teamId, Ship ship)
+        {
+            if (!IsValidTeam(teamId))
+            {
+                return;
+            }
+
+            TeamShips[teamId] = ship;
+            if (teamId == RedTeamId)
+            {
+                _redShip = ship;
+            }
+            else if (teamId == BlueTeamId)
+            {
+                _blueShip = ship;
+            }
+        }
+
+        private static void SetStateForTeam(int teamId, ShipZoneState state)
+        {
+            if (!IsValidTeam(teamId))
+            {
+                return;
+            }
+
+            TeamShipStates[teamId] = state;
+            if (teamId == RedTeamId)
+            {
+                RedShipState = state;
+            }
+            else if (teamId == BlueTeamId)
+            {
+                BlueShipState = state;
+            }
+        }
+
+        public static ShipZoneState GetTeamShipState(int teamId)
+        {
+            return IsValidTeam(teamId) ? TeamShipStates[teamId] : null;
+        }
+
+        public static bool HasTeamShipwrightHull(int teamId)
+        {
+            return IsValidTeam(teamId) && TeamHasShipwrightHull[teamId];
+        }
+
+        public static FloodShipClass GetTeamShipClass(int teamId)
+        {
+            if (IsValidTeam(teamId) && (TeamShips[teamId] != null || TeamShipStates[teamId] != null || TeamHasShipwrightHull[teamId]))
+            {
+                return TeamShipClasses[teamId];
+            }
+
+            return _activeShipClass;
+        }
+
+        public static Vector3 ComputeCustomRaftLocalAnchorOffset(Vector3 pieceWorldPos, Vector3 centroidWorldPos, float minPieceY)
+        {
+            FloodShipwrightMath.ComputeCustomRaftLocalAnchorOffset(
+                pieceWorldPos.x,
+                pieceWorldPos.y,
+                pieceWorldPos.z,
+                centroidWorldPos.x,
+                centroidWorldPos.z,
+                minPieceY,
+                out float lx,
+                out float ly,
+                out float lz);
+            return new Vector3(lx, ly, lz);
+        }
+
+        public static int GetShipwrightHullCost(FloodShipClass shipClass) => FloodShipwrightMath.GetShipwrightHullCost(shipClass);
+
+        public static int GetShipwrightMountCost(string mountId) => FloodShipwrightMath.GetShipwrightMountCost(mountId);
+
+        public static bool IsPieceAnchoredToSailingChassis(ZDOID zdoId)
+        {
+            if (zdoId.IsNone())
+            {
+                return false;
+            }
+
+            for (int i = 0; i < AnchoredCustomRaftPieces.Count; i++)
+            {
+                if (AnchoredCustomRaftPieces[i] != null && AnchoredCustomRaftPieces[i].ZdoId == zdoId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static void IgnoreCollisionWithShip(Ship ship, GameObject mountedGo)
+        {
+            if (ship == null || mountedGo == null)
+            {
+                return;
+            }
+
+            Collider[] shipColliders = ship.GetComponentsInChildren<Collider>(true);
+            Collider[] mountColliders = mountedGo.GetComponentsInChildren<Collider>(true);
+            if (shipColliders == null || mountColliders == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < shipColliders.Length; i++)
+            {
+                Collider sc = shipColliders[i];
+                if (sc == null)
+                {
+                    continue;
+                }
+
+                for (int j = 0; j < mountColliders.Length; j++)
+                {
+                    Collider mc = mountColliders[j];
+                    if (mc == null || sc == mc)
+                    {
+                        continue;
+                    }
+
+                    Physics.IgnoreCollision(sc, mc, true);
+                }
+            }
+        }
+
         private static Vector3 GetDeckSpawnLocalOffset(FloodShipClass shipClass)
         {
-            return shipClass == FloodShipClass.Karve
-                ? new Vector3(0f, 1.95f, -1.0f)
-                : new Vector3(0f, 3.1f, -3.2f);
+            switch (shipClass)
+            {
+                case FloodShipClass.Raft:
+                    return new Vector3(0f, 0.85f, -0.4f);
+                case FloodShipClass.Karve:
+                    return new Vector3(0f, 1.85f, -1.0f);
+                case FloodShipClass.Longship:
+                    return new Vector3(0f, 2.15f, -2.0f);
+                default:
+                    return new Vector3(0f, 3.15f, -3.2f);
+            }
         }
 
         public static void SpawnFleetServer(Vector3 oceanCenter, FloodShipClass shipClass, FloodBalanceData balance)
@@ -212,11 +389,13 @@ namespace ValheimFlood.Combat
                 oceanCenter.z);
             _activeShipClass = shipClass;
 
-            RedShipState = CreateInitialShipZoneState(RedTeamId, shipClass, balance);
-            BlueShipState = CreateInitialShipZoneState(BlueTeamId, shipClass, balance);
+            SetStateForTeam(RedTeamId, CreateInitialShipZoneState(RedTeamId, shipClass, balance));
+            SetStateForTeam(BlueTeamId, CreateInitialShipZoneState(BlueTeamId, shipClass, balance));
+            TeamShipClasses[RedTeamId] = shipClass;
+            TeamShipClasses[BlueTeamId] = shipClass;
 
-            Vector3 redPos = new Vector3(_oceanCenter.x - FleetHalfSeparationMeters, OceanSeaLevelY, _oceanCenter.z);
-            Vector3 bluePos = new Vector3(_oceanCenter.x + FleetHalfSeparationMeters, OceanSeaLevelY, _oceanCenter.z);
+            Vector3 redPos = new Vector3(_oceanCenter.x - FleetHalfSeparationMeters, OceanSeaLevelY + 0.25f, _oceanCenter.z);
+            Vector3 bluePos = new Vector3(_oceanCenter.x + FleetHalfSeparationMeters, OceanSeaLevelY + 0.25f, _oceanCenter.z);
             Quaternion redRot = Quaternion.Euler(0f, 90f, 0f);
             Quaternion blueRot = Quaternion.Euler(0f, 270f, 0f);
 
@@ -225,8 +404,8 @@ namespace ValheimFlood.Combat
             _syncedBlueDeckSpawn = bluePos + (blueRot * deckLocalOffset);
             _hasSyncedClientArena = true;
 
-            _redShip = SpawnTeamShip(RedTeamId, shipClass, redPos, redRot);
-            _blueShip = SpawnTeamShip(BlueTeamId, shipClass, bluePos, blueRot);
+            SetShipForTeam(RedTeamId, SpawnTeamShip(RedTeamId, shipClass, redPos, redRot));
+            SetShipForTeam(BlueTeamId, SpawnTeamShip(BlueTeamId, shipClass, bluePos, blueRot));
 
             if (_redShip != null)
             {
@@ -243,6 +422,7 @@ namespace ValheimFlood.Combat
             }
 
             IsDrakkarMatchActive = true;
+            IsCoastalSailingActive = false;
             IsSingleFlagshipMode = false;
             IsMaelstromActive = false;
             _activeMaelstromRadius = balance != null && balance.MaelstromRadiusMeters > 1f
@@ -277,23 +457,25 @@ namespace ValheimFlood.Combat
                 oceanCenter.z);
             _activeShipClass = shipClass;
 
-            RedShipState = CreateInitialShipZoneState(RedTeamId, shipClass, balance);
+            ShipZoneState flagshipState = CreateInitialShipZoneState(RedTeamId, shipClass, balance);
             // Co-op endurance hull boost (+15%) and disable powder-keg self-sabotage in co-op Armada.
-            RedShipState.HullMaxHp = Mathf.Round(RedShipState.HullMaxHp * 1.15f);
-            RedShipState.HullHp = RedShipState.HullMaxHp;
-            RedShipState.PowderKegHp = 0f;
-            RedShipState.PowderKegIntact = false;
-            BlueShipState = null;
+            flagshipState.HullMaxHp = Mathf.Round(flagshipState.HullMaxHp * 1.15f);
+            flagshipState.HullHp = flagshipState.HullMaxHp;
+            flagshipState.PowderKegHp = 0f;
+            flagshipState.PowderKegIntact = false;
+            SetStateForTeam(RedTeamId, flagshipState);
+            SetStateForTeam(BlueTeamId, null);
+            TeamShipClasses[RedTeamId] = shipClass;
 
-            Vector3 flagshipPos = new Vector3(_oceanCenter.x, OceanSeaLevelY, _oceanCenter.z);
+            Vector3 flagshipPos = new Vector3(_oceanCenter.x, OceanSeaLevelY + 0.25f, _oceanCenter.z);
             Quaternion flagshipRot = Quaternion.Euler(0f, 90f, 0f);
 
             _syncedRedDeckSpawn = flagshipPos + (flagshipRot * GetDeckSpawnLocalOffset(shipClass));
             _syncedBlueDeckSpawn = _syncedRedDeckSpawn;
             _hasSyncedClientArena = true;
 
-            _redShip = SpawnTeamShip(RedTeamId, shipClass, flagshipPos, flagshipRot);
-            _blueShip = null;
+            SetShipForTeam(RedTeamId, SpawnTeamShip(RedTeamId, shipClass, flagshipPos, flagshipRot));
+            SetShipForTeam(BlueTeamId, null);
 
             if (_redShip != null)
             {
@@ -302,6 +484,7 @@ namespace ValheimFlood.Combat
             }
 
             IsDrakkarMatchActive = true;
+            IsCoastalSailingActive = false;
             IsSingleFlagshipMode = true;
             IsMaelstromActive = false;
             _activeMaelstromRadius = balance != null && balance.MaelstromRadiusMeters > 1f
@@ -313,6 +496,696 @@ namespace ValheimFlood.Combat
             _winchCooldownRemainingSec = 0f;
 
             BroadcastShipStateWithMetadata(RedShipState, _redShip, mastSnapped: false);
+        }
+
+        // -----------------------------------------------------------------
+        // Coastal Shipwright Hulls, Deck Mounts & Custom Hammer Raft Sailing
+        // -----------------------------------------------------------------
+
+        public static bool SpawnOrUpgradeCoastalShipwrightHullServer(
+            int teamId,
+            FloodShipClass shipClass,
+            Vector3 bayCenter,
+            Vector3 harborCenter,
+            FloodBalanceData balance)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || !IsValidTeam(teamId))
+            {
+                return false;
+            }
+
+            Vector3 toHarbor = new Vector3(harborCenter.x - bayCenter.x, 0f, harborCenter.z - bayCenter.z);
+            Quaternion facingRot = toHarbor.sqrMagnitude > 0.01f
+                ? Quaternion.LookRotation(toHarbor.normalized, Vector3.up)
+                : Quaternion.identity;
+
+            Vector3 spawnPos = new Vector3(bayCenter.x, OceanSeaLevelY + 0.25f, bayCenter.z);
+
+            Ship existingShip = GetShipForTeam(teamId);
+            if (existingShip != null)
+            {
+                DestroyNetworkedObject(existingShip.gameObject, existingShip.m_nview);
+                SetShipForTeam(teamId, null);
+            }
+
+            Ship newShip = SpawnTeamShip(teamId, shipClass, spawnPos, facingRot);
+            if (newShip == null)
+            {
+                return false;
+            }
+
+            if (!IsDrakkarMatchActive)
+            {
+                _oceanCenter = new Vector3(harborCenter.x, OceanSeaLevelY, harborCenter.z);
+            }
+
+            SetShipForTeam(teamId, newShip);
+            TeamShipClasses[teamId] = shipClass;
+            TeamHasShipwrightHull[teamId] = shipClass != FloodShipClass.Raft;
+            IsCoastalSailingActive = true;
+
+            ShipZoneState state = CreateInitialShipZoneState(teamId, shipClass, balance);
+            state.PowderKegHp = 0f;
+            state.PowderKegIntact = false;
+            SetStateForTeam(teamId, state);
+
+            // Clear any prior custom Hammer raft anchoring for this team when upgrading to a Shipwright hull.
+            if (shipClass != FloodShipClass.Raft)
+            {
+                for (int i = AnchoredCustomRaftPieces.Count - 1; i >= 0; i--)
+                {
+                    if (AnchoredCustomRaftPieces[i] == null || AnchoredCustomRaftPieces[i].TeamId == teamId)
+                    {
+                        AnchoredCustomRaftPieces.RemoveAt(i);
+                    }
+                }
+            }
+
+            // Re-attach existing Shipwright deck mounts onto the new hull at updated offsets.
+            for (int i = MountedDeckPieces.Count - 1; i >= 0; i--)
+            {
+                MountedDeckPiece mount = MountedDeckPieces[i];
+                if (mount == null || mount.RootObject == null)
+                {
+                    MountedDeckPieces.RemoveAt(i);
+                    continue;
+                }
+
+                if (mount.TeamId != teamId)
+                {
+                    continue;
+                }
+
+                GetDeckMountLocalPose(shipClass, mount.MountId, mount.SlotIndex, out Vector3 localPos, out Quaternion localRot);
+                mount.ParentShip = newShip;
+                mount.LocalPosition = localPos;
+                mount.LocalRotation = localRot;
+                IgnoreCollisionWithShip(newShip, mount.RootObject);
+
+                Vector3 worldPos = newShip.transform.TransformPoint(localPos);
+                Quaternion worldRot = newShip.transform.rotation * localRot;
+                mount.RootObject.transform.SetPositionAndRotation(worldPos, worldRot);
+                if (mount.NetView != null && mount.NetView.IsValid())
+                {
+                    ZDO zdo = mount.NetView.GetZDO();
+                    if (zdo != null)
+                    {
+                        zdo.SetPosition(worldPos);
+                        zdo.SetRotation(worldRot);
+                    }
+                }
+            }
+
+            // Re-attach existing mounted catapults onto the new hull at updated offsets.
+            GetCatapultMountLayout(shipClass, forceThreeArmadaMounts: true, out Vector3[] catOffsets, out Quaternion[] catRots);
+            int catIdx = 0;
+            for (int i = MountedCatapults.Count - 1; i >= 0; i--)
+            {
+                MountedCatapult cat = MountedCatapults[i];
+                if (cat == null || cat.Catapult == null)
+                {
+                    MountedCatapults.RemoveAt(i);
+                    continue;
+                }
+
+                if (cat.TeamId != teamId)
+                {
+                    continue;
+                }
+
+                int slot = catIdx % catOffsets.Length;
+                catIdx++;
+                cat.ParentShip = newShip;
+                cat.LocalPosition = catOffsets[slot];
+                cat.LocalRotation = catRots[slot];
+                IgnoreCollisionWithShip(newShip, cat.Catapult.gameObject);
+
+                Vector3 worldPos = newShip.transform.TransformPoint(cat.LocalPosition);
+                Quaternion worldRot = newShip.transform.rotation * cat.LocalRotation;
+                cat.Catapult.transform.SetPositionAndRotation(worldPos, worldRot);
+                if (cat.NetView != null && cat.NetView.IsValid())
+                {
+                    ZDO zdo = cat.NetView.GetZDO();
+                    if (zdo != null)
+                    {
+                        zdo.SetPosition(worldPos);
+                        zdo.SetRotation(worldRot);
+                    }
+                }
+            }
+
+            BroadcastShipStateWithMetadata(state, newShip, mastSnapped: false);
+            return true;
+        }
+
+        public static bool AddCoastalShipwrightMountServer(
+            int teamId,
+            string mountId,
+            Vector3 bayCenter,
+            Vector3 harborCenter,
+            FloodBalanceData balance)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || !IsValidTeam(teamId) || ZNetScene.instance == null)
+            {
+                return false;
+            }
+
+            string cleanMount = FloodShipwrightMath.NormalizeMountId(mountId);
+            if (string.IsNullOrEmpty(cleanMount))
+            {
+                return false;
+            }
+
+            Ship ship = ResolveLiveShipForTeam(teamId);
+            if (ship == null)
+            {
+                if (!SpawnOrUpgradeCoastalShipwrightHullServer(teamId, FloodShipClass.Raft, bayCenter, harborCenter, balance))
+                {
+                    return false;
+                }
+
+                ship = ResolveLiveShipForTeam(teamId);
+                if (ship == null)
+                {
+                    return false;
+                }
+            }
+
+            FloodShipClass shipClass = TeamShipClasses[teamId];
+
+            switch (cleanMount)
+            {
+                case "catapult":
+                {
+                    int existingCats = 0;
+                    for (int i = 0; i < MountedCatapults.Count; i++)
+                    {
+                        if (MountedCatapults[i] != null && MountedCatapults[i].TeamId == teamId)
+                        {
+                            existingCats++;
+                        }
+                    }
+
+                    GetCatapultMountLayout(shipClass, forceThreeArmadaMounts: true, out Vector3[] offsets, out Quaternion[] rots);
+                    int slot = existingCats % offsets.Length;
+                    return MountSingleCatapultOnShip(teamId, ship, offsets[slot], rots[slot]);
+                }
+
+                case "bulwark":
+                {
+                    GameObject prefab = ZNetScene.instance.GetPrefab("darkwood_wall")
+                        ?? ZNetScene.instance.GetPrefab("wood_wall");
+                    if (prefab == null)
+                    {
+                        return false;
+                    }
+
+                    bool anyMounted = false;
+                    for (int slot = 0; slot < 2; slot++)
+                    {
+                        GetDeckMountLocalPose(shipClass, "bulwark", slot, out Vector3 localPos, out Quaternion localRot);
+                        if (MountDeckPieceOnShip(teamId, "bulwark", slot, ship, prefab, localPos, localRot) != null)
+                        {
+                            anyMounted = true;
+                        }
+                    }
+
+                    return anyMounted;
+                }
+
+                case "turret":
+                {
+                    GameObject prefab = ZNetScene.instance.GetPrefab("piece_turret");
+                    if (prefab == null)
+                    {
+                        return false;
+                    }
+
+                    GetDeckMountLocalPose(shipClass, "turret", 0, out Vector3 localPos, out Quaternion localRot);
+                    MountedDeckPiece mounted = MountDeckPieceOnShip(teamId, "turret", 0, ship, prefab, localPos, localRot);
+                    if (mounted == null)
+                    {
+                        return false;
+                    }
+
+                    if (mounted.NetView != null && mounted.NetView.IsValid())
+                    {
+                        ZDO zdo = mounted.NetView.GetZDO();
+                        if (zdo != null)
+                        {
+                            zdo.Set(ZDOVars.s_ammo, 20);
+                            zdo.Set(ZDOVars.s_ammoType, "TurretBolt");
+                        }
+                    }
+
+                    return true;
+                }
+
+                case "ward":
+                {
+                    GameObject prefab = ZNetScene.instance.GetPrefab("piece_shieldgenerator");
+                    if (prefab == null)
+                    {
+                        return false;
+                    }
+
+                    GetDeckMountLocalPose(shipClass, "ward", 0, out Vector3 localPos, out Quaternion localRot);
+                    MountedDeckPiece mounted = MountDeckPieceOnShip(teamId, "ward", 0, ship, prefab, localPos, localRot);
+                    if (mounted == null)
+                    {
+                        return false;
+                    }
+
+                    if (mounted.NetView != null && mounted.NetView.IsValid())
+                    {
+                        ZDO zdo = mounted.NetView.GetZDO();
+                        if (zdo != null)
+                        {
+                            zdo.Set(ZDOVars.s_fuel, 10f);
+                        }
+                    }
+
+                    ShieldGenerator sg = mounted.RootObject != null ? mounted.RootObject.GetComponent<ShieldGenerator>() : null;
+                    if (sg != null)
+                    {
+                        sg.SetFuel(10f);
+                    }
+
+                    return true;
+                }
+
+                default:
+                    return false;
+            }
+        }
+
+        public static bool AttachCustomRaftToSailingChassisServer(
+            int teamId,
+            Vector3 fallbackBayCenter,
+            Vector3 harborCenter,
+            RaftStructuralGraph graph,
+            Dictionary<int, ZDOID> raftPieceZdosById,
+            FloodBalanceData balance)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || !IsValidTeam(teamId) || ZDOMan.instance == null)
+            {
+                return false;
+            }
+
+            if (HasTeamShipwrightHull(teamId) && ResolveLiveShipForTeam(teamId) != null)
+            {
+                IsCoastalSailingActive = true;
+                return true;
+            }
+
+            var seen = new HashSet<ZDOID>();
+            var pieceZdos = new List<(int PieceId, ZDO Zdo)>(32);
+
+            if (raftPieceZdosById != null)
+            {
+                foreach (KeyValuePair<int, ZDOID> kvp in raftPieceZdosById)
+                {
+                    if (kvp.Value.IsNone() || !seen.Add(kvp.Value))
+                    {
+                        continue;
+                    }
+
+                    ZDO zdo = ZDOMan.instance.GetZDO(kvp.Value);
+                    if (zdo == null || !zdo.IsValid() || !zdo.GetBool(FloodZdoKeys.RaftPiece, false))
+                    {
+                        continue;
+                    }
+
+                    if (zdo.GetInt(FloodZdoKeys.OwnerTeam, 0) != teamId)
+                    {
+                        continue;
+                    }
+
+                    int pid = kvp.Key > 0 ? kvp.Key : zdo.GetInt(FloodZdoKeys.PieceId, 0);
+                    pieceZdos.Add((pid, zdo));
+                }
+            }
+
+            foreach (ZDO zdo in ZDOMan.instance.m_objectsByID.Values)
+            {
+                if (zdo == null || !zdo.IsValid() || !zdo.GetBool(FloodZdoKeys.RaftPiece, false))
+                {
+                    continue;
+                }
+
+                if (zdo.GetInt(FloodZdoKeys.OwnerTeam, 0) != teamId)
+                {
+                    continue;
+                }
+
+                if (!seen.Add(zdo.m_uid))
+                {
+                    continue;
+                }
+
+                int pid = zdo.GetInt(FloodZdoKeys.PieceId, 0);
+                pieceZdos.Add((pid, zdo));
+            }
+
+            if (pieceZdos.Count == 0)
+            {
+                if (ResolveLiveShipForTeam(teamId) == null)
+                {
+                    SpawnOrUpgradeCoastalShipwrightHullServer(teamId, FloodShipClass.Raft, fallbackBayCenter, harborCenter, balance);
+                }
+
+                IsCoastalSailingActive = true;
+                return ResolveLiveShipForTeam(teamId) != null;
+            }
+
+            float sumX = 0f;
+            float sumZ = 0f;
+            float minY = float.MaxValue;
+            for (int i = 0; i < pieceZdos.Count; i++)
+            {
+                Vector3 p = pieceZdos[i].Zdo.GetPosition();
+                sumX += p.x;
+                sumZ += p.z;
+                if (p.y < minY)
+                {
+                    minY = p.y;
+                }
+            }
+
+            float centroidX = sumX / pieceZdos.Count;
+            float centroidZ = sumZ / pieceZdos.Count;
+            Vector3 centroidWorld = new Vector3(centroidX, 0f, centroidZ);
+
+            Vector3 toHarbor = new Vector3(harborCenter.x - centroidX, 0f, harborCenter.z - centroidZ);
+            Quaternion chassisRot = toHarbor.sqrMagnitude > 0.01f
+                ? Quaternion.LookRotation(toHarbor.normalized, Vector3.up)
+                : Quaternion.identity;
+            Vector3 chassisPos = new Vector3(centroidX, OceanSeaLevelY + 0.15f, centroidZ);
+
+            Ship teamShip = ResolveLiveShipForTeam(teamId);
+            if (teamShip == null)
+            {
+                teamShip = SpawnTeamShip(teamId, FloodShipClass.Raft, chassisPos, chassisRot);
+                if (teamShip == null)
+                {
+                    return false;
+                }
+
+                SetShipForTeam(teamId, teamShip);
+                TeamShipClasses[teamId] = FloodShipClass.Raft;
+                TeamHasShipwrightHull[teamId] = false;
+
+                ShipZoneState state = CreateInitialShipZoneState(teamId, FloodShipClass.Raft, balance);
+                state.PowderKegHp = 0f;
+                state.PowderKegIntact = false;
+                SetStateForTeam(teamId, state);
+            }
+            else
+            {
+                teamShip.transform.SetPositionAndRotation(chassisPos, chassisRot);
+                if (teamShip.m_body != null)
+                {
+                    teamShip.m_body.position = chassisPos;
+                    teamShip.m_body.rotation = chassisRot;
+                    if (!teamShip.m_body.isKinematic)
+                    {
+                        teamShip.m_body.linearVelocity = Vector3.zero;
+                        teamShip.m_body.angularVelocity = Vector3.zero;
+                    }
+                }
+
+                if (teamShip.m_nview != null && teamShip.m_nview.IsValid())
+                {
+                    ZDO shipZdo = teamShip.m_nview.GetZDO();
+                    if (shipZdo != null)
+                    {
+                        shipZdo.SetPosition(chassisPos);
+                        shipZdo.SetRotation(chassisRot);
+                    }
+                }
+            }
+
+            if (!IsDrakkarMatchActive)
+            {
+                _oceanCenter = new Vector3(harborCenter.x, OceanSeaLevelY, harborCenter.z);
+            }
+
+            IsCoastalSailingActive = true;
+
+            for (int i = AnchoredCustomRaftPieces.Count - 1; i >= 0; i--)
+            {
+                if (AnchoredCustomRaftPieces[i] == null || AnchoredCustomRaftPieces[i].TeamId == teamId)
+                {
+                    AnchoredCustomRaftPieces.RemoveAt(i);
+                }
+            }
+
+            long sessionId = ZDOMan.GetSessionID();
+            Quaternion invChassisRot = Quaternion.Inverse(chassisRot);
+            ZNetScene netScene = ZNetScene.instance;
+
+            for (int i = 0; i < pieceZdos.Count; i++)
+            {
+                int pieceId = pieceZdos[i].PieceId;
+                ZDO zdo = pieceZdos[i].Zdo;
+
+                Vector3 piecePos = zdo.GetPosition();
+                Quaternion pieceRot = zdo.GetRotation();
+                Vector3 worldCenteredOffset = ComputeCustomRaftLocalAnchorOffset(piecePos, centroidWorld, minY);
+                Vector3 localPos = invChassisRot * worldCenteredOffset;
+                localPos.y = worldCenteredOffset.y;
+                Quaternion localRot = invChassisRot * pieceRot;
+
+                Vector3 anchoredWorldPos = teamShip.transform.TransformPoint(localPos);
+                Quaternion anchoredWorldRot = teamShip.transform.rotation * localRot;
+
+                if (!zdo.IsOwner())
+                {
+                    zdo.SetOwner(sessionId);
+                }
+
+                zdo.SetPosition(anchoredWorldPos);
+                zdo.SetRotation(anchoredWorldRot);
+
+                ZNetView inst = netScene != null ? netScene.FindInstance(zdo) : null;
+                GameObject go = inst != null ? inst.gameObject : null;
+                Rigidbody rb = null;
+                ZSyncTransform zsync = null;
+
+                if (go != null)
+                {
+                    WearNTear wnt = go.GetComponent<WearNTear>();
+                    if (wnt != null)
+                    {
+                        wnt.m_noSupportWear = true;
+                        wnt.m_noRoofWear = true;
+                        wnt.m_support = 100f;
+                    }
+
+                    rb = go.GetComponent<Rigidbody>();
+                    zsync = ConfigureKinematicMountPhysics(go, rb, disableGravity: true);
+                    IgnoreCollisionWithShip(teamShip, go);
+                    go.transform.SetPositionAndRotation(anchoredWorldPos, anchoredWorldRot);
+                }
+
+                if (graph != null && pieceId > 0 && graph.TryGetNode(pieceId, out RaftNode node) && node != null)
+                {
+                    node.PosX = anchoredWorldPos.x;
+                    node.PosY = anchoredWorldPos.y;
+                    node.PosZ = anchoredWorldPos.z;
+                }
+
+                AnchoredCustomRaftPieces.Add(new AnchoredCustomRaftPiece
+                {
+                    TeamId = teamId,
+                    PieceId = pieceId,
+                    ZdoId = zdo.m_uid,
+                    ParentShip = teamShip,
+                    RootObject = go,
+                    NetView = inst,
+                    Body = rb,
+                    SyncTransform = zsync,
+                    LocalPosition = localPos,
+                    LocalRotation = localRot,
+                    Graph = graph
+                });
+            }
+
+            BroadcastShipStateWithMetadata(GetStateForTeam(teamId), teamShip, mastSnapped: false);
+            return true;
+        }
+
+        public static void NotifyCustomRaftPieceDestroyedServer(int teamId, int pieceId, RaftStructuralGraph graph)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || !IsValidTeam(teamId))
+            {
+                return;
+            }
+
+            for (int i = AnchoredCustomRaftPieces.Count - 1; i >= 0; i--)
+            {
+                AnchoredCustomRaftPiece item = AnchoredCustomRaftPieces[i];
+                if (item == null || (item.TeamId == teamId && item.PieceId == pieceId))
+                {
+                    AnchoredCustomRaftPieces.RemoveAt(i);
+                }
+            }
+
+            if (!HasTeamShipwrightHull(teamId) && graph != null)
+            {
+                TeamBuoyancySummary summary = graph.GetTeamSummary(teamId);
+                ShipZoneState state = GetStateForTeam(teamId);
+                if (state != null && !state.IsSunk && (summary == null || !summary.IsAfloat || summary.PieceCount <= 0))
+                {
+                    state.HullHp = 0f;
+                    state.IsSunk = true;
+                    HandleShipSunkServer(teamId, string.Empty);
+                    BroadcastShipStateWithMetadata(state, null, mastSnapped: false);
+                }
+            }
+        }
+
+        public static void TickCoastalSailingServer(float dt, FloodBalanceData balance)
+        {
+            if (!IsCoastalSailingActive || ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            float reloadSec = balance != null && balance.CatapultReloadSec > 0f
+                ? balance.CatapultReloadSec
+                : 6.0f;
+
+            // Keep mounted Shipwright catapults anchored & auto-reloading.
+            for (int i = MountedCatapults.Count - 1; i >= 0; i--)
+            {
+                MountedCatapult mount = MountedCatapults[i];
+                if (mount == null || mount.Catapult == null || mount.ParentShip == null)
+                {
+                    MountedCatapults.RemoveAt(i);
+                    continue;
+                }
+
+                Transform shipTr = mount.ParentShip.transform;
+                ComputeCatapultRecoilPose(shipTr, mount.LocalPosition, mount.LocalRotation, mount.RecoilTimer, out Vector3 worldPos, out Quaternion worldRot);
+                EnsureKinematicMountLocked(mount.Body, mount.SyncTransform, disableGravity: true);
+                mount.Catapult.transform.SetPositionAndRotation(worldPos, worldRot);
+
+                if (mount.NetView != null && mount.NetView.IsValid())
+                {
+                    ZDO zdo = mount.NetView.GetZDO();
+                    if (zdo != null)
+                    {
+                        zdo.SetPosition(worldPos);
+                        zdo.SetRotation(worldRot);
+                    }
+                }
+
+                TickCatapultAutoReload(mount, dt, reloadSec);
+            }
+
+            // Keep Shipwright deck mounts (bulwarks, turrets, wards) anchored to their ships.
+            for (int i = MountedDeckPieces.Count - 1; i >= 0; i--)
+            {
+                MountedDeckPiece mount = MountedDeckPieces[i];
+                if (mount == null || mount.RootObject == null || mount.ParentShip == null)
+                {
+                    MountedDeckPieces.RemoveAt(i);
+                    continue;
+                }
+
+                Transform shipTr = mount.ParentShip.transform;
+                Vector3 worldPos = shipTr.TransformPoint(mount.LocalPosition);
+                Quaternion worldRot = shipTr.rotation * mount.LocalRotation;
+                EnsureKinematicMountLocked(mount.Body, mount.SyncTransform, disableGravity: true);
+                mount.RootObject.transform.SetPositionAndRotation(worldPos, worldRot);
+
+                if (mount.NetView != null && mount.NetView.IsValid())
+                {
+                    ZDO zdo = mount.NetView.GetZDO();
+                    if (zdo != null)
+                    {
+                        zdo.SetPosition(worldPos);
+                        zdo.SetRotation(worldRot);
+                    }
+                }
+            }
+
+            // Keep custom Hammer raft pieces anchored to their sailing Raft chassis and update graph coordinates.
+            ZDOMan zdoman = ZDOMan.instance;
+            ZNetScene netScene = ZNetScene.instance;
+            long sessionId = zdoman != null ? ZDOMan.GetSessionID() : 0L;
+
+            for (int i = AnchoredCustomRaftPieces.Count - 1; i >= 0; i--)
+            {
+                AnchoredCustomRaftPiece item = AnchoredCustomRaftPieces[i];
+                if (item == null || item.ParentShip == null)
+                {
+                    AnchoredCustomRaftPieces.RemoveAt(i);
+                    continue;
+                }
+
+                ZDO zdo = zdoman != null ? zdoman.GetZDO(item.ZdoId) : null;
+                if (zdo == null || !zdo.IsValid())
+                {
+                    AnchoredCustomRaftPieces.RemoveAt(i);
+                    continue;
+                }
+
+                Transform shipTr = item.ParentShip.transform;
+                Vector3 worldPos = shipTr.TransformPoint(item.LocalPosition);
+                Quaternion worldRot = shipTr.rotation * item.LocalRotation;
+
+                if (!zdo.IsOwner())
+                {
+                    zdo.SetOwner(sessionId);
+                }
+
+                zdo.SetPosition(worldPos);
+                zdo.SetRotation(worldRot);
+
+                if (item.RootObject == null && netScene != null)
+                {
+                    ZNetView found = netScene.FindInstance(zdo);
+                    if (found != null)
+                    {
+                        item.NetView = found;
+                        item.RootObject = found.gameObject;
+                        WearNTear wnt = item.RootObject.GetComponent<WearNTear>();
+                        if (wnt != null)
+                        {
+                            wnt.m_noSupportWear = true;
+                            wnt.m_noRoofWear = true;
+                            wnt.m_support = 100f;
+                        }
+
+                        item.Body = item.RootObject.GetComponent<Rigidbody>();
+                        item.SyncTransform = ConfigureKinematicMountPhysics(item.RootObject, item.Body, disableGravity: true);
+                        IgnoreCollisionWithShip(item.ParentShip, item.RootObject);
+                    }
+                }
+
+                if (item.RootObject != null)
+                {
+                    EnsureKinematicMountLocked(item.Body, item.SyncTransform, disableGravity: true);
+                    item.RootObject.transform.SetPositionAndRotation(worldPos, worldRot);
+                }
+
+                if (item.Graph != null &&
+                    item.PieceId > 0 &&
+                    item.Graph.TryGetNode(item.PieceId, out RaftNode node) &&
+                    node != null)
+                {
+                    node.PosX = worldPos.x;
+                    node.PosY = worldPos.y;
+                    node.PosZ = worldPos.z;
+                }
+            }
+
+            for (int t = 1; t <= MaxTeams; t++)
+            {
+                CheckShipBoundariesAndIntegrity(t, TeamShips[t], TeamShipStates[t]);
+            }
         }
 
         public static bool HasControllingPlayer(int teamId)
@@ -346,27 +1219,23 @@ namespace ValheimFlood.Combat
 
         public static void SetAiShipControlInput(int teamId, float steerInput, int sailStage)
         {
-            var ctrl = new AiControlState
+            if (!IsValidTeam(teamId))
+            {
+                return;
+            }
+
+            TeamAiControls[teamId] = new AiControlState
             {
                 Active = true,
                 SteerInput = Mathf.Clamp(steerInput, -1f, 1f),
                 SailStage = Mathf.Clamp(sailStage, -1, 3),
                 LastUpdatedTime = Time.time
             };
-
-            if (teamId == RedTeamId)
-            {
-                _redAiControl = ctrl;
-            }
-            else if (teamId == BlueTeamId)
-            {
-                _blueAiControl = ctrl;
-            }
         }
 
         public static bool TryFireAiBroadsideCatapult(int teamId, bool starboard, Vector3 aimWorldPos)
         {
-            if (!IsDrakkarMatchActive || ZNet.instance == null || !ZNet.instance.IsServer())
+            if ((!IsDrakkarMatchActive && !IsCoastalSailingActive) || ZNet.instance == null || !ZNet.instance.IsServer())
             {
                 return false;
             }
@@ -816,7 +1685,7 @@ namespace ValheimFlood.Combat
             kegDetonated = false;
             shipSunk = false;
 
-            if (!IsDrakkarMatchActive || ZNet.instance == null || !ZNet.instance.IsServer() || damage <= 0f)
+            if ((!IsDrakkarMatchActive && !IsCoastalSailingActive) || ZNet.instance == null || !ZNet.instance.IsServer() || damage <= 0f)
             {
                 return;
             }
@@ -849,7 +1718,7 @@ namespace ValheimFlood.Combat
 
         public static bool TryCompletePlankRepairServer(int teamId, FloodBalanceData balance)
         {
-            if (!IsDrakkarMatchActive || ZNet.instance == null || !ZNet.instance.IsServer())
+            if ((!IsDrakkarMatchActive && !IsCoastalSailingActive) || ZNet.instance == null || !ZNet.instance.IsServer())
             {
                 return false;
             }
@@ -881,7 +1750,8 @@ namespace ValheimFlood.Combat
         public static Vector3 GetTeamDeckSpawn(int teamId)
         {
             int effectiveTeam = IsSingleFlagshipMode ? RedTeamId : teamId;
-            Vector3 deckLocalOffset = GetDeckSpawnLocalOffset(_activeShipClass);
+            FloodShipClass shipClass = GetTeamShipClass(effectiveTeam);
+            Vector3 deckLocalOffset = GetDeckSpawnLocalOffset(shipClass);
             Ship ship = ResolveLiveShipForTeam(effectiveTeam);
             if (ship != null)
             {
@@ -917,7 +1787,14 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            _activeShipClass = state.ShipClass;
+            bool isCoastalFlood = FloodDamageFirewall.IsMatchActive &&
+                                  FloodDamageFirewall.ActiveMode != FloodGameMode.DrakkarWars &&
+                                  FloodDamageFirewall.ActiveMode != FloodGameMode.RagnarokArmada;
+
+            if (!isCoastalFlood)
+            {
+                _activeShipClass = state.ShipClass;
+            }
 
             if (state.OceanCenterX != 0f || state.OceanCenterZ != 0f)
             {
@@ -943,15 +1820,19 @@ namespace ValheimFlood.Combat
                 }
             }
 
-            if (state.TeamId == RedTeamId)
+            if (IsValidTeam(state.TeamId))
             {
-                RedShipState = state;
-                IsDrakkarMatchActive = true;
-            }
-            else if (state.TeamId == BlueTeamId)
-            {
-                BlueShipState = state;
-                IsDrakkarMatchActive = true;
+                SetStateForTeam(state.TeamId, state);
+                TeamShipClasses[state.TeamId] = state.ShipClass;
+                if (isCoastalFlood)
+                {
+                    TeamHasShipwrightHull[state.TeamId] = state.ShipClass != FloodShipClass.Raft;
+                    IsCoastalSailingActive = true;
+                }
+                else if (state.TeamId == RedTeamId || state.TeamId == BlueTeamId)
+                {
+                    IsDrakkarMatchActive = true;
+                }
             }
 
             if (state.MastSnapped && !GUIManager.IsHeadless())
@@ -987,6 +1868,18 @@ namespace ValheimFlood.Combat
             }
 
             MountedPowderKegs.Clear();
+
+            for (int i = MountedDeckPieces.Count - 1; i >= 0; i--)
+            {
+                MountedDeckPiece mount = MountedDeckPieces[i];
+                if (mount != null && mount.RootObject != null)
+                {
+                    DestroyNetworkedObject(mount.RootObject, mount.NetView);
+                }
+            }
+
+            MountedDeckPieces.Clear();
+            AnchoredCustomRaftPieces.Clear();
             ClientCachedMounts.Clear();
 
             if (_redYardarmAnchor != null)
@@ -1001,17 +1894,23 @@ namespace ValheimFlood.Combat
                 _blueYardarmAnchor = null;
             }
 
-            if (_redShip != null)
+            for (int t = 1; t <= MaxTeams; t++)
             {
-                DestroyNetworkedObject(_redShip.gameObject, _redShip.m_nview);
-                _redShip = null;
+                Ship s = TeamShips[t];
+                if (s != null)
+                {
+                    DestroyNetworkedObject(s.gameObject, s.m_nview);
+                }
+
+                TeamShips[t] = null;
+                TeamShipStates[t] = null;
+                TeamAiControls[t] = default;
+                TeamShipClasses[t] = FloodShipClass.Drakkar;
+                TeamHasShipwrightHull[t] = false;
             }
 
-            if (_blueShip != null)
-            {
-                DestroyNetworkedObject(_blueShip.gameObject, _blueShip.m_nview);
-                _blueShip = null;
-            }
+            _redShip = null;
+            _blueShip = null;
 
             DestroyWinchLineVisual();
             DestroyMaelstromVortexVisual();
@@ -1023,8 +1922,6 @@ namespace ValheimFlood.Combat
             _winchCooldownRemainingSec = 0f;
             _activeMaelstromRadius = 55f;
             _activeWinchForce = 18500f;
-            _redAiControl = default;
-            _blueAiControl = default;
             _hasSyncedClientArena = false;
             _syncedRedDeckSpawn = Vector3.zero;
             _syncedBlueDeckSpawn = Vector3.zero;
@@ -1033,6 +1930,7 @@ namespace ValheimFlood.Combat
             RedShipState = null;
             BlueShipState = null;
             IsDrakkarMatchActive = false;
+            IsCoastalSailingActive = false;
             IsSingleFlagshipMode = false;
             IsMaelstromActive = false;
         }
@@ -1042,6 +1940,8 @@ namespace ValheimFlood.Combat
             DestroyWinchLineVisual();
             DestroyMaelstromVortexVisual();
             ClientCachedMounts.Clear();
+            MountedDeckPieces.Clear();
+            AnchoredCustomRaftPieces.Clear();
 
             if (_redYardarmAnchor != null)
             {
@@ -1053,6 +1953,15 @@ namespace ValheimFlood.Combat
             {
                 UnityEngine.Object.Destroy(_blueYardarmAnchor);
                 _blueYardarmAnchor = null;
+            }
+
+            for (int t = 1; t <= MaxTeams; t++)
+            {
+                TeamShips[t] = null;
+                TeamShipStates[t] = null;
+                TeamAiControls[t] = default;
+                TeamShipClasses[t] = FloodShipClass.Drakkar;
+                TeamHasShipwrightHull[t] = false;
             }
 
             _redShip = null;
@@ -1069,6 +1978,7 @@ namespace ValheimFlood.Combat
             RedShipState = null;
             BlueShipState = null;
             IsDrakkarMatchActive = false;
+            IsCoastalSailingActive = false;
             IsSingleFlagshipMode = false;
             IsMaelstromActive = false;
         }
@@ -1102,7 +2012,10 @@ namespace ValheimFlood.Combat
         [HarmonyPostfix]
         private static void Ship_CustomFixedUpdate_Postfix(Ship __instance, float fixedDeltaTime)
         {
-            if (!IsDrakkarMatchActive || __instance == null || __instance.m_nview == null || !__instance.m_nview.IsValid())
+            if ((!IsDrakkarMatchActive && !IsCoastalSailingActive) ||
+                __instance == null ||
+                __instance.m_nview == null ||
+                !__instance.m_nview.IsValid())
             {
                 return;
             }
@@ -1114,25 +2027,21 @@ namespace ValheimFlood.Combat
             }
 
             int shipTeam = zdo.GetInt(FloodZdoKeys.ShipTeam, 0);
-            if (shipTeam != RedTeamId && shipTeam != BlueTeamId)
+            if (!IsValidTeam(shipTeam))
             {
                 return;
             }
 
             // Cache replicated ship references on clients as well as server.
-            if (shipTeam == RedTeamId && _redShip == null)
+            if (TeamShips[shipTeam] == null)
             {
-                _redShip = __instance;
-            }
-            else if (shipTeam == BlueTeamId && _blueShip == null)
-            {
-                _blueShip = __instance;
+                SetShipForTeam(shipTeam, __instance);
             }
 
             bool isServer = ZNet.instance != null && ZNet.instance.IsServer();
             Transform shipTr = __instance.transform;
 
-            // Anchor Catapults and Powder Kegs on BOTH server and clients (with recoil animation).
+            // Anchor Catapults, Powder Kegs, Shipwright deck mounts, and custom Hammer raft pieces.
             if (isServer)
             {
                 SnapServerMountsToShip(shipTeam, shipTr, fixedDeltaTime);
@@ -1142,34 +2051,63 @@ namespace ValheimFlood.Combat
                 SnapClientCachedMountsToShip(shipTeam, shipTr, fixedDeltaTime);
             }
 
-            // Keep Track 4 Yardarm GrapplingPoint synced to ship mast crossbeam.
-            FloodBalanceData balance = FloodBalanceConfig.Current;
-            SyncYardarmAnchorToShip(shipTeam, __instance, balance);
+            // Keep Track 4 Yardarm GrapplingPoint synced to ship mast crossbeam in Drakkar modes.
+            if (IsDrakkarMatchActive && (shipTeam == RedTeamId || shipTeam == BlueTeamId))
+            {
+                FloodBalanceData balance = FloodBalanceConfig.Current;
+                SyncYardarmAnchorToShip(shipTeam, __instance, balance);
+            }
 
-            // Enforce 260m inward drift boundary, AI helmsman inputs, and Maelstrom/Winch forces on the authoritative ZDO owner.
+            // Enforce upright roll stabilization, water-floor guard, drift boundary, AI helmsman, and Maelstrom/Winch on ZDO owner.
             if (__instance.m_nview.IsOwner())
             {
-                // Guard freshly spawned ocean ships against plunging below Y=30m before WaterVolume streams in on unloaded zones.
-                ShipZoneState ownedState = shipTeam == RedTeamId ? RedShipState : BlueShipState;
+                ShipZoneState ownedState = GetStateForTeam(shipTeam);
                 bool shipSunk = ownedState != null && ownedState.IsSunk;
-                if (!shipSunk && shipTr.position.y < OceanSeaLevelY - 0.8f)
+                Rigidbody shipBody = __instance.m_body;
+
+                if (!shipSunk)
                 {
-                    Vector3 clampedPos = new Vector3(shipTr.position.x, OceanSeaLevelY, shipTr.position.z);
-                    shipTr.position = clampedPos;
-                    Rigidbody shipBody = __instance.m_body;
-                    if (shipBody != null)
+                    // Guard freshly spawned ocean ships against plunging below Y=30m before WaterVolume streams in.
+                    if (shipTr.position.y < OceanSeaLevelY - 0.8f)
                     {
-                        shipBody.position = clampedPos;
-                        if (!shipBody.isKinematic && shipBody.linearVelocity.y < 0f)
+                        Vector3 clampedPos = new Vector3(shipTr.position.x, OceanSeaLevelY, shipTr.position.z);
+                        shipTr.position = clampedPos;
+                        if (shipBody != null)
                         {
-                            shipBody.linearVelocity = new Vector3(shipBody.linearVelocity.x, 0f, shipBody.linearVelocity.z);
+                            shipBody.position = clampedPos;
+                            if (!shipBody.isKinematic && shipBody.linearVelocity.y < 0f)
+                            {
+                                shipBody.linearVelocity = new Vector3(shipBody.linearVelocity.x, 0f, shipBody.linearVelocity.z);
+                            }
+                        }
+                    }
+
+                    // Gentle roll/pitch righting torque & damping whenever tilt > 16 deg so ships never capsize until sunk.
+                    float tiltDeg = Vector3.Angle(shipTr.up, Vector3.up);
+                    if (tiltDeg > 16f)
+                    {
+                        Quaternion uprightRot = Quaternion.Euler(0f, shipTr.eulerAngles.y, 0f);
+                        float blend = Mathf.Clamp01(fixedDeltaTime * (tiltDeg > 35f ? 8f : 4f));
+                        Quaternion stabilized = Quaternion.Slerp(shipTr.rotation, uprightRot, blend);
+                        shipTr.rotation = stabilized;
+                        if (shipBody != null)
+                        {
+                            shipBody.rotation = stabilized;
+                            if (!shipBody.isKinematic)
+                            {
+                                Vector3 angVel = shipBody.angularVelocity;
+                                shipBody.angularVelocity = new Vector3(angVel.x * 0.65f, angVel.y, angVel.z * 0.65f);
+                            }
                         }
                     }
                 }
 
                 EnforceOwnerDriftBoundary(__instance);
                 ApplyAiHelmsmanControlsIfOwner(shipTeam, __instance);
-                ApplyOwnerMaelstromAndWinchForces(shipTeam, __instance);
+                if (IsDrakkarMatchActive)
+                {
+                    ApplyOwnerMaelstromAndWinchForces(shipTeam, __instance);
+                }
             }
 
             if (!GUIManager.IsHeadless())
@@ -1187,7 +2125,10 @@ namespace ValheimFlood.Combat
         [HarmonyPostfix]
         private static void Catapult_ShootProjectile_Postfix(Catapult __instance)
         {
-            if (!IsDrakkarMatchActive || __instance == null || __instance.m_nview == null || !__instance.m_nview.IsValid())
+            if ((!IsDrakkarMatchActive && !IsCoastalSailingActive) ||
+                __instance == null ||
+                __instance.m_nview == null ||
+                !__instance.m_nview.IsValid())
             {
                 return;
             }
@@ -1199,7 +2140,7 @@ namespace ValheimFlood.Combat
             }
 
             int shipTeam = zdo.GetInt(FloodZdoKeys.ShipTeam, 0);
-            if (shipTeam <= 0)
+            if (!IsValidTeam(shipTeam))
             {
                 return;
             }
@@ -1242,7 +2183,10 @@ namespace ValheimFlood.Combat
         [HarmonyPostfix]
         private static void Catapult_RPC_Shoot_Postfix(Catapult __instance, long sender)
         {
-            if (!IsDrakkarMatchActive || __instance == null || __instance.m_nview == null || !__instance.m_nview.IsValid())
+            if ((!IsDrakkarMatchActive && !IsCoastalSailingActive) ||
+                __instance == null ||
+                __instance.m_nview == null ||
+                !__instance.m_nview.IsValid())
             {
                 return;
             }
@@ -1254,7 +2198,7 @@ namespace ValheimFlood.Combat
             }
 
             int shipTeam = zdo.GetInt(FloodZdoKeys.ShipTeam, 0);
-            if (shipTeam != RedTeamId && shipTeam != BlueTeamId)
+            if (!IsValidTeam(shipTeam))
             {
                 return;
             }
@@ -1398,7 +2342,10 @@ namespace ValheimFlood.Combat
 
         private static void ApplyShipZoneMobilityPenalties(Ship ship)
         {
-            if (!IsDrakkarMatchActive || ship == null || ship.m_nview == null || !ship.m_nview.IsValid())
+            if ((!IsDrakkarMatchActive && !IsCoastalSailingActive) ||
+                ship == null ||
+                ship.m_nview == null ||
+                !ship.m_nview.IsValid())
             {
                 return;
             }
@@ -1410,7 +2357,7 @@ namespace ValheimFlood.Combat
             }
 
             int shipTeam = zdo.GetInt(FloodZdoKeys.ShipTeam, 0);
-            if (shipTeam == 0)
+            if (!IsValidTeam(shipTeam))
             {
                 return;
             }
@@ -1480,6 +2427,34 @@ namespace ValheimFlood.Combat
                 Quaternion worldRot = shipTr.rotation * keg.LocalRotation;
                 keg.RootObject.transform.SetPositionAndRotation(worldPos, worldRot);
             }
+
+            for (int i = 0; i < MountedDeckPieces.Count; i++)
+            {
+                MountedDeckPiece deckPiece = MountedDeckPieces[i];
+                if (deckPiece == null || deckPiece.TeamId != shipTeam || deckPiece.RootObject == null)
+                {
+                    continue;
+                }
+
+                Vector3 worldPos = shipTr.TransformPoint(deckPiece.LocalPosition);
+                Quaternion worldRot = shipTr.rotation * deckPiece.LocalRotation;
+                EnsureKinematicMountLocked(deckPiece.Body, deckPiece.SyncTransform, disableGravity: true);
+                deckPiece.RootObject.transform.SetPositionAndRotation(worldPos, worldRot);
+            }
+
+            for (int i = 0; i < AnchoredCustomRaftPieces.Count; i++)
+            {
+                AnchoredCustomRaftPiece raftPiece = AnchoredCustomRaftPieces[i];
+                if (raftPiece == null || raftPiece.TeamId != shipTeam || raftPiece.RootObject == null)
+                {
+                    continue;
+                }
+
+                Vector3 worldPos = shipTr.TransformPoint(raftPiece.LocalPosition);
+                Quaternion worldRot = shipTr.rotation * raftPiece.LocalRotation;
+                EnsureKinematicMountLocked(raftPiece.Body, raftPiece.SyncTransform, disableGravity: true);
+                raftPiece.RootObject.transform.SetPositionAndRotation(worldPos, worldRot);
+            }
         }
 
         private static void SnapClientCachedMountsToShip(int shipTeam, Transform shipTr, float dt)
@@ -1522,7 +2497,7 @@ namespace ValheimFlood.Combat
                 cached.NetView.transform.SetPositionAndRotation(worldPos, worldRot);
             }
 
-            if (!foundForTeam && Time.time >= _nextClientMountScanTime)
+            if ((!foundForTeam || IsCoastalSailingActive) && Time.time >= _nextClientMountScanTime)
             {
                 _nextClientMountScanTime = Time.time + ClientMountScanIntervalSec;
                 DiscoverClientMounts();
@@ -1531,6 +2506,17 @@ namespace ValheimFlood.Combat
 
         private static void DiscoverClientMounts()
         {
+            // Preserve existing recoil timers before rebuilding the cached mount list.
+            var existingRecoils = new Dictionary<ZNetView, float>(ClientCachedMounts.Count);
+            for (int i = 0; i < ClientCachedMounts.Count; i++)
+            {
+                ClientCachedMount existing = ClientCachedMounts[i];
+                if (existing != null && existing.NetView != null && existing.RecoilTimer > 0f)
+                {
+                    existingRecoils[existing.NetView] = existing.RecoilTimer;
+                }
+            }
+
             ClientCachedMounts.Clear();
             ZNetView[] views = UnityEngine.Object.FindObjectsByType<ZNetView>(FindObjectsSortMode.None);
             if (views == null || views.Length == 0)
@@ -1538,10 +2524,7 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            int redCatIdx = 0;
-            int blueCatIdx = 0;
-            GetCatapultMountLayout(_activeShipClass, IsSingleFlagshipMode, out Vector3[] catOffsets, out Quaternion[] catRots);
-            Vector3 kegOffset = GetPowderKegLocalOffset(_activeShipClass);
+            int[] teamCatIndices = new int[MaxTeams + 1];
 
             for (int i = 0; i < views.Length; i++)
             {
@@ -1557,19 +2540,56 @@ namespace ValheimFlood.Combat
                     continue;
                 }
 
+                // Client-side custom Hammer raft pieces attached to a team's sailing ship: ignore collision & lock kinematic physics.
+                if (zdo.GetBool(FloodZdoKeys.RaftPiece, false))
+                {
+                    int ownerTeam = zdo.GetInt(FloodZdoKeys.OwnerTeam, 0);
+                    if (IsValidTeam(ownerTeam))
+                    {
+                        Ship ownerShip = ResolveLiveShipForTeam(ownerTeam);
+                        if (ownerShip != null)
+                        {
+                            WearNTear wnt = nview.GetComponent<WearNTear>();
+                            if (wnt != null)
+                            {
+                                wnt.m_noSupportWear = true;
+                                wnt.m_noRoofWear = true;
+                            }
+
+                            Rigidbody rbRaft = nview.GetComponent<Rigidbody>();
+                            ConfigureKinematicMountPhysics(nview.gameObject, rbRaft, disableGravity: true);
+                            IgnoreCollisionWithShip(ownerShip, nview.gameObject);
+                        }
+                    }
+
+                    continue;
+                }
+
                 int teamId = zdo.GetInt(FloodZdoKeys.ShipTeam, 0);
-                if (teamId != RedTeamId && teamId != BlueTeamId)
+                if (!IsValidTeam(teamId))
                 {
                     continue;
                 }
 
+                // Skip the Ship root itself.
+                if (nview.GetComponent<Ship>() != null)
+                {
+                    continue;
+                }
+
+                Ship teamShip = ResolveLiveShipForTeam(teamId);
+                FloodShipClass shipClass = GetTeamShipClass(teamId);
+
                 if (zdo.GetBool(FloodZdoKeys.ShipCatapult, false))
                 {
-                    int idx = teamId == RedTeamId ? redCatIdx++ : blueCatIdx++;
+                    GetCatapultMountLayout(shipClass, IsSingleFlagshipMode || IsCoastalSailingActive, out Vector3[] catOffsets, out Quaternion[] catRots);
+                    int idx = teamCatIndices[teamId]++;
                     int clampedIdx = Math.Min(idx, catOffsets.Length - 1);
                     Rigidbody rb = nview.GetComponent<Rigidbody>();
                     ZSyncTransform zsync = ConfigureKinematicMountPhysics(nview.gameObject, rb, disableGravity: true);
+                    IgnoreCollisionWithShip(teamShip, nview.gameObject);
 
+                    existingRecoils.TryGetValue(nview, out float savedRecoil);
                     ClientCachedMounts.Add(new ClientCachedMount
                     {
                         TeamId = teamId,
@@ -1580,13 +2600,15 @@ namespace ValheimFlood.Combat
                         LocalPosition = catOffsets[clampedIdx],
                         LocalRotation = catRots[clampedIdx],
                         IsPowderKeg = false,
-                        RecoilTimer = 0f
+                        RecoilTimer = savedRecoil
                     });
                 }
                 else if (zdo.GetBool(FloodZdoKeys.PowderKeg, false))
                 {
+                    Vector3 kegOffset = GetPowderKegLocalOffset(shipClass);
                     Rigidbody rb = nview.GetComponent<Rigidbody>();
                     ZSyncTransform zsync = ConfigureKinematicMountPhysics(nview.gameObject, rb, disableGravity: false);
+                    IgnoreCollisionWithShip(teamShip, nview.gameObject);
 
                     PowderKegMarker marker = nview.GetComponent<PowderKegMarker>();
                     if (marker == null)
@@ -1607,6 +2629,20 @@ namespace ValheimFlood.Combat
                         LocalRotation = Quaternion.identity,
                         IsPowderKeg = true
                     });
+                }
+                else if (zdo.GetBool(FloodZdoKeys.RoundPiece, false))
+                {
+                    // Shipwright deck mounts (bulwark, turret, ward) replicated to clients.
+                    WearNTear wnt = nview.GetComponent<WearNTear>();
+                    if (wnt != null)
+                    {
+                        wnt.m_noSupportWear = true;
+                        wnt.m_noRoofWear = true;
+                    }
+
+                    Rigidbody rb = nview.GetComponent<Rigidbody>();
+                    ConfigureKinematicMountPhysics(nview.gameObject, rb, disableGravity: true);
+                    IgnoreCollisionWithShip(teamShip, nview.gameObject);
                 }
             }
         }
@@ -1629,12 +2665,12 @@ namespace ValheimFlood.Combat
 
         private static void ApplyAiHelmsmanControlsIfOwner(int teamId, Ship ship)
         {
-            if (ship == null || ship.HaveControllingPlayer())
+            if (ship == null || ship.HaveControllingPlayer() || !IsValidTeam(teamId))
             {
                 return;
             }
 
-            AiControlState ctrl = teamId == RedTeamId ? _redAiControl : _blueAiControl;
+            AiControlState ctrl = TeamAiControls[teamId];
             if (!ctrl.Active || (Time.time - ctrl.LastUpdatedTime) > AiControlStaleTimeoutSec)
             {
                 return;
@@ -1998,29 +3034,40 @@ namespace ValheimFlood.Combat
             FloodShipClass shipClass,
             FloodBalanceData balance)
         {
-            bool isKarve = shipClass == FloodShipClass.Karve;
-
-            float hullMax = isKarve
-                ? (balance != null && balance.KarveHullHp > 0f ? balance.KarveHullHp : 1200f)
-                : (balance != null && balance.DrakkarHullHp > 0f ? balance.DrakkarHullHp : 2500f);
-
-            float mastStageMax = isKarve
-                ? (balance != null && balance.KarveMastStageHp > 0f ? balance.KarveMastStageHp : 350f)
-                : (balance != null && balance.DrakkarMastStageHp > 0f ? balance.DrakkarMastStageHp : 600f);
-
-            float rudderMax = isKarve
-                ? (balance != null && balance.KarveRudderHp > 0f ? balance.KarveRudderHp : 250f)
-                : (balance != null && balance.DrakkarRudderHp > 0f ? balance.DrakkarRudderHp : 450f);
-
-            float kegMax = isKarve
-                ? (balance != null && balance.KarveKegHp > 0f ? balance.KarveKegHp : 150f)
-                : (balance != null && balance.DrakkarKegHp > 0f ? balance.DrakkarKegHp : 200f);
-
             float kegHullFrac = balance != null && balance.PowderKegHullDamageFraction > 0f
                 ? balance.PowderKegHullDamageFraction
                 : 0.40f;
 
-            return ShipZoneState.Create(teamId, shipClass, hullMax, mastStageMax, rudderMax, kegMax, kegHullFrac);
+            switch (shipClass)
+            {
+                case FloodShipClass.Raft:
+                    return ShipZoneState.Create(teamId, FloodShipClass.Raft, 650f, 200f, 180f, 120f, kegHullFrac);
+
+                case FloodShipClass.Karve:
+                {
+                    float hullMax = balance != null && balance.KarveHullHp > 0f && Math.Abs(balance.KarveHullHp - 1200f) > 0.1f
+                        ? balance.KarveHullHp
+                        : 1250f;
+                    float mastMax = balance != null && balance.KarveMastStageHp > 0f ? balance.KarveMastStageHp : 350f;
+                    float rudderMax = balance != null && balance.KarveRudderHp > 0f ? balance.KarveRudderHp : 250f;
+                    float kegMax = balance != null && balance.KarveKegHp > 0f ? balance.KarveKegHp : 150f;
+                    return ShipZoneState.Create(teamId, FloodShipClass.Karve, hullMax, mastMax, rudderMax, kegMax, kegHullFrac);
+                }
+
+                case FloodShipClass.Longship:
+                    return ShipZoneState.Create(teamId, FloodShipClass.Longship, 2000f, 480f, 360f, 175f, kegHullFrac);
+
+                default:
+                {
+                    float hullMax = balance != null && balance.DrakkarHullHp > 0f && Math.Abs(balance.DrakkarHullHp - 2500f) > 0.1f
+                        ? balance.DrakkarHullHp
+                        : 2850f;
+                    float mastMax = balance != null && balance.DrakkarMastStageHp > 0f ? balance.DrakkarMastStageHp : 600f;
+                    float rudderMax = balance != null && balance.DrakkarRudderHp > 0f ? balance.DrakkarRudderHp : 450f;
+                    float kegMax = balance != null && balance.DrakkarKegHp > 0f ? balance.DrakkarKegHp : 200f;
+                    return ShipZoneState.Create(teamId, FloodShipClass.Drakkar, hullMax, mastMax, rudderMax, kegMax, kegHullFrac);
+                }
+            }
         }
 
         private static Ship SpawnTeamShip(int teamId, FloodShipClass shipClass, Vector3 pos, Quaternion rot)
@@ -2030,7 +3077,23 @@ namespace ValheimFlood.Combat
                 return null;
             }
 
-            string preferredPrefab = shipClass == FloodShipClass.Karve ? "Karve" : "VikingShip_Ashlands";
+            string preferredPrefab;
+            switch (shipClass)
+            {
+                case FloodShipClass.Raft:
+                    preferredPrefab = "Raft";
+                    break;
+                case FloodShipClass.Karve:
+                    preferredPrefab = "Karve";
+                    break;
+                case FloodShipClass.Longship:
+                    preferredPrefab = "VikingShip";
+                    break;
+                default:
+                    preferredPrefab = "VikingShip_Ashlands";
+                    break;
+            }
+
             GameObject prefab = ZNetScene.instance.GetPrefab(preferredPrefab);
             if (prefab == null && shipClass == FloodShipClass.Drakkar)
             {
@@ -2045,6 +3108,12 @@ namespace ValheimFlood.Combat
 
             GameObject go = UnityEngine.Object.Instantiate(prefab, pos, rot);
             Ship ship = go.GetComponent<Ship>();
+            if (ship != null && ship.m_body != null && !ship.m_body.isKinematic)
+            {
+                ship.m_body.linearVelocity = Vector3.zero;
+                ship.m_body.angularVelocity = Vector3.zero;
+            }
+
             ZNetView nview = go.GetComponent<ZNetView>();
             if (nview != null && nview.IsValid())
             {
@@ -2066,15 +3135,58 @@ namespace ValheimFlood.Combat
             out Vector3[] localOffsets,
             out Quaternion[] localRots)
         {
-            if (shipClass == FloodShipClass.Karve)
+            switch (shipClass)
             {
-                if (forceThreeArmadaMounts)
-                {
+                case FloodShipClass.Raft:
                     localOffsets = new[]
                     {
-                        new Vector3(1.15f, 0.90f, 0.75f),
-                        new Vector3(-1.15f, 0.90f, -0.75f),
-                        new Vector3(0.00f, 1.15f, 3.10f)
+                        new Vector3(0.00f, 0.65f, 0.85f),
+                        new Vector3(0.00f, 0.65f, -0.85f)
+                    };
+                    localRots = new[]
+                    {
+                        Quaternion.identity,
+                        Quaternion.Euler(0f, 180f, 0f)
+                    };
+                    break;
+
+                case FloodShipClass.Karve:
+                    if (forceThreeArmadaMounts)
+                    {
+                        localOffsets = new[]
+                        {
+                            new Vector3(1.05f, 1.15f, 0.65f),
+                            new Vector3(-1.05f, 1.15f, -0.65f),
+                            new Vector3(0.00f, 1.25f, 2.40f)
+                        };
+                        localRots = new[]
+                        {
+                            Quaternion.Euler(0f, 90f, 0f),
+                            Quaternion.Euler(0f, -90f, 0f),
+                            Quaternion.identity
+                        };
+                    }
+                    else
+                    {
+                        localOffsets = new[]
+                        {
+                            new Vector3(1.05f, 1.15f, 0.65f),
+                            new Vector3(-1.05f, 1.15f, -0.65f)
+                        };
+                        localRots = new[]
+                        {
+                            Quaternion.Euler(0f, 90f, 0f),
+                            Quaternion.Euler(0f, -90f, 0f)
+                        };
+                    }
+                    break;
+
+                case FloodShipClass.Longship:
+                    localOffsets = new[]
+                    {
+                        new Vector3(1.35f, 1.55f, 1.40f),
+                        new Vector3(-1.35f, 1.55f, -0.80f),
+                        new Vector3(0.00f, 1.70f, 3.80f)
                     };
                     localRots = new[]
                     {
@@ -2082,43 +3194,174 @@ namespace ValheimFlood.Combat
                         Quaternion.Euler(0f, -90f, 0f),
                         Quaternion.identity
                     };
-                }
-                else
-                {
+                    break;
+
+                default:
                     localOffsets = new[]
                     {
-                        new Vector3(1.15f, 0.90f, 0.75f),
-                        new Vector3(-1.15f, 0.90f, -0.75f)
+                        new Vector3(2.05f, 2.55f, 2.20f),
+                        new Vector3(-2.05f, 2.55f, -0.80f),
+                        new Vector3(0.00f, 2.75f, 5.40f)
                     };
                     localRots = new[]
                     {
                         Quaternion.Euler(0f, 90f, 0f),
-                        Quaternion.Euler(0f, -90f, 0f)
+                        Quaternion.Euler(0f, -90f, 0f),
+                        Quaternion.identity
                     };
-                }
-            }
-            else
-            {
-                localOffsets = new[]
-                {
-                    new Vector3(2.15f, 1.35f, 2.50f),
-                    new Vector3(-2.15f, 1.35f, -1.00f),
-                    new Vector3(0.00f, 1.65f, 6.20f)
-                };
-                localRots = new[]
-                {
-                    Quaternion.Euler(0f, 90f, 0f),
-                    Quaternion.Euler(0f, -90f, 0f),
-                    Quaternion.identity
-                };
+                    break;
             }
         }
 
         private static Vector3 GetPowderKegLocalOffset(FloodShipClass shipClass)
         {
-            return shipClass == FloodShipClass.Karve
-                ? new Vector3(0f, 0.35f, -2.0f)
-                : new Vector3(0f, 0.45f, -4.5f);
+            switch (shipClass)
+            {
+                case FloodShipClass.Raft:
+                    return new Vector3(0.00f, 0.65f, -0.85f);
+                case FloodShipClass.Karve:
+                    return new Vector3(0.00f, 1.05f, -1.60f);
+                case FloodShipClass.Longship:
+                    return new Vector3(0.00f, 1.45f, -2.80f);
+                default:
+                    return new Vector3(0.00f, 2.45f, -4.10f);
+            }
+        }
+
+        private static void GetDeckMountLocalPose(
+            FloodShipClass shipClass,
+            string mountId,
+            int slotIndex,
+            out Vector3 localPos,
+            out Quaternion localRot)
+        {
+            bool starboard = (slotIndex & 1) == 0;
+            float sideSign = starboard ? 1f : -1f;
+
+            switch (mountId)
+            {
+                case "bulwark":
+                    localRot = Quaternion.Euler(0f, starboard ? 90f : -90f, 0f);
+                    switch (shipClass)
+                    {
+                        case FloodShipClass.Raft:
+                            localPos = new Vector3(1.35f * sideSign, 0.70f, 0.0f);
+                            break;
+                        case FloodShipClass.Karve:
+                            localPos = new Vector3(1.15f * sideSign, 1.15f, 0.2f);
+                            break;
+                        case FloodShipClass.Longship:
+                            localPos = new Vector3(1.50f * sideSign, 1.50f, 0.4f);
+                            break;
+                        default:
+                            localPos = new Vector3(2.20f * sideSign, 2.35f, 0.8f);
+                            break;
+                    }
+                    break;
+
+                case "turret":
+                    localRot = Quaternion.identity;
+                    switch (shipClass)
+                    {
+                        case FloodShipClass.Raft:
+                            localPos = new Vector3(0.00f, 0.75f, 0.90f);
+                            break;
+                        case FloodShipClass.Karve:
+                            localPos = new Vector3(0.00f, 1.25f, 1.60f);
+                            break;
+                        case FloodShipClass.Longship:
+                            localPos = new Vector3(0.00f, 1.65f, 2.40f);
+                            break;
+                        default:
+                            localPos = new Vector3(0.00f, 2.65f, 3.60f);
+                            break;
+                    }
+                    break;
+
+                case "ward":
+                default:
+                    localRot = Quaternion.identity;
+                    switch (shipClass)
+                    {
+                        case FloodShipClass.Raft:
+                            localPos = new Vector3(0.00f, 0.70f, -0.40f);
+                            break;
+                        case FloodShipClass.Karve:
+                            localPos = new Vector3(0.00f, 1.15f, -0.80f);
+                            break;
+                        case FloodShipClass.Longship:
+                            localPos = new Vector3(0.00f, 1.55f, -1.40f);
+                            break;
+                        default:
+                            localPos = new Vector3(0.00f, 2.55f, -1.80f);
+                            break;
+                    }
+                    break;
+            }
+        }
+
+        private static MountedDeckPiece MountDeckPieceOnShip(
+            int teamId,
+            string mountId,
+            int slotIndex,
+            Ship ship,
+            GameObject prefab,
+            Vector3 localPos,
+            Quaternion localRot)
+        {
+            if (ship == null || prefab == null)
+            {
+                return null;
+            }
+
+            Vector3 worldPos = ship.transform.TransformPoint(localPos);
+            Quaternion worldRot = ship.transform.rotation * localRot;
+            GameObject go = UnityEngine.Object.Instantiate(prefab, worldPos, worldRot);
+            if (go == null)
+            {
+                return null;
+            }
+
+            WearNTear wnt = go.GetComponent<WearNTear>();
+            if (wnt != null)
+            {
+                wnt.m_noSupportWear = true;
+                wnt.m_noRoofWear = true;
+                wnt.m_support = 100f;
+            }
+
+            Rigidbody rb = go.GetComponent<Rigidbody>();
+            ZSyncTransform zsync = ConfigureKinematicMountPhysics(go, rb, disableGravity: true);
+            IgnoreCollisionWithShip(ship, go);
+
+            ZNetView nview = go.GetComponent<ZNetView>();
+            if (nview != null && nview.IsValid())
+            {
+                ZDO zdo = nview.GetZDO();
+                if (zdo != null)
+                {
+                    zdo.Persistent = false;
+                    zdo.Set(FloodZdoKeys.RoundPiece, true);
+                    zdo.Set(FloodZdoKeys.ShipTeam, teamId);
+                }
+            }
+
+            var mounted = new MountedDeckPiece
+            {
+                TeamId = teamId,
+                MountId = mountId,
+                SlotIndex = slotIndex,
+                ParentShip = ship,
+                RootObject = go,
+                NetView = nview,
+                Body = rb,
+                SyncTransform = zsync,
+                LocalPosition = localPos,
+                LocalRotation = localRot
+            };
+
+            MountedDeckPieces.Add(mounted);
+            return mounted;
         }
 
         private static ZSyncTransform ConfigureKinematicMountPhysics(GameObject go, Rigidbody rb, bool disableGravity)
@@ -2156,6 +3399,60 @@ namespace ValheimFlood.Combat
             }
         }
 
+        private static bool MountSingleCatapultOnShip(int teamId, Ship ship, Vector3 localOffset, Quaternion localRot)
+        {
+            if (ship == null || ZNetScene.instance == null)
+            {
+                return false;
+            }
+
+            GameObject catPrefab = ZNetScene.instance.GetPrefab("Catapult");
+            if (catPrefab == null)
+            {
+                Jotunn.Logger.LogWarning("[DrakkarShipEngine] Catapult prefab not found in ZNetScene.");
+                return false;
+            }
+
+            Vector3 worldPos = ship.transform.TransformPoint(localOffset);
+            Quaternion worldRot = ship.transform.rotation * localRot;
+
+            GameObject catGo = UnityEngine.Object.Instantiate(catPrefab, worldPos, worldRot);
+            Catapult cat = catGo.GetComponent<Catapult>();
+            ZNetView nview = catGo.GetComponent<ZNetView>();
+            Rigidbody rb = catGo.GetComponent<Rigidbody>();
+            ZSyncTransform zsync = ConfigureKinematicMountPhysics(catGo, rb, disableGravity: true);
+            IgnoreCollisionWithShip(ship, catGo);
+
+            if (nview != null && nview.IsValid())
+            {
+                ZDO zdo = nview.GetZDO();
+                if (zdo != null)
+                {
+                    zdo.Persistent = false;
+                    zdo.Set(FloodZdoKeys.RoundPiece, true);
+                    zdo.Set(FloodZdoKeys.ShipTeam, teamId);
+                    zdo.Set(FloodZdoKeys.ShipCatapult, true);
+                }
+            }
+
+            var mount = new MountedCatapult
+            {
+                TeamId = teamId,
+                ParentShip = ship,
+                Catapult = cat,
+                NetView = nview,
+                Body = rb,
+                SyncTransform = zsync,
+                LocalPosition = localOffset,
+                LocalRotation = localRot,
+                ReloadTimer = 0f
+            };
+
+            TryLoadBombSiege(mount);
+            MountedCatapults.Add(mount);
+            return true;
+        }
+
         private static void MountBroadsideCatapults(int teamId, Ship ship, FloodShipClass shipClass, bool forceThreeArmadaMounts = false)
         {
             if (ship == null || ZNetScene.instance == null)
@@ -2163,53 +3460,11 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            GameObject catPrefab = ZNetScene.instance.GetPrefab("Catapult");
-            if (catPrefab == null)
-            {
-                Jotunn.Logger.LogWarning("[DrakkarShipEngine] Catapult prefab not found in ZNetScene.");
-                return;
-            }
-
             GetCatapultMountLayout(shipClass, forceThreeArmadaMounts, out Vector3[] localOffsets, out Quaternion[] localRots);
 
             for (int i = 0; i < localOffsets.Length; i++)
             {
-                Vector3 worldPos = ship.transform.TransformPoint(localOffsets[i]);
-                Quaternion worldRot = ship.transform.rotation * localRots[i];
-
-                GameObject catGo = UnityEngine.Object.Instantiate(catPrefab, worldPos, worldRot);
-                Catapult cat = catGo.GetComponent<Catapult>();
-                ZNetView nview = catGo.GetComponent<ZNetView>();
-                Rigidbody rb = catGo.GetComponent<Rigidbody>();
-                ZSyncTransform zsync = ConfigureKinematicMountPhysics(catGo, rb, disableGravity: true);
-
-                if (nview != null && nview.IsValid())
-                {
-                    ZDO zdo = nview.GetZDO();
-                    if (zdo != null)
-                    {
-                        zdo.Persistent = false;
-                        zdo.Set(FloodZdoKeys.RoundPiece, true);
-                        zdo.Set(FloodZdoKeys.ShipTeam, teamId);
-                        zdo.Set(FloodZdoKeys.ShipCatapult, true);
-                    }
-                }
-
-                var mount = new MountedCatapult
-                {
-                    TeamId = teamId,
-                    ParentShip = ship,
-                    Catapult = cat,
-                    NetView = nview,
-                    Body = rb,
-                    SyncTransform = zsync,
-                    LocalPosition = localOffsets[i],
-                    LocalRotation = localRots[i],
-                    ReloadTimer = 0f
-                };
-
-                TryLoadBombSiege(mount);
-                MountedCatapults.Add(mount);
+                MountSingleCatapultOnShip(teamId, ship, localOffsets[i], localRots[i]);
             }
         }
 
@@ -2240,6 +3495,7 @@ namespace ValheimFlood.Combat
             GameObject kegGo = UnityEngine.Object.Instantiate(kegPrefab, worldPos, worldRot);
             Rigidbody rb = kegGo.GetComponent<Rigidbody>();
             ZSyncTransform zsync = ConfigureKinematicMountPhysics(kegGo, rb, disableGravity: false);
+            IgnoreCollisionWithShip(ship, kegGo);
 
             WearNTear wnt = kegGo.GetComponent<WearNTear>();
             if (wnt != null)
@@ -2378,7 +3634,23 @@ namespace ValheimFlood.Combat
             }
 
             // Stern Rudder Assembly quadrant.
-            float rudderThresholdZ = _activeShipClass == FloodShipClass.Karve ? -3.2f : -6.5f;
+            float rudderThresholdZ;
+            switch (state.ShipClass)
+            {
+                case FloodShipClass.Raft:
+                    rudderThresholdZ = -1.2f;
+                    break;
+                case FloodShipClass.Karve:
+                    rudderThresholdZ = -3.2f;
+                    break;
+                case FloodShipClass.Longship:
+                    rudderThresholdZ = -4.8f;
+                    break;
+                default:
+                    rudderThresholdZ = -6.5f;
+                    break;
+            }
+
             if (localHit.z <= rudderThresholdZ)
             {
                 return FloodShipZone.Rudder;
@@ -2455,18 +3727,34 @@ namespace ValheimFlood.Combat
                 }
             }
 
+            for (int i = MountedDeckPieces.Count - 1; i >= 0; i--)
+            {
+                MountedDeckPiece deckPiece = MountedDeckPieces[i];
+                if (deckPiece != null && deckPiece.TeamId == shipTeamId)
+                {
+                    if (deckPiece.RootObject != null)
+                    {
+                        DestroyNetworkedObject(deckPiece.RootObject, deckPiece.NetView);
+                    }
+
+                    MountedDeckPieces.RemoveAt(i);
+                }
+            }
+
+            for (int i = AnchoredCustomRaftPieces.Count - 1; i >= 0; i--)
+            {
+                AnchoredCustomRaftPiece raftPiece = AnchoredCustomRaftPieces[i];
+                if (raftPiece == null || raftPiece.TeamId == shipTeamId)
+                {
+                    AnchoredCustomRaftPieces.RemoveAt(i);
+                }
+            }
+
             Ship ship = GetShipForTeam(shipTeamId);
             if (ship != null)
             {
                 DestroyNetworkedObject(ship.gameObject, ship.m_nview);
-                if (shipTeamId == RedTeamId)
-                {
-                    _redShip = null;
-                }
-                else if (shipTeamId == BlueTeamId)
-                {
-                    _blueShip = null;
-                }
+                SetShipForTeam(shipTeamId, null);
             }
 
             OnShipSunkServer?.Invoke(shipTeamId, attackerPeerId);
@@ -2526,36 +3814,21 @@ namespace ValheimFlood.Combat
 
         private static ShipZoneState GetStateForTeam(int teamId)
         {
-            if (teamId == RedTeamId)
-            {
-                return RedShipState;
-            }
-
-            if (teamId == BlueTeamId)
-            {
-                return BlueShipState;
-            }
-
-            return null;
+            return IsValidTeam(teamId) ? TeamShipStates[teamId] : null;
         }
 
         private static Ship GetShipForTeam(int teamId)
         {
-            if (teamId == RedTeamId)
-            {
-                return _redShip;
-            }
-
-            if (teamId == BlueTeamId)
-            {
-                return _blueShip;
-            }
-
-            return null;
+            return IsValidTeam(teamId) ? TeamShips[teamId] : null;
         }
 
         private static Ship ResolveLiveShipForTeam(int teamId)
         {
+            if (!IsValidTeam(teamId))
+            {
+                return null;
+            }
+
             Ship cached = GetShipForTeam(teamId);
             if (cached != null)
             {
@@ -2576,8 +3849,7 @@ namespace ValheimFlood.Combat
                     ZDO zdo = candidate.m_nview.GetZDO();
                     if (zdo != null && zdo.GetInt(FloodZdoKeys.ShipTeam, 0) == teamId)
                     {
-                        if (teamId == RedTeamId) _redShip = candidate;
-                        else if (teamId == BlueTeamId) _blueShip = candidate;
+                        SetShipForTeam(teamId, candidate);
                         return candidate;
                     }
                 }

@@ -120,9 +120,11 @@ namespace ValheimFlood.Arena
             }
 
             string locationTier = "3x3-clear";
+            float usedWaterMax = CoastalHarborMath.HarborBayWaterMaxHeight;
             bool located = TryScanCoastalHarborGrid(
                 wg,
                 cacheKey,
+                CoastalHarborMath.HarborBayWaterMaxHeight,
                 HasAnyZoneLocationIn3x3Grid,
                 out Vector3 bestOrigin,
                 out bool bestIsPrimaryCove,
@@ -135,6 +137,7 @@ namespace ValheimFlood.Arena
                 located = TryScanCoastalHarborGrid(
                     wg,
                     cacheKey,
+                    CoastalHarborMath.HarborBayWaterMaxHeight,
                     HasZoneLocationAtCenter,
                     out bestOrigin,
                     out bestIsPrimaryCove,
@@ -148,6 +151,38 @@ namespace ValheimFlood.Arena
                 located = TryScanCoastalHarborGrid(
                     wg,
                     cacheKey,
+                    CoastalHarborMath.HarborBayWaterMaxHeight,
+                    locationBlocked: null,
+                    out bestOrigin,
+                    out bestIsPrimaryCove,
+                    out bestLandSectors,
+                    out bestBiomeMatches);
+            }
+
+            // Fallback depth tier (27.0m) ONLY if no deep 25.2m harbor exists in this seed
+            if (!located)
+            {
+                locationTier = "fallback-27m-3x3";
+                usedWaterMax = CoastalHarborMath.HarborBayWaterFallbackMaxHeight;
+                located = TryScanCoastalHarborGrid(
+                    wg,
+                    cacheKey,
+                    CoastalHarborMath.HarborBayWaterFallbackMaxHeight,
+                    HasAnyZoneLocationIn3x3Grid,
+                    out bestOrigin,
+                    out bestIsPrimaryCove,
+                    out bestLandSectors,
+                    out bestBiomeMatches);
+            }
+
+            if (!located)
+            {
+                locationTier = "fallback-27m-unfiltered";
+                usedWaterMax = CoastalHarborMath.HarborBayWaterFallbackMaxHeight;
+                located = TryScanCoastalHarborGrid(
+                    wg,
+                    cacheKey,
+                    CoastalHarborMath.HarborBayWaterFallbackMaxHeight,
                     locationBlocked: null,
                     out bestOrigin,
                     out bestIsPrimaryCove,
@@ -166,13 +201,14 @@ namespace ValheimFlood.Arena
             harborOrigin = bestOrigin;
             Jotunn.Logger.LogInfo(
                 $"[OceanLocatorService] Located coastal harbor for '{cacheKey}' at {harborOrigin} " +
-                $"(tier={locationTier}, cove={bestIsPrimaryCove}, landSectors={bestLandSectors}/{HarborShorelineSectors}, biomeMatches={bestBiomeMatches}, seed={seed}).");
+                $"(tier={locationTier}, maxBayH={usedWaterMax:F1}m, cove={bestIsPrimaryCove}, landSectors={bestLandSectors}/{HarborShorelineSectors}, biomeMatches={bestBiomeMatches}, seed={seed}).");
             return true;
         }
 
         private static bool TryScanCoastalHarborGrid(
             WorldGenerator wg,
             string cacheKey,
+            float maxBayWaterHeight,
             Func<float, float, bool> locationBlocked,
             out Vector3 bestOrigin,
             out bool bestIsPrimaryCove,
@@ -194,7 +230,7 @@ namespace ValheimFlood.Arena
                 for (float cz = CoastalHarborMath.HarborScanMinZ; cz <= CoastalHarborMath.HarborScanMaxZ; cz += HarborGridStepMeters)
                 {
                     float centerH = wg.GetHeight(cx, cz);
-                    if (centerH >= CoastalHarborMath.HarborBayWaterMaxHeight)
+                    if (centerH >= maxBayWaterHeight)
                     {
                         continue;
                     }
@@ -203,7 +239,7 @@ namespace ValheimFlood.Arena
                     for (int b = 0; b < 4; b++)
                     {
                         float bh = wg.GetHeight(cx + HarborBayOffsetsXZ[b].x, cz + HarborBayOffsetsXZ[b].y);
-                        if (bh >= CoastalHarborMath.HarborBayWaterMaxHeight)
+                        if (bh >= maxBayWaterHeight)
                         {
                             baysClear = false;
                             break;
@@ -229,6 +265,7 @@ namespace ValheimFlood.Arena
                         sectorMaxHeights,
                         sectorBiomes,
                         cacheKey,
+                        maxBayWaterHeight,
                         out bool isPrimaryCove,
                         out int landSectors,
                         out int biomeMatches);
@@ -261,11 +298,48 @@ namespace ValheimFlood.Arena
                 return false;
             }
 
+            if (TryScanOpenWorldCoastWithWaterCap(
+                    wg,
+                    anchorPos,
+                    CoastalHarborMath.HarborBayWaterMaxHeight,
+                    out harborOrigin,
+                    out int primaryLandSectors))
+            {
+                Jotunn.Logger.LogInfo(
+                    $"[OceanLocatorService] Located OpenWorldCoast deep harbor at {harborOrigin} " +
+                    $"(dist={Vector2.Distance(new Vector2(anchorPos.x, anchorPos.z), new Vector2(harborOrigin.x, harborOrigin.z)):F1}m, landSectors={primaryLandSectors}).");
+                return true;
+            }
+
+            if (TryScanOpenWorldCoastWithWaterCap(
+                    wg,
+                    anchorPos,
+                    CoastalHarborMath.HarborBayWaterFallbackMaxHeight,
+                    out harborOrigin,
+                    out int fallbackLandSectors))
+            {
+                Jotunn.Logger.LogInfo(
+                    $"[OceanLocatorService] Located OpenWorldCoast fallback-27m harbor at {harborOrigin} " +
+                    $"(dist={Vector2.Distance(new Vector2(anchorPos.x, anchorPos.z), new Vector2(harborOrigin.x, harborOrigin.z)):F1}m, landSectors={fallbackLandSectors}).");
+                return true;
+            }
+
+            Jotunn.Logger.LogInfo("[OceanLocatorService] Host position is inland — falling back to NW Coastal Harbor locator.");
+            return TryLocateCoastalHarborBasin("MeadhallBasin", out harborOrigin);
+        }
+
+        private static bool TryScanOpenWorldCoastWithWaterCap(
+            WorldGenerator wg,
+            Vector3 anchorPos,
+            float maxBayWaterHeight,
+            out Vector3 harborOrigin,
+            out int bestLandSectors)
+        {
             float maxR = CoastalHarborMath.OpenWorldCoastMaxRadius;
             float maxRSq = maxR * maxR;
             float bestScore = float.NegativeInfinity;
             Vector3 bestOrigin = Vector3.zero;
-            int bestLandSectors = 0;
+            bestLandSectors = 0;
 
             var bayHeights = new float[4];
             var sectorMaxHeights = new float[HarborShorelineSectors];
@@ -284,7 +358,7 @@ namespace ValheimFlood.Arena
                     float cx = anchorPos.x + dx;
                     float cz = anchorPos.z + dz;
                     float centerH = wg.GetHeight(cx, cz);
-                    if (centerH >= CoastalHarborMath.HarborBayWaterMaxHeight)
+                    if (centerH >= maxBayWaterHeight)
                     {
                         continue;
                     }
@@ -293,7 +367,7 @@ namespace ValheimFlood.Arena
                     for (int b = 0; b < 4; b++)
                     {
                         float bh = wg.GetHeight(cx + HarborBayOffsetsXZ[b].x, cz + HarborBayOffsetsXZ[b].y);
-                        if (bh >= CoastalHarborMath.HarborBayWaterMaxHeight)
+                        if (bh >= maxBayWaterHeight)
                         {
                             baysClear = false;
                             break;
@@ -314,6 +388,7 @@ namespace ValheimFlood.Arena
                         centerH,
                         bayHeights,
                         sectorMaxHeights,
+                        maxBayWaterHeight,
                         out int landSectors);
 
                     if (score > bestScore)
@@ -328,14 +403,11 @@ namespace ValheimFlood.Arena
             if (!float.IsNegativeInfinity(bestScore))
             {
                 harborOrigin = bestOrigin;
-                Jotunn.Logger.LogInfo(
-                    $"[OceanLocatorService] Located OpenWorldCoast harbor at {harborOrigin} " +
-                    $"(dist={Vector2.Distance(new Vector2(anchorPos.x, anchorPos.z), new Vector2(harborOrigin.x, harborOrigin.z)):F1}m, landSectors={bestLandSectors}).");
                 return true;
             }
 
-            Jotunn.Logger.LogInfo("[OceanLocatorService] Host position is inland — falling back to NW Coastal Harbor locator.");
-            return TryLocateCoastalHarborBasin("MeadhallBasin", out harborOrigin);
+            harborOrigin = Vector3.zero;
+            return false;
         }
 
         /// <summary>

@@ -46,11 +46,12 @@ namespace ValheimFlood.UI
         private static bool _feedbackOk = true;
         private static float _feedbackUntilTime;
 
-        // Cached IMGUI styles & textures
+        // Cached IMGUI styles & textures (Weathered Dark-Oak & Hammered Gold)
         private static bool _stylesReady;
         private static Texture2D _bgTex;
         private static Texture2D _cardTex;
         private static Texture2D _blueprintCardTex;
+        private static Texture2D _goldTrimTex;
         private static Texture2D _btnNormalTex;
         private static Texture2D _btnHoverTex;
         private static Texture2D _btnActiveTex;
@@ -128,6 +129,7 @@ namespace ValheimFlood.UI
             DestroyTex(ref _bgTex);
             DestroyTex(ref _cardTex);
             DestroyTex(ref _blueprintCardTex);
+            DestroyTex(ref _goldTrimTex);
             DestroyTex(ref _btnNormalTex);
             DestroyTex(ref _btnHoverTex);
             DestroyTex(ref _btnActiveTex);
@@ -164,7 +166,7 @@ namespace ValheimFlood.UI
 
             // Header
             GUILayout.BeginHorizontal(OptNone);
-            GUILayout.Label("<color=#FFD466><b>HALDOR'S FLOOD &amp; NAVAL SHOP</b></color>  <size=12><color=#C8C2B0>[N]</color></size>", _titleStyle, OptNone);
+            GUILayout.Label("<color=#FFD97D><b>HALDOR'S SHIPWRIGHT &amp; NAVAL ARMORY</b></color>  <size=12><color=#D4C3A3>[N]</color></size>", _titleStyle, OptNone);
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Close [Esc]", _closeButtonStyle, OptCloseButton))
             {
@@ -181,7 +183,7 @@ namespace ValheimFlood.UI
             FloodIconAtlas.DrawIcon(goldIconRect, FloodIconAtlas.KeyHudGold);
             GUILayout.Space(4f);
             GUILayout.Label(
-                $"<color=#FFE066><b>Personal Gold:</b> {FloodStateMachine.LocalPersonalGold}g</color>",
+                $"<color=#FFD97D><b>Personal Gold:</b> {FloodStateMachine.LocalPersonalGold}g</color>",
                 _goldStyle,
                 OptNone);
 
@@ -190,7 +192,7 @@ namespace ValheimFlood.UI
             {
                 GUILayout.Space(18f);
                 GUILayout.Label(
-                    $"<color=#66D9FF><b>Team Treasury:</b> {FloodStateMachine.LocalTeamGold}g</color>",
+                    $"<color=#E8C988><b>Team Treasury:</b> {FloodStateMachine.LocalTeamGold}g</color>",
                     _goldStyle,
                     OptNone);
             }
@@ -200,7 +202,7 @@ namespace ValheimFlood.UI
             FloodIconAtlas.DrawIcon(modeIconRect, FloodIconAtlas.GetModeKey(FloodStateMachine.CurrentMode));
             GUILayout.Space(4f);
             GUILayout.Label(
-                $"<color=#B8C4CC>Mode: <b>{FloodStateMachine.CurrentMode}</b>  |  Phase: <b>{FloodStateMachine.CurrentPhase}</b></color>",
+                $"<color=#D4C3A3>Mode: <b>{FloodStateMachine.CurrentMode}</b>  |  Phase: <b>{FloodStateMachine.CurrentPhase}</b></color>",
                 _subStyle,
                 OptNone);
             GUILayout.EndHorizontal();
@@ -272,7 +274,7 @@ namespace ValheimFlood.UI
             if (drawnCount == 0)
             {
                 GUILayout.BeginVertical(_cardStyle, OptNone);
-                GUILayout.Label("<color=#C8C2B0>No items available in this category for the current game mode.</color>", _bodyStyle, OptNone);
+                GUILayout.Label("<color=#D4C3A3>No items available in this category for the current game mode.</color>", _bodyStyle, OptNone);
                 GUILayout.EndVertical();
             }
 
@@ -284,7 +286,7 @@ namespace ValheimFlood.UI
                 Rect raftHdrIcon = GUILayoutUtility.GetRect(20f, 20f, OptIcon20);
                 FloodIconAtlas.DrawIcon(raftHdrIcon, FloodIconAtlas.KeyTabRaftPieces);
                 GUILayout.Space(4f);
-                GUILayout.Label("<color=#FFD466><b>RAFT BUILD PIECE CATALOG (Place with Hammer during Build Phase)</b></color>", _bodyStyle, OptNone);
+                GUILayout.Label("<color=#FFD97D><b>RAFT BUILD PIECE CATALOG (Place with Hammer during Build Phase)</b></color>", _bodyStyle, OptNone);
                 GUILayout.EndHorizontal();
                 GUILayout.Space(4f);
 
@@ -292,8 +294,8 @@ namespace ValheimFlood.UI
                 for (int i = 0; i < raftPieces.Count; i++)
                 {
                     RaftPieceSpec p = raftPieces[i];
-                    string hullTag = p.IsHullFoundation ? "<color=#66E68A>HULL</color>" : "<color=#A8B0B8>DECK</color>";
-                    string capTag = p.TeamCap > 0 ? $"  <color=#FFBE55>(Max {p.TeamCap}/team)</color>" : string.Empty;
+                    string hullTag = p.IsHullFoundation ? "<color=#94E89B>HULL</color>" : "<color=#D4C3A3>DECK</color>";
+                    string capTag = p.TeamCap > 0 ? $"  <color=#E8B064>(Max {p.TeamCap}/team)</color>" : string.Empty;
                     string funcDesc = GetSpecialRaftPieceDescription(p.PrefabName);
                     GUILayout.BeginHorizontal(_cardStyle, OptNone);
                     Rect pieceIconRect = GUILayoutUtility.GetRect(28f, 28f, OptIcon28);
@@ -301,12 +303,12 @@ namespace ValheimFlood.UI
                     GUILayout.Space(6f);
                     GUILayout.BeginVertical(OptNone);
                     GUILayout.Label(
-                        $"<b>{p.DisplayName}</b>  [{hullTag}]  <color=#FFE066>{p.CostGold}g</color>  |  HP: {p.MaxHp:F0}  |  Buoyancy: +{p.BuoyancyScore:F1}  |  Weight: {p.WeightScore:F1}{capTag}",
+                        $"<b>{p.DisplayName}</b>  [{hullTag}]  <color=#FFD97D>{p.CostGold}g</color>  |  HP: {p.MaxHp:F0}  |  Buoyancy: +{p.BuoyancyScore:F1}  |  Weight: {p.WeightScore:F1}{capTag}",
                         _subStyle,
                         OptNone);
                     if (!string.IsNullOrEmpty(funcDesc))
                     {
-                        GUILayout.Label($"<color=#9CE0FF>{funcDesc}</color>", _subStyle, OptNone);
+                        GUILayout.Label($"<color=#E8C988>{funcDesc}</color>", _subStyle, OptNone);
                     }
                     GUILayout.EndVertical();
                     GUILayout.EndHorizontal();
@@ -317,11 +319,18 @@ namespace ValheimFlood.UI
 
             GUILayout.Space(4f);
             GUILayout.Label(
-                "<color=#9EA8B2>Weapons unlock for the full match. Consumables grant instant charges/items. Press [N] or [Esc] to close.</color>",
+                "<color=#D4C3A3>Weapons unlock for the full match. Consumables grant instant charges/items. Press [N] or [Esc] to close.</color>",
                 _subStyle,
                 OptNone);
 
             GUILayout.EndArea();
+
+            // Subtle 2px Hammered Gold top & bottom trim border
+            if (_goldTrimTex != null)
+            {
+                GUI.DrawTexture(new Rect(x, y, width, 2f), _goldTrimTex);
+                GUI.DrawTexture(new Rect(x, y + height - 2f, width, 2f), _goldTrimTex);
+            }
             }
             finally
             {
@@ -351,7 +360,7 @@ namespace ValheimFlood.UI
             FloodIconAtlas.DrawIcon(bpHdrIcon, FloodIconAtlas.KeyTabStarterBlueprints);
             GUILayout.Space(4f);
             GUILayout.Label(
-                "<color=#FFD466><b>STARTER RAFT BLUEPRINTS (1-Click Build in Your Dry-Dock Bay)</b></color>",
+                "<color=#FFD97D><b>VALHEIM SHIPWRIGHT &amp; SAIL-RAFT DOCKYARD</b></color>",
                 _bodyStyle,
                 OptNone);
             GUILayout.EndHorizontal();
@@ -361,6 +370,13 @@ namespace ValheimFlood.UI
                 ? FloodStateMachine.LocalTeamGold + FloodStateMachine.LocalPersonalGold
                 : FloodStateMachine.LocalPersonalGold;
             int currentRound = Math.Max(1, FloodStateMachine.CurrentRound);
+
+            // Subsection 1: 1-Click Sail-Raft Blueprints
+            GUILayout.Label(
+                "<color=#E8C988><b>1. 1-Click Sail-Raft Blueprints</b></color>  <color=#D4C3A3>(Launches onto a working Viking Sail &amp; Rudder on Flood Rise)</color>",
+                _subStyle,
+                OptNone);
+            GUILayout.Space(3f);
 
             IReadOnlyList<StarterRaftTemplate> templates = StarterRaftCatalog.ShopTemplates;
             for (int i = 0; i < templates.Count; i++)
@@ -374,7 +390,7 @@ namespace ValheimFlood.UI
                 bool roundLocked = currentRound < tpl.MinRound;
                 bool canAfford = spendableGold >= tpl.CostGold;
                 int pieceCount = tpl.Pieces != null ? tpl.Pieces.Count : 0;
-                string roundTag = tpl.MinRound > 1 ? $"  <color=#FFBE55>[Round {tpl.MinRound}+]</color>" : string.Empty;
+                string roundTag = tpl.MinRound > 1 ? $"  <color=#E8B064>[Round {tpl.MinRound}+]</color>" : string.Empty;
 
                 GUILayout.BeginHorizontal(_blueprintCardStyle, OptNone);
                 Rect tplIconRect = GUILayoutUtility.GetRect(36f, 36f, OptIcon36);
@@ -383,10 +399,10 @@ namespace ValheimFlood.UI
 
                 GUILayout.BeginVertical(OptNone);
                 GUILayout.Label(
-                    $"<b>{tpl.DisplayName}</b>  <color=#FFE066>{tpl.CostGold}g</color>{roundTag}  <size=11><color=#8CE8B0>({pieceCount} pieces)</color></size>",
+                    $"<b>{tpl.DisplayName}</b>  <color=#FFD97D>{tpl.CostGold}g</color>{roundTag}  <size=11><color=#94E89B>({pieceCount} pieces)</color></size>",
                     _bodyStyle,
                     OptNone);
-                GUILayout.Label($"<color=#C0CCD8>{tpl.Description}</color>", _subStyle, OptNone);
+                GUILayout.Label($"<color=#D4C3A3>{tpl.Description}</color>", _subStyle, OptNone);
                 GUILayout.EndVertical();
 
                 GUILayout.FlexibleSpace();
@@ -429,6 +445,166 @@ namespace ValheimFlood.UI
                 GUILayout.EndHorizontal();
                 GUILayout.Space(3f);
             }
+
+            // Subsection 2: Real Ship Hull Upgrades
+            GUILayout.Space(6f);
+            GUILayout.Label(
+                "<color=#E8C988><b>2. Real Ship Hull Upgrades</b></color>  <color=#D4C3A3>(Replaces your bay with an authentic drivable Valheim hull)</color>",
+                _subStyle,
+                OptNone);
+            GUILayout.Space(3f);
+
+            DrawShipwrightHullRow(
+                "Karve Hull",
+                "shipwright_hull:karve",
+                FloodShipwrightMath.GetShipwrightHullCost(FloodShipClass.Karve),
+                "Agile Viking coastal hull with working sail & rudder (1250 HP).",
+                FloodIconAtlas.KeyHudDrakkarHull,
+                spendableGold);
+
+            DrawShipwrightHullRow(
+                "Longship Hull",
+                "shipwright_hull:longship",
+                FloodShipwrightMath.GetShipwrightHullCost(FloodShipClass.Longship),
+                "Fast Viking longship with high gunwales & broadside deck (2000 HP).",
+                FloodIconAtlas.KeyHudDrakkarMast,
+                spendableGold);
+
+            DrawShipwrightHullRow(
+                "Drakkar Warship",
+                "shipwright_hull:drakkar",
+                FloodShipwrightMath.GetShipwrightHullCost(FloodShipClass.Drakkar),
+                "Heavy Ashlands flagship hull with commanding deck space (2850 HP).",
+                FloodIconAtlas.KeyModeDrakkarWars,
+                spendableGold);
+
+            // Subsection 3: Deck Hardpoint Mounts
+            GUILayout.Space(6f);
+            GUILayout.Label(
+                "<color=#E8C988><b>3. Deck Hardpoint Mounts</b></color>  <color=#D4C3A3>(Bolted directly onto your Sail-Raft or Warship deck)</color>",
+                _subStyle,
+                OptNone);
+            GUILayout.Space(3f);
+
+            DrawShipwrightMountRow(
+                "Shield Bulwarks",
+                "shipwright_mount:bulwark",
+                FloodShipwrightMath.GetShipwrightMountCost("bulwark"),
+                "Port & starboard armored timber bulwarks mounted to your vessel.",
+                FloodIconAtlas.KeyRaftDarkwoodWall,
+                spendableGold);
+
+            DrawShipwrightMountRow(
+                "Ballista Turret",
+                "shipwright_mount:turret",
+                FloodShipwrightMath.GetShipwrightMountCost("turret"),
+                "Pre-loaded deck auto-ballista bolted to your ship.",
+                FloodIconAtlas.KeyRaftTurret,
+                spendableGold);
+
+            DrawShipwrightMountRow(
+                "Dvergr Ward Dome",
+                "shipwright_mount:ward",
+                FloodShipwrightMath.GetShipwrightMountCost("ward"),
+                "Pre-fueled projectile shield dome anchored on deck.",
+                FloodIconAtlas.KeyRaftShieldGenerator,
+                spendableGold);
+
+            DrawShipwrightMountRow(
+                "Broadside Catapult",
+                "shipwright_mount:catapult",
+                FloodShipwrightMath.GetShipwrightMountCost("catapult"),
+                "Auto-reloading siege catapult mounted to your vessel!",
+                FloodIconAtlas.KeyTabSiege,
+                spendableGold);
+        }
+
+        private static void DrawShipwrightHullRow(
+            string displayName,
+            string requestId,
+            int costGold,
+            string description,
+            string iconKey,
+            int spendableGold)
+        {
+            bool canAfford = spendableGold >= costGold;
+
+            GUILayout.BeginHorizontal(_blueprintCardStyle, OptNone);
+            Rect iconRect = GUILayoutUtility.GetRect(36f, 36f, OptIcon36);
+            FloodIconAtlas.DrawIcon(iconRect, iconKey);
+            GUILayout.Space(8f);
+
+            GUILayout.BeginVertical(OptNone);
+            GUILayout.Label($"<b>{displayName}</b>  <color=#FFD97D>{costGold}g</color>  <size=11><color=#E8C988>[Ship Hull]</color></size>", _bodyStyle, OptNone);
+            GUILayout.Label($"<color=#D4C3A3>{description}</color>", _subStyle, OptNone);
+            GUILayout.EndVertical();
+
+            GUILayout.FlexibleSpace();
+
+            if (!canAfford)
+            {
+                if (GUILayout.Button($"NEED {costGold}g", _disabledButtonStyle, OptBuyButton))
+                {
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                    SetFeedback($"Need {costGold}g to upgrade to '{displayName}' (have {spendableGold}g).", false);
+                }
+            }
+            else
+            {
+                if (GUILayout.Button($"UPGRADE ({costGold}g)", _buyButtonStyle, OptBuyButton))
+                {
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
+                    FloodStateMachine.RequestStarterRaftClient(requestId, clearExisting: true);
+                    SetFeedback($"Commissioned '{displayName}' at the dockyard...", true);
+                }
+            }
+
+            GUILayout.EndHorizontal();
+            GUILayout.Space(3f);
+        }
+
+        private static void DrawShipwrightMountRow(
+            string displayName,
+            string requestId,
+            int costGold,
+            string description,
+            string iconKey,
+            int spendableGold)
+        {
+            bool canAfford = spendableGold >= costGold;
+
+            GUILayout.BeginHorizontal(_blueprintCardStyle, OptNone);
+            Rect iconRect = GUILayoutUtility.GetRect(36f, 36f, OptIcon36);
+            FloodIconAtlas.DrawIcon(iconRect, iconKey);
+            GUILayout.Space(8f);
+
+            GUILayout.BeginVertical(OptNone);
+            GUILayout.Label($"<b>{displayName}</b>  <color=#FFD97D>{costGold}g</color>  <size=11><color=#94E89B>[Deck Mount]</color></size>", _bodyStyle, OptNone);
+            GUILayout.Label($"<color=#D4C3A3>{description}</color>", _subStyle, OptNone);
+            GUILayout.EndVertical();
+
+            GUILayout.FlexibleSpace();
+
+            if (!canAfford)
+            {
+                if (GUILayout.Button($"NEED {costGold}g", _disabledButtonStyle, OptBuyButton))
+                {
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                    SetFeedback($"Need {costGold}g to mount '{displayName}' (have {spendableGold}g).", false);
+                }
+            }
+            else
+            {
+                if (GUILayout.Button($"MOUNT ({costGold}g)", _buyButtonStyle, OptBuyButton))
+                {
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
+                    FloodStateMachine.RequestStarterRaftClient(requestId, clearExisting: false);
+                    SetFeedback($"Mounting '{displayName}' onto your vessel...", true);
+                }
+            }
+
+            GUILayout.EndHorizontal();
+            GUILayout.Space(3f);
         }
 
         private static void DrawCategoryButton(string label, ShopCategoryFilter filter, string iconKey)
@@ -485,13 +661,13 @@ namespace ValheimFlood.UI
             GUILayout.Space(8f);
 
             GUILayout.BeginVertical(OptNone);
-            string typeTag = item.IsConsumable ? "<color=#66D9FF>Consumable</color>" : "<color=#FFD466>Match Unlock</color>";
+            string typeTag = item.IsConsumable ? "<color=#E8C988>Consumable</color>" : "<color=#FFD97D>Match Unlock</color>";
             GUILayout.Label($"<b>{item.DisplayName}</b>  <size=11>[{item.Category} • {typeTag}]</size>", _bodyStyle, OptNone);
 
             string ammoDetail = !string.IsNullOrEmpty(item.AmmoPrefab) && item.AmmoCount > 0
                 ? $"Includes {item.AmmoCount}x {item.AmmoPrefab}"
                 : (item.IsConsumable && item.AmmoCount > 0 ? $"Grants +{item.AmmoCount} charge(s)" : $"Prefab: {item.PrefabName}");
-            GUILayout.Label($"<color=#B4BDC6>{ammoDetail}</color>", _subStyle, OptNone);
+            GUILayout.Label($"<color=#D4C3A3>{ammoDetail}</color>", _subStyle, OptNone);
             GUILayout.EndVertical();
 
             GUILayout.FlexibleSpace();
@@ -555,16 +731,22 @@ namespace ValheimFlood.UI
                 return;
             }
 
-            _bgTex = MakeTex(new Color(0.07f, 0.09f, 0.12f, 0.95f));
-            _cardTex = MakeTex(new Color(0.12f, 0.15f, 0.19f, 0.88f));
-            _blueprintCardTex = MakeTex(new Color(0.11f, 0.18f, 0.22f, 0.92f));
-            _btnNormalTex = MakeTex(new Color(0.18f, 0.22f, 0.27f, 0.95f));
-            _btnHoverTex = MakeTex(new Color(0.25f, 0.30f, 0.36f, 0.98f));
-            _btnActiveTex = MakeTex(new Color(0.55f, 0.40f, 0.12f, 0.96f));
-            _btnBuyTex = MakeTex(new Color(0.16f, 0.48f, 0.24f, 0.96f));
-            _btnReplaceTex = MakeTex(new Color(0.54f, 0.34f, 0.12f, 0.96f));
-            _btnOwnedTex = MakeTex(new Color(0.14f, 0.30f, 0.34f, 0.90f));
-            _btnDisabledTex = MakeTex(new Color(0.20f, 0.20f, 0.22f, 0.82f));
+            // Weathered Valheim Dark Oak (#18100A / #22170F), Warm Oak Cards (#2C1E14), Shipwright Timber (#302216), Hammered Gold (#C89B3C / #FFD97D), Warm Parchment (#F2E4C6)
+            _bgTex = MakeTex(new Color(0.094f, 0.063f, 0.039f, 0.97f));            // #18100A
+            _cardTex = MakeTex(new Color(0.173f, 0.118f, 0.078f, 0.92f));          // #2C1E14
+            _blueprintCardTex = MakeTex(new Color(0.188f, 0.133f, 0.086f, 0.94f)); // #302216
+            _goldTrimTex = MakeTex(new Color(0.784f, 0.608f, 0.235f, 0.96f));      // #C89B3C
+            _btnNormalTex = MakeTex(new Color(0.220f, 0.153f, 0.102f, 0.96f));     // Warm Timber
+            _btnHoverTex = MakeTex(new Color(0.298f, 0.212f, 0.141f, 0.98f));      // Burnished Oak
+            _btnActiveTex = MakeTex(new Color(0.620f, 0.455f, 0.165f, 0.96f));     // Hammered Gold Accent
+            _btnBuyTex = MakeTex(new Color(0.180f, 0.420f, 0.210f, 0.96f));        // Deep Pine Green
+            _btnReplaceTex = MakeTex(new Color(0.560f, 0.365f, 0.130f, 0.96f));    // Warm Amber
+            _btnOwnedTex = MakeTex(new Color(0.200f, 0.280f, 0.180f, 0.92f));      // Moss Oak Owned
+            _btnDisabledTex = MakeTex(new Color(0.180f, 0.145f, 0.118f, 0.85f));   // Muted Aged Wood
+
+            Color warmParchment = new Color(0.949f, 0.894f, 0.776f, 1f);           // #F2E4C6
+            Color warmSub = new Color(0.831f, 0.765f, 0.639f, 1f);                 // #D4C3A3
+            Color hammeredGoldText = new Color(1.0f, 0.851f, 0.490f, 1f);          // #FFD97D
 
             _windowStyle = new GUIStyle(GUI.skin.box)
             {
@@ -591,7 +773,7 @@ namespace ValheimFlood.UI
                 fontSize = 18,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { textColor = Color.white }
+                normal = { textColor = hammeredGoldText }
             };
 
             _goldStyle = new GUIStyle(GUI.skin.label)
@@ -599,7 +781,7 @@ namespace ValheimFlood.UI
                 fontSize = 14,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { textColor = Color.white }
+                normal = { textColor = warmParchment }
             };
 
             _bodyStyle = new GUIStyle(GUI.skin.label)
@@ -607,7 +789,7 @@ namespace ValheimFlood.UI
                 fontSize = 13,
                 richText = true,
                 wordWrap = true,
-                normal = { textColor = Color.white }
+                normal = { textColor = warmParchment }
             };
 
             _subStyle = new GUIStyle(GUI.skin.label)
@@ -615,20 +797,20 @@ namespace ValheimFlood.UI
                 fontSize = 11,
                 richText = true,
                 wordWrap = true,
-                normal = { textColor = new Color(0.84f, 0.86f, 0.88f, 1f) }
+                normal = { textColor = warmSub }
             };
 
             _tabStyle = new GUIStyle(GUI.skin.button)
             {
                 fontSize = 12,
                 fontStyle = FontStyle.Bold,
-                normal = { background = _btnNormalTex, textColor = Color.white },
+                normal = { background = _btnNormalTex, textColor = warmParchment },
                 hover = { background = _btnHoverTex, textColor = Color.white }
             };
 
             _tabActiveStyle = new GUIStyle(_tabStyle)
             {
-                normal = { background = _btnActiveTex, textColor = new Color(1f, 0.94f, 0.72f, 1f) },
+                normal = { background = _btnActiveTex, textColor = new Color(1f, 0.96f, 0.80f, 1f) },
                 hover = { background = _btnActiveTex, textColor = Color.white }
             };
 
@@ -636,7 +818,7 @@ namespace ValheimFlood.UI
             {
                 fontSize = 12,
                 fontStyle = FontStyle.Bold,
-                normal = { background = _btnBuyTex, textColor = Color.white },
+                normal = { background = _btnBuyTex, textColor = warmParchment },
                 hover = { background = _btnActiveTex, textColor = Color.white }
             };
 
@@ -644,7 +826,7 @@ namespace ValheimFlood.UI
             {
                 fontSize = 11,
                 fontStyle = FontStyle.Bold,
-                normal = { background = _btnReplaceTex, textColor = Color.white },
+                normal = { background = _btnReplaceTex, textColor = warmParchment },
                 hover = { background = _btnActiveTex, textColor = Color.white }
             };
 
@@ -652,23 +834,23 @@ namespace ValheimFlood.UI
             {
                 fontSize = 12,
                 fontStyle = FontStyle.Bold,
-                normal = { background = _btnOwnedTex, textColor = new Color(0.68f, 0.95f, 0.82f, 1f) },
-                hover = { background = _btnOwnedTex, textColor = new Color(0.68f, 0.95f, 0.82f, 1f) }
+                normal = { background = _btnOwnedTex, textColor = new Color(0.76f, 0.95f, 0.72f, 1f) },
+                hover = { background = _btnOwnedTex, textColor = new Color(0.76f, 0.95f, 0.72f, 1f) }
             };
 
             _disabledButtonStyle = new GUIStyle(GUI.skin.button)
             {
                 fontSize = 12,
                 fontStyle = FontStyle.Bold,
-                normal = { background = _btnDisabledTex, textColor = new Color(0.60f, 0.60f, 0.62f, 1f) },
-                hover = { background = _btnDisabledTex, textColor = new Color(0.60f, 0.60f, 0.62f, 1f) }
+                normal = { background = _btnDisabledTex, textColor = new Color(0.58f, 0.52f, 0.45f, 1f) },
+                hover = { background = _btnDisabledTex, textColor = new Color(0.58f, 0.52f, 0.45f, 1f) }
             };
 
             _closeButtonStyle = new GUIStyle(GUI.skin.button)
             {
                 fontSize = 12,
                 fontStyle = FontStyle.Bold,
-                normal = { background = _btnNormalTex, textColor = Color.white },
+                normal = { background = _btnNormalTex, textColor = warmParchment },
                 hover = { background = _btnHoverTex, textColor = Color.white }
             };
 

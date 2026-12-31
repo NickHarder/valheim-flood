@@ -115,7 +115,7 @@ namespace ValheimFlood.Tests
         [Fact]
         public void OpenWorldCoastScoring_PrefersClosestValidWaterPocketNearHostShoreline()
         {
-            float[] clearBays = { 25f, 24f, 26f, 25.5f };
+            float[] clearBays = { 23.5f, 24.0f, 24.5f, 25.0f };
             float[] coastalSectors = { 34f, 33f, 32f, 21f, 18f, 19f };
 
             float nearScore = CoastalHarborMath.EvaluateOpenWorldCoastCandidate(
@@ -143,6 +143,26 @@ namespace ValheimFlood.Tests
             Assert.Equal(3, farLand);
             Assert.True(nearScore > farScore);
             Assert.True(float.IsNegativeInfinity(outOfRange));
+
+            // Primary 25.2m deep-water threshold rejects 26.0m shallow bay, while 27.0m fallback overload accepts it
+            float[] fallbackBays = { 25f, 24f, 26f, 25.5f };
+            float primaryRejected = CoastalHarborMath.EvaluateOpenWorldCoastCandidate(
+                distToAnchorMeters: 32f,
+                centerHeight: 24.5f,
+                bayHeights: fallbackBays,
+                sectorMaxHeights: coastalSectors,
+                out _);
+            float fallbackAccepted = CoastalHarborMath.EvaluateOpenWorldCoastCandidate(
+                distToAnchorMeters: 32f,
+                centerHeight: 24.5f,
+                bayHeights: fallbackBays,
+                sectorMaxHeights: coastalSectors,
+                CoastalHarborMath.HarborBayWaterFallbackMaxHeight,
+                out int fallbackLand);
+
+            Assert.True(float.IsNegativeInfinity(primaryRejected));
+            Assert.False(float.IsNegativeInfinity(fallbackAccepted));
+            Assert.Equal(3, fallbackLand);
         }
 
         // =================================================================

@@ -744,6 +744,11 @@ namespace ValheimFlood.Match
                 DynamicWaterController.TickServer(dt, _suddenTideOvertime);
                 FloodBasinManager.TickBuildBayClutterSweep();
 
+                if (DrakkarShipEngine.IsCoastalSailingActive)
+                {
+                    DrakkarShipEngine.TickCoastalSailingServer(dt, balance);
+                }
+
                 if (CurrentPhase == FloodPhase.FloodRise || CurrentPhase == FloodPhase.Fight)
                 {
                     _waterSyncAccum += dt;
@@ -923,6 +928,10 @@ namespace ValheimFlood.Match
             else if (IsMatchActive)
             {
                 FloodBasinManager.TickBuildBayClutterSweep();
+                if (DrakkarShipEngine.IsCoastalSailingActive)
+                {
+                    DrakkarShipEngine.TickClient(dt);
+                }
             }
 
             // Dynamic MusicMan & indoor sky-wind suppression
@@ -1283,7 +1292,7 @@ namespace ValheimFlood.Match
                 {
                     if (args.Length < 2)
                     {
-                        return $"Current ship class: {_configuredShipClass}. Options: drakkar | karve";
+                        return $"Current ship class: {_configuredShipClass}. Options: drakkar | longship | karve | raft";
                     }
 
                     FloodShipClass shipClass = ParseShipClass(args[1], _configuredShipClass);
@@ -1623,7 +1632,7 @@ namespace ValheimFlood.Match
         }
 
         /// <summary>
-        /// Track 3 Server-authoritative 1-click Starter Raft Blueprint spawner (`VF_StarterRaftReq`).
+        /// Track 3 Server-authoritative 1-click Starter Raft Blueprint &amp; Coastal Shipwright spawner (`VF_StarterRaftReq`).
         /// </summary>
         public static void HandleStarterRaftReqServer(long senderPeerId, string templateId, bool clearExisting)
         {
@@ -1633,7 +1642,22 @@ namespace ValheimFlood.Match
             }
 
             FloodBalanceData balance = FloodBalanceConfig.Current ?? new FloodBalanceData();
-            if (!balance.EnableStarterRaftBlueprints || CurrentPhase != FloodPhase.Build || IsOceanShipMode(CurrentMode))
+            if (CurrentPhase != FloodPhase.Build || IsOceanShipMode(CurrentMode))
+            {
+                return;
+            }
+
+            if (FloodShipwrightMath.TryParseShipwrightRequest(
+                    templateId,
+                    out bool isHullUpgrade,
+                    out FloodShipClass hullClass,
+                    out string mountId))
+            {
+                HandleShipwrightRequestServer(senderPeerId, isHullUpgrade, hullClass, mountId, clearExisting, balance);
+                return;
+            }
+
+            if (!balance.EnableStarterRaftBlueprints)
             {
                 return;
             }
@@ -1698,6 +1722,134 @@ namespace ValheimFlood.Match
                 FloodShopModal.SetFeedback($"Deployed {template.DisplayName} (-{template.CostGold}g)!", true);
                 FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
                 FloodSpatialAudioVfx.SpawnLocalEffect("sfx_build_hammer_wood", FloodBasinManager.GetBuildBayCenter(teamId), Quaternion.identity, 3.0f);
+            }
+        }
+
+        private static void HandleShipwrightRequestServer(
+            long senderPeerId,
+            bool isHullUpgrade,
+            FloodShipClass hullClass,
+            string mountId,
+            bool clearExisting,
+            FloodBalanceData balance)
+        {
+            string peerId = FloodRpcBus.ResolvePeerIdFromSender(senderPeerId);
+            int teamId = ResolveTeamForPeer(peerId);
+            if (teamId <= 0)
+            {
+                return;
+            }
+
+            bool isLocalPeer = !GUIManager.IsHeadless() && FloodPeerIdHelper.AreSamePeer(peerId, FloodRpcBus.ResolveLocalPeerId());
+            Vector3 bayCenter = FloodBasinManager.GetBuildBayCenter(teamId);
+            Vector3 harborCenter = FloodBasinManager.BasinOrigin;
+
+            if (isHullUpgrade)
+            {
+                if (clearExisting)
+                {
+                    ClearAndRefundTeamRaftServer(peerId, teamId);
+                }
+
+                int cost = DrakkarShipEngine.GetShipwrightHullCost(hullClass);
+                if (cost > 0 && !Economy.TrySpendForBuildPiece(peerId, teamId, cost, out string spendErr))
+                {
+                    BroadcastSingleEconomyServer(peerId);
+                    if (isLocalPeer)
+                    {
+                        FloodShopModal.SetFeedback(spendErr, false);
+                        FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                    }
+
+                    return;
+                }
+
+                bool spawned = DrakkarShipEngine.SpawnOrUpgradeCoastalShipwrightHullServer(
+                    teamId,
+                    hullClass,
+                    bayCenter,
+                    harborCenter,
+                    balance);
+
+                if (!spawned)
+                {
+                    if (cost > 0)
+                    {
+                        Economy.RefundBuildPiece(peerId, teamId, cost);
+                    }
+
+                    BroadcastSingleEconomyServer(peerId);
+                    if (isLocalPeer)
+                    {
+                        FloodShopModal.SetFeedback($"Failed to launch Shipwright {hullClass} hull.", false);
+                        FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                    }
+
+                    return;
+                }
+
+                BroadcastSingleEconomyServer(peerId);
+                FloodRpcBus.BroadcastBuoyancy(Graph.GetTeamSummary(teamId));
+
+                if (isLocalPeer)
+                {
+                    string msg = cost > 0
+                        ? $"Shipwright hull upgraded to {hullClass} (-{cost}g)!"
+                        : $"Launched Shipwright {hullClass}!";
+                    FloodShopModal.SetFeedback(msg, true);
+                    FloodHudOverlay.ShowToast(msg, 3.2f);
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
+                    FloodSpatialAudioVfx.SpawnLocalEffect("sfx_build_hammer_wood", bayCenter, Quaternion.identity, 3.0f);
+                }
+            }
+            else
+            {
+                int cost = DrakkarShipEngine.GetShipwrightMountCost(mountId);
+                if (cost <= 0)
+                {
+                    return;
+                }
+
+                if (!Economy.TrySpendForBuildPiece(peerId, teamId, cost, out string spendErr))
+                {
+                    if (isLocalPeer)
+                    {
+                        FloodShopModal.SetFeedback(spendErr, false);
+                        FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                    }
+
+                    return;
+                }
+
+                bool mounted = DrakkarShipEngine.AddCoastalShipwrightMountServer(
+                    teamId,
+                    mountId,
+                    bayCenter,
+                    harborCenter,
+                    balance);
+
+                if (!mounted)
+                {
+                    Economy.RefundBuildPiece(peerId, teamId, cost);
+                    BroadcastSingleEconomyServer(peerId);
+                    if (isLocalPeer)
+                    {
+                        FloodShopModal.SetFeedback($"Failed to mount Shipwright {mountId}.", false);
+                        FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
+                    }
+
+                    return;
+                }
+
+                BroadcastSingleEconomyServer(peerId);
+                if (isLocalPeer)
+                {
+                    string msg = $"Mounted Shipwright {mountId} (-{cost}g)!";
+                    FloodShopModal.SetFeedback(msg, true);
+                    FloodHudOverlay.ShowToast(msg, 3.0f);
+                    FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
+                    FloodSpatialAudioVfx.SpawnLocalEffect("sfx_build_hammer_wood", bayCenter, Quaternion.identity, 3.0f);
+                }
             }
         }
 
@@ -2573,9 +2725,11 @@ namespace ValheimFlood.Match
 
         private static void TransitionToFloodRiseServer(FloodBalanceData balance)
         {
+            bool coastalOcean = FloodBasinManager.IsCoastalOceanMode;
             bool deployedEmergencyRaft = false;
-            // Track 3: Automatic 80g Emergency Life-Raft Safety Net for empty teams before the flood rises!
-            if (balance.EnableAutoLifeRaftSafetyNet && !IsOceanShipMode(CurrentMode))
+            // Track 3: Automatic 80g Emergency Life-Raft Safety Net for empty teams in SkyBasinFallback mode.
+            // In CoastalOcean mode, empty teams receive a real sailing Valheim Raft via AttachCustomRaftToSailingChassisServer.
+            if (balance.EnableAutoLifeRaftSafetyNet && !IsOceanShipMode(CurrentMode) && !coastalOcean)
             {
                 deployedEmergencyRaft = DeployEmergencyLifeRaftsForEmptyTeamsServer() > 0;
             }
@@ -2583,16 +2737,53 @@ namespace ValheimFlood.Match
             FloodBuildAndShopService.IsFloodBuildActive = false;
             CurrentPhase = FloodPhase.FloodRise;
             _phaseElapsedSec = 0f;
-            bool coastalOcean = FloodBasinManager.IsCoastalOceanMode;
             PhaseRemainingSec = coastalOcean
                 ? Mathf.Clamp(balance.FloodRiseDurationSec, 2.5f, 5.0f)
                 : Mathf.Max(2f, balance.FloodRiseDurationSec);
 
             if (coastalOcean)
             {
-                // Drop wooden slipway cradles and smoothly launch surviving rafts from 32.2m down to 30.65m waves!
+                // Drop wooden dry-dock scaffolds and launch every active team onto a real sailing vessel or Raft chassis!
                 FloodBasinManager.DropDockScaffoldsServer();
-                DynamicWaterController.BeginCoastalSlipwayLaunchServer(Graph, RaftPieceZdosById);
+
+                var activeTeams = new HashSet<int>();
+                foreach (PlayerMatchState p in Economy.Players.Values)
+                {
+                    if (p != null && p.TeamId >= 1 && p.TeamId <= 4)
+                    {
+                        activeTeams.Add(p.TeamId);
+                    }
+                }
+
+                for (int t = 1; t <= 4; t++)
+                {
+                    if (Graph.GetTeamPieceCount(t) > 0 || DrakkarShipEngine.HasTeamShipwrightHull(t))
+                    {
+                        activeTeams.Add(t);
+                    }
+                }
+
+                if (activeTeams.Count == 0)
+                {
+                    activeTeams.Add(1);
+                }
+
+                Vector3 harborOrigin = FloodBasinManager.BasinOrigin;
+                foreach (int teamId in activeTeams)
+                {
+                    DrakkarShipEngine.AttachCustomRaftToSailingChassisServer(
+                        teamId,
+                        FloodBasinManager.GetBuildBayCenter(teamId),
+                        harborOrigin,
+                        Graph,
+                        RaftPieceZdosById,
+                        balance);
+                }
+
+                if (!DrakkarShipEngine.IsCoastalSailingActive)
+                {
+                    DynamicWaterController.BeginCoastalSlipwayLaunchServer(Graph, RaftPieceZdosById);
+                }
             }
 
             DynamicWaterController.BeginFloodRise(FloodBasinManager.FloodTargetWorldY, PhaseRemainingSec);
@@ -4187,6 +4378,11 @@ namespace ValheimFlood.Match
 
                 if (affectedTeam > 0)
                 {
+                    if (DrakkarShipEngine.IsCoastalSailingActive)
+                    {
+                        DrakkarShipEngine.NotifyCustomRaftPieceDestroyedServer(affectedTeam, pieceId, Graph);
+                    }
+
                     FloodRpcBus.BroadcastBuoyancy(Graph.GetTeamSummary(affectedTeam));
                 }
             }
@@ -4289,6 +4485,14 @@ namespace ValheimFlood.Match
         {
             if (CurrentPhase != FloodPhase.Fight)
             {
+                return;
+            }
+
+            if (!IsOceanShipMode(CurrentMode))
+            {
+                string sinkMsg = $"Team {victimTeamId}'s vessel sank into the deep!";
+                ShowLocalCenterMessage(sinkMsg);
+                BroadcastPhaseBannerServer("VESSEL SUNK!", sinkMsg, "#FF6E5E", 3.0f);
                 return;
             }
 
@@ -5651,6 +5855,11 @@ namespace ValheimFlood.Match
             }
 
             string clean = raw.Trim().ToLowerInvariant();
+            if (clean.Contains("raft"))
+            {
+                return FloodShipClass.Raft;
+            }
+
             if (clean.Contains("karve"))
             {
                 return FloodShipClass.Karve;
@@ -5659,6 +5868,11 @@ namespace ValheimFlood.Match
             if (clean.Contains("drakkar") || clean.Contains("ashlands") || clean.Contains("oceanarena"))
             {
                 return FloodShipClass.Drakkar;
+            }
+
+            if (clean.Contains("longship") || clean.Contains("vikingship"))
+            {
+                return FloodShipClass.Longship;
             }
 
             return fallback;

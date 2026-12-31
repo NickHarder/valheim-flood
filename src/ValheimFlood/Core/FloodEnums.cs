@@ -26,7 +26,9 @@ namespace ValheimFlood.Core
     public enum FloodShipClass
     {
         Drakkar = 0,
-        Karve = 1
+        Karve = 1,
+        Raft = 2,
+        Longship = 3
     }
 
     public enum FloodShipZone

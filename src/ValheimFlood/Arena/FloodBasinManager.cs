@@ -64,15 +64,62 @@ namespace ValheimFlood.Arena
         };
 
         private static GameObject _cornerLanternRoot;
-        private static readonly List<Material> CornerLanternFallbackMaterials = new List<Material>();
 
         private static GameObject _coastalHarborDressingRoot;
-        private static readonly List<Material> CoastalDressingFallbackMaterials = new List<Material>();
         private static bool _hasCoastalDressingOrigin;
         private static Vector3 _coastalDressingOrigin;
         private static bool _hasCachedShorelineOverlook;
         private static Vector3 _cachedShorelineOverlookPos;
         private static Quaternion _cachedShorelineOverlookRot = Quaternion.identity;
+
+        private static readonly string[] CornerLanternPrefabFallbacks =
+        {
+            "piece_brazier_standing01",
+            "piece_groundtorch_wood",
+            "piece_dvergr_lantern",
+            "piece_dvergr_wall_lantern"
+        };
+
+        private static readonly string[] TeamBayPrimaryBanners =
+        {
+            "piece_banner01",
+            "piece_banner04",
+            "piece_banner03",
+            "piece_banner02"
+        };
+
+        private static readonly string[] BannerFallbackChain =
+        {
+            "piece_banner01",
+            "piece_banner02",
+            "piece_banner03",
+            "piece_banner04",
+            "piece_groundtorch_wood",
+            "piece_brazier_standing01"
+        };
+
+        private static readonly string[] HarborMooringPrefabFallbacks =
+        {
+            "wood_pole_log_4",
+            "wood_pole2",
+            "wood_pole"
+        };
+
+        private static readonly string[] CampfirePrefabFallbacks =
+        {
+            "fire_pit",
+            "bonfire",
+            "piece_brazier_standing01",
+            "piece_groundtorch_wood"
+        };
+
+        private static readonly string[] BenchPrefabFallbacks =
+        {
+            "piece_bench01",
+            "wood_bench",
+            "piece_logbench",
+            "wood_beam"
+        };
 
         private static readonly Vector2[] HarborOuterPierCornerOffsetsXZ =
         {
@@ -469,6 +516,45 @@ namespace ValheimFlood.Arena
             return BuiltInBasinNames[0];
         }
 
+        private static GameObject ResolveFirstAvailablePrefab(ZNetScene netScene, string[] prefabNames, string preferredFirst = null)
+        {
+            if (netScene == null)
+            {
+                return null;
+            }
+
+            if (!string.IsNullOrEmpty(preferredFirst))
+            {
+                GameObject preferred = netScene.GetPrefab(preferredFirst);
+                if (preferred != null)
+                {
+                    return preferred;
+                }
+            }
+
+            if (prefabNames == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < prefabNames.Length; i++)
+            {
+                string name = prefabNames[i];
+                if (string.IsNullOrEmpty(name) || string.Equals(name, preferredFirst, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                GameObject prefab = netScene.GetPrefab(name);
+                if (prefab != null)
+                {
+                    return prefab;
+                }
+            }
+
+            return null;
+        }
+
         public static void SpawnBuildBayCornerLanterns(int activeTeamCount)
         {
             if (GUIManager.IsHeadless())
@@ -481,20 +567,16 @@ namespace ValheimFlood.Arena
             int bayCount = activeTeamCount <= 0 ? 4 : Mathf.Clamp(activeTeamCount, 1, 4);
             _cornerLanternRoot = new GameObject("ValheimFlood_BayCornerLanterns");
 
-            GameObject lanternPrefab = ZNetScene.instance != null
-                ? (ZNetScene.instance.GetPrefab("piece_dvergr_lantern") ?? ZNetScene.instance.GetPrefab("piece_dvergr_wall_lantern"))
-                : null;
+            ZNetScene netScene = ZNetScene.instance;
+            GameObject lanternPrefab = ResolveFirstAvailablePrefab(netScene, CornerLanternPrefabFallbacks);
 
             float halfExtent = BuildBayHalfExtent;
             float lanternY = BuildDeckWorldY + 0.25f;
+            float bannerY = BuildDeckWorldY + 1.85f;
 
-            GameObject stagingHolder = null;
-            if (lanternPrefab != null)
-            {
-                stagingHolder = new GameObject("ValheimFlood_LanternStaging");
-                stagingHolder.hideFlags = HideFlags.HideAndDontSave;
-                stagingHolder.SetActive(false);
-            }
+            GameObject stagingHolder = new GameObject("ValheimFlood_LanternStaging");
+            stagingHolder.hideFlags = HideFlags.HideAndDontSave;
+            stagingHolder.SetActive(false);
 
             try
             {
@@ -502,29 +584,60 @@ namespace ValheimFlood.Arena
                 for (int bay = 1; bay <= bayCount; bay++)
                 {
                     Vector3 bayCenter = GetBuildBayCenter(bay);
-                    Color teamColor = BuildBayTeamColors[(bay - 1) % BuildBayTeamColors.Length];
+                    int slot = (bay - 1) % BuildBayTeamColors.Length;
+                    Color teamColor = BuildBayTeamColors[slot];
+                    string preferredBanner = TeamBayPrimaryBanners[slot % TeamBayPrimaryBanners.Length];
+                    GameObject bannerPrefab = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, preferredBanner);
+                    GameObject effectiveLanternPrefab = lanternPrefab ?? bannerPrefab;
 
                     for (int sx = 0; sx < signs.Length; sx++)
                     {
                         for (int sz = 0; sz < signs.Length; sz++)
                         {
+                            int cornerIndex = sx * 2 + sz + 1;
                             Vector3 cornerPos = new Vector3(
                                 bayCenter.x + signs[sx] * halfExtent,
                                 lanternY,
                                 bayCenter.z + signs[sz] * halfExtent);
 
                             GameObject beacon = CreateCornerLanternVisual(
-                                lanternPrefab,
+                                effectiveLanternPrefab,
                                 stagingHolder,
                                 cornerPos,
                                 teamColor,
                                 bay,
-                                sx * 2 + sz + 1);
+                                cornerIndex);
 
                             if (beacon != null)
                             {
                                 beacon.transform.SetParent(_cornerLanternRoot.transform, true);
                                 beacon.SetActive(true);
+                            }
+
+                            if (bannerPrefab != null && bannerPrefab != effectiveLanternPrefab)
+                            {
+                                Vector3 toCenter = new Vector3(bayCenter.x - cornerPos.x, 0f, bayCenter.z - cornerPos.z);
+                                Quaternion faceCenter = toCenter.sqrMagnitude > 0.001f
+                                    ? Quaternion.LookRotation(toCenter.normalized, Vector3.up)
+                                    : Quaternion.identity;
+                                Vector3 outward = toCenter.sqrMagnitude > 0.001f ? -toCenter.normalized : Vector3.forward;
+                                Vector3 bannerPos = new Vector3(
+                                    cornerPos.x + outward.x * 0.45f,
+                                    bannerY,
+                                    cornerPos.z + outward.z * 0.45f);
+
+                                GameObject banner = InstantiateZeroZdoDecorativeVisual(
+                                    bannerPrefab,
+                                    stagingHolder.transform,
+                                    bannerPos,
+                                    faceCenter,
+                                    $"ValheimFlood_Bay{bay}_Banner_{cornerIndex}");
+
+                                if (banner != null)
+                                {
+                                    banner.transform.SetParent(_cornerLanternRoot.transform, true);
+                                    banner.SetActive(true);
+                                }
                             }
                         }
                     }
@@ -546,16 +659,6 @@ namespace ValheimFlood.Arena
                 UnityEngine.Object.Destroy(_cornerLanternRoot);
                 _cornerLanternRoot = null;
             }
-
-            for (int i = 0; i < CornerLanternFallbackMaterials.Count; i++)
-            {
-                if (CornerLanternFallbackMaterials[i] != null)
-                {
-                    UnityEngine.Object.Destroy(CornerLanternFallbackMaterials[i]);
-                }
-            }
-
-            CornerLanternFallbackMaterials.Clear();
         }
 
         /// <summary>
@@ -598,15 +701,9 @@ namespace ValheimFlood.Arena
                 ZNetScene netScene = ZNetScene.instance;
 
                 // 1. CoastalOcean outer pier corners: Norse mooring posts & fluttering Viking banner pennants
-                GameObject mooringPrefab = netScene != null
-                    ? (netScene.GetPrefab("wood_pole_log_4") ?? netScene.GetPrefab("wood_pole2") ?? netScene.GetPrefab("wood_pole"))
-                    : null;
-                GameObject bannerPrimary = netScene != null
-                    ? (netScene.GetPrefab("piece_banner01") ?? netScene.GetPrefab("piece_banner04") ?? netScene.GetPrefab("wood_pole"))
-                    : null;
-                GameObject bannerSecondary = netScene != null
-                    ? (netScene.GetPrefab("piece_banner04") ?? netScene.GetPrefab("piece_banner01") ?? netScene.GetPrefab("wood_pole"))
-                    : null;
+                GameObject mooringPrefab = ResolveFirstAvailablePrefab(netScene, HarborMooringPrefabFallbacks);
+                GameObject bannerPrimary = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, "piece_banner01");
+                GameObject bannerSecondary = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, "piece_banner04");
 
                 float mooringBaseY = BuildDeckWorldY - 1.2f;
                 float bannerBaseY = BuildDeckWorldY + 1.5f;
@@ -633,16 +730,6 @@ namespace ValheimFlood.Arena
                         faceHarbor,
                         $"ValheimFlood_HarborMooringPost_{i + 1}");
 
-                    if (post == null)
-                    {
-                        post = CreateFallbackTimberPost(
-                            $"ValheimFlood_HarborMooringPost_{i + 1}",
-                            postPos + Vector3.up * 1.5f,
-                            faceHarbor,
-                            new Vector3(0.32f, 3.6f, 0.32f),
-                            new Color(0.32f, 0.21f, 0.13f, 1f));
-                    }
-
                     if (post != null)
                     {
                         post.transform.SetParent(_coastalHarborDressingRoot.transform, true);
@@ -661,18 +748,6 @@ namespace ValheimFlood.Arena
                         bannerPos,
                         faceHarbor,
                         $"ValheimFlood_HarborBanner_{i + 1}");
-
-                    if (banner == null)
-                    {
-                        Color pennantColor = (i % 2 == 0)
-                            ? new Color(0.74f, 0.16f, 0.14f, 1f)
-                            : new Color(0.16f, 0.38f, 0.72f, 1f);
-                        banner = CreateFallbackBannerVisual(
-                            $"ValheimFlood_HarborBanner_{i + 1}",
-                            bannerPos,
-                            faceHarbor,
-                            pennantColor);
-                    }
 
                     if (banner != null)
                     {
@@ -713,15 +788,6 @@ namespace ValheimFlood.Arena
                 _coastalHarborDressingRoot = null;
             }
 
-            for (int i = 0; i < CoastalDressingFallbackMaterials.Count; i++)
-            {
-                if (CoastalDressingFallbackMaterials[i] != null)
-                {
-                    UnityEngine.Object.Destroy(CoastalDressingFallbackMaterials[i]);
-                }
-            }
-
-            CoastalDressingFallbackMaterials.Clear();
             _hasCoastalDressingOrigin = false;
             _coastalDressingOrigin = Vector3.zero;
             _hasCachedShorelineOverlook = false;
@@ -743,9 +809,7 @@ namespace ValheimFlood.Arena
             Vector3 firePos = perchPos + (forward * 1.9f) + (right * 1.35f);
             firePos.y = SampleShorelineGroundY(firePos.x, firePos.z, perchPos.y);
 
-            GameObject firePrefab = netScene != null
-                ? (netScene.GetPrefab("fire_pit") ?? netScene.GetPrefab("bonfire"))
-                : null;
+            GameObject firePrefab = ResolveFirstAvailablePrefab(netScene, CampfirePrefabFallbacks);
             GameObject campfire = InstantiateZeroZdoDecorativeVisual(
                 firePrefab,
                 stagingParent,
@@ -759,39 +823,25 @@ namespace ValheimFlood.Arena
             }
             else
             {
-                campfire = CreateFallbackCampfireVisual("ValheimFlood_OverlookCampfire", firePos);
+                campfire = new GameObject("ValheimFlood_OverlookCampfire");
+                campfire.transform.SetPositionAndRotation(firePos, lookRot);
             }
 
-            if (campfire != null)
-            {
-                EnsureWarmCampfirePointLight(campfire);
-                campfire.transform.SetParent(dressingRoot, true);
-                campfire.SetActive(true);
-            }
+            EnsureWarmCampfirePointLight(campfire);
+            campfire.transform.SetParent(dressingRoot, true);
+            campfire.SetActive(true);
 
             // Wooden Viking Mead Bench facing the harbor battle
             Vector3 benchPos = perchPos - (forward * 1.0f) - (right * 1.45f);
             benchPos.y = SampleShorelineGroundY(benchPos.x, benchPos.z, perchPos.y);
 
-            GameObject benchPrefab = netScene != null
-                ? (netScene.GetPrefab("piece_bench01") ?? netScene.GetPrefab("wood_bench") ?? netScene.GetPrefab("piece_logbench"))
-                : null;
+            GameObject benchPrefab = ResolveFirstAvailablePrefab(netScene, BenchPrefabFallbacks);
             GameObject bench = InstantiateZeroZdoDecorativeVisual(
                 benchPrefab,
                 stagingParent,
                 benchPos,
                 lookRot,
                 "ValheimFlood_OverlookMeadBench");
-
-            if (bench == null)
-            {
-                bench = CreateFallbackTimberPost(
-                    "ValheimFlood_OverlookMeadBench",
-                    benchPos + Vector3.up * 0.35f,
-                    lookRot,
-                    new Vector3(1.85f, 0.55f, 0.55f),
-                    new Color(0.42f, 0.27f, 0.14f, 1f));
-            }
 
             if (bench != null)
             {
@@ -803,24 +853,13 @@ namespace ValheimFlood.Arena
             Vector3 bannerPos = perchPos + (forward * 1.15f) - (right * 2.35f);
             bannerPos.y = SampleShorelineGroundY(bannerPos.x, bannerPos.z, perchPos.y) + 1.85f;
 
-            GameObject bannerPrefab = netScene != null
-                ? (netScene.GetPrefab("piece_banner01") ?? netScene.GetPrefab("piece_banner04") ?? netScene.GetPrefab("wood_pole"))
-                : null;
+            GameObject bannerPrefab = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, "piece_banner01");
             GameObject banner = InstantiateZeroZdoDecorativeVisual(
                 bannerPrefab,
                 stagingParent,
                 bannerPos,
                 lookRot,
                 "ValheimFlood_OverlookBanner");
-
-            if (banner == null)
-            {
-                banner = CreateFallbackBannerVisual(
-                    "ValheimFlood_OverlookBanner",
-                    bannerPos,
-                    lookRot,
-                    new Color(0.82f, 0.22f, 0.15f, 1f));
-            }
 
             if (banner != null)
             {
@@ -954,92 +993,6 @@ namespace ValheimFlood.Arena
             }
 
             return fallbackY;
-        }
-
-        private static GameObject CreateFallbackCampfireVisual(string name, Vector3 pos)
-        {
-            var root = new GameObject(name);
-            root.transform.position = pos;
-
-            GameObject embers = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            embers.name = "EmberCore";
-            embers.transform.SetParent(root.transform, false);
-            embers.transform.localPosition = new Vector3(0f, 0.18f, 0f);
-            embers.transform.localScale = new Vector3(1.1f, 0.25f, 1.1f);
-            DestroyComponentsImmediate<Collider>(embers);
-            ApplyFallbackDressingMaterial(embers, new Color(0.95f, 0.42f, 0.12f, 1f), emissive: true);
-
-            return root;
-        }
-
-        private static GameObject CreateFallbackTimberPost(
-            string name,
-            Vector3 pos,
-            Quaternion rot,
-            Vector3 scale,
-            Color color)
-        {
-            GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            go.name = name;
-            go.transform.SetPositionAndRotation(pos, rot);
-            go.transform.localScale = scale;
-            DestroyComponentsImmediate<Collider>(go);
-            ApplyFallbackDressingMaterial(go, color, emissive: false);
-            return go;
-        }
-
-        private static GameObject CreateFallbackBannerVisual(
-            string name,
-            Vector3 pos,
-            Quaternion rot,
-            Color clothColor)
-        {
-            var root = new GameObject(name);
-            root.transform.SetPositionAndRotation(pos, rot);
-
-            GameObject pole = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            pole.name = "BannerPole";
-            pole.transform.SetParent(root.transform, false);
-            pole.transform.localPosition = Vector3.zero;
-            pole.transform.localScale = new Vector3(0.12f, 1.85f, 0.12f);
-            DestroyComponentsImmediate<Collider>(pole);
-            ApplyFallbackDressingMaterial(pole, new Color(0.35f, 0.22f, 0.12f, 1f), emissive: false);
-
-            GameObject cloth = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            cloth.name = "BannerPennant";
-            cloth.transform.SetParent(root.transform, false);
-            cloth.transform.localPosition = new Vector3(0f, 0.55f, 0.25f);
-            cloth.transform.localScale = new Vector3(0.75f, 1.45f, 0.06f);
-            DestroyComponentsImmediate<Collider>(cloth);
-            ApplyFallbackDressingMaterial(cloth, clothColor, emissive: false);
-
-            return root;
-        }
-
-        private static void ApplyFallbackDressingMaterial(GameObject target, Color color, bool emissive)
-        {
-            Renderer renderer = target != null ? target.GetComponent<Renderer>() : null;
-            if (renderer == null)
-            {
-                return;
-            }
-
-            Shader shader = Shader.Find("Standard") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
-            if (shader == null)
-            {
-                return;
-            }
-
-            var mat = new Material(shader);
-            mat.color = color;
-            if (emissive && mat.HasProperty("_EmissionColor"))
-            {
-                mat.EnableKeyword("_EMISSION");
-                mat.SetColor("_EmissionColor", color * 1.6f);
-            }
-
-            renderer.sharedMaterial = mat;
-            CoastalDressingFallbackMaterials.Add(mat);
         }
 
         public static bool SpawnBasinServer(string basinName)
@@ -1569,67 +1522,34 @@ namespace ValheimFlood.Arena
             int bayIndex,
             int cornerIndex)
         {
-            GameObject beacon = null;
-
             if (lanternPrefab != null && stagingHolder != null)
             {
-                bool prevForceDisable = ZNetView.m_forceDisableInit;
-                ZNetView.m_forceDisableInit = true;
-                try
-                {
-                    beacon = UnityEngine.Object.Instantiate(lanternPrefab, cornerPos, Quaternion.identity, stagingHolder.transform);
-                }
-                finally
-                {
-                    ZNetView.m_forceDisableInit = prevForceDisable;
-                }
+                GameObject beacon = InstantiateZeroZdoDecorativeVisual(
+                    lanternPrefab,
+                    stagingHolder.transform,
+                    cornerPos,
+                    Quaternion.identity,
+                    $"ValheimFlood_Bay{bayIndex}_Lantern_{cornerIndex}");
 
                 if (beacon != null)
                 {
-                    beacon.name = $"ValheimFlood_Bay{bayIndex}_Lantern_{cornerIndex}";
+                    ActivateCampfireFlameVisuals(beacon);
                     StripVisualLanternComponents(beacon);
                     TintLanternVisual(beacon, teamColor);
                     return beacon;
                 }
             }
 
-            beacon = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            beacon.name = $"ValheimFlood_Bay{bayIndex}_Beacon_{cornerIndex}";
-            beacon.transform.position = cornerPos + Vector3.up * 0.5f;
-            beacon.transform.localScale = new Vector3(0.45f, 1.15f, 0.45f);
+            var lightBeacon = new GameObject($"ValheimFlood_Bay{bayIndex}_Beacon_{cornerIndex}");
+            lightBeacon.transform.position = cornerPos + Vector3.up * 0.85f;
 
-            Collider col = beacon.GetComponent<Collider>();
-            if (col != null)
-            {
-                UnityEngine.Object.Destroy(col);
-            }
-
-            Renderer renderer = beacon.GetComponent<Renderer>();
-            if (renderer != null)
-            {
-                Shader shader = Shader.Find("Standard") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
-                if (shader != null)
-                {
-                    var mat = new Material(shader);
-                    mat.color = teamColor;
-                    if (mat.HasProperty("_EmissionColor"))
-                    {
-                        mat.EnableKeyword("_EMISSION");
-                        mat.SetColor("_EmissionColor", teamColor * 1.4f);
-                    }
-
-                    renderer.sharedMaterial = mat;
-                    CornerLanternFallbackMaterials.Add(mat);
-                }
-            }
-
-            Light fallbackLight = beacon.AddComponent<Light>();
+            Light fallbackLight = lightBeacon.AddComponent<Light>();
             fallbackLight.type = LightType.Point;
             fallbackLight.color = teamColor;
             fallbackLight.range = 6.5f;
             fallbackLight.intensity = 1.6f;
 
-            return beacon;
+            return lightBeacon;
         }
 
         private static void StripVisualLanternComponents(GameObject root)

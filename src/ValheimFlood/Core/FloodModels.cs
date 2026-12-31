@@ -139,12 +139,17 @@ namespace ValheimFlood.Core
 
         public static ShipZoneState CreateDefault(int teamId, FloodShipClass shipClass)
         {
-            if (shipClass == FloodShipClass.Karve)
+            switch (shipClass)
             {
-                return Create(teamId, shipClass, 1200f, 350f, 250f, 150f, 0.40f);
+                case FloodShipClass.Raft:
+                    return Create(teamId, FloodShipClass.Raft, 650f, 200f, 180f, 120f, 0.40f);
+                case FloodShipClass.Karve:
+                    return Create(teamId, FloodShipClass.Karve, 1200f, 350f, 250f, 150f, 0.40f);
+                case FloodShipClass.Longship:
+                    return Create(teamId, FloodShipClass.Longship, 2000f, 480f, 360f, 175f, 0.40f);
+                default:
+                    return Create(teamId, FloodShipClass.Drakkar, 2500f, 600f, 450f, 200f, 0.40f);
             }
-
-            return Create(teamId, FloodShipClass.Drakkar, 2500f, 600f, 450f, 200f, 0.40f);
         }
 
         /// <summary>
@@ -925,7 +930,8 @@ namespace ValheimFlood.Core
         public const float HarborScanMaxX = -2200f;
         public const float HarborScanMinZ = 2200f;
         public const float HarborScanMaxZ = 5800f;
-        public const float HarborBayWaterMaxHeight = 28.8f;
+        public const float HarborBayWaterMaxHeight = 25.2f;
+        public const float HarborBayWaterFallbackMaxHeight = 27.0f;
         public const float HarborShorelineMinHeight = 31.5f;
         public const float HarborShorelineMinRadius = 45f;
         public const float HarborShorelineMaxRadius = 130f;
@@ -1006,7 +1012,7 @@ namespace ValheimFlood.Core
         /// <summary>
         /// Scores a Coastal Harbor candidate in Flood's NW quadrant.
         /// Returns float.NegativeInfinity if center or any of the 4 build-bay centers (±22, ±22)
-        /// fail the real-ocean water clearance check (&lt; 28.8m).
+        /// fail the deep-water clearance check (&lt; HarborBayWaterMaxHeight = 25.2m, >= 4.8m water depth).
         /// </summary>
         public static float EvaluateCoastalHarborCandidate(
             float centerHeight,
@@ -1018,11 +1024,36 @@ namespace ValheimFlood.Core
             out int landSectorCount,
             out int matchingBiomeSectors)
         {
+            return EvaluateCoastalHarborCandidate(
+                centerHeight,
+                bayHeights,
+                sectorMaxHeights,
+                sectorBiomes,
+                basinName,
+                HarborBayWaterMaxHeight,
+                out isPrimaryCove,
+                out landSectorCount,
+                out matchingBiomeSectors);
+        }
+
+        public static float EvaluateCoastalHarborCandidate(
+            float centerHeight,
+            IReadOnlyList<float> bayHeights,
+            IReadOnlyList<float> sectorMaxHeights,
+            IReadOnlyList<CoastalBiomeKind> sectorBiomes,
+            string basinName,
+            float maxBayWaterHeight,
+            out bool isPrimaryCove,
+            out int landSectorCount,
+            out int matchingBiomeSectors)
+        {
             isPrimaryCove = false;
             landSectorCount = 0;
             matchingBiomeSectors = 0;
 
-            if (!IsFinite(centerHeight) || centerHeight >= HarborBayWaterMaxHeight)
+            float waterCap = IsFinite(maxBayWaterHeight) ? maxBayWaterHeight : HarborBayWaterMaxHeight;
+
+            if (!IsFinite(centerHeight) || centerHeight >= waterCap)
             {
                 return float.NegativeInfinity;
             }
@@ -1036,7 +1067,7 @@ namespace ValheimFlood.Core
             for (int i = 0; i < 4; i++)
             {
                 float bh = bayHeights[i];
-                if (!IsFinite(bh) || bh >= HarborBayWaterMaxHeight)
+                if (!IsFinite(bh) || bh >= waterCap)
                 {
                     return float.NegativeInfinity;
                 }
@@ -1095,7 +1126,7 @@ namespace ValheimFlood.Core
 
         /// <summary>
         /// Scores an OpenWorldCoast candidate within 0..160m of the host player's beach or dock.
-        /// Prefers the closest valid water pocket where all 4 build bays clear &lt; 28.8m while staying hugged to land.
+        /// Prefers the closest valid deep-water pocket where all 4 build bays clear &lt; 25.2m while staying hugged to land.
         /// </summary>
         public static float EvaluateOpenWorldCoastCandidate(
             float distToAnchorMeters,
@@ -1104,14 +1135,32 @@ namespace ValheimFlood.Core
             IReadOnlyList<float> sectorMaxHeights,
             out int landSectorCount)
         {
+            return EvaluateOpenWorldCoastCandidate(
+                distToAnchorMeters,
+                centerHeight,
+                bayHeights,
+                sectorMaxHeights,
+                HarborBayWaterMaxHeight,
+                out landSectorCount);
+        }
+
+        public static float EvaluateOpenWorldCoastCandidate(
+            float distToAnchorMeters,
+            float centerHeight,
+            IReadOnlyList<float> bayHeights,
+            IReadOnlyList<float> sectorMaxHeights,
+            float maxBayWaterHeight,
+            out int landSectorCount)
+        {
             landSectorCount = 0;
+            float waterCap = IsFinite(maxBayWaterHeight) ? maxBayWaterHeight : HarborBayWaterMaxHeight;
 
             if (!IsFinite(distToAnchorMeters) || distToAnchorMeters < 0f || distToAnchorMeters > OpenWorldCoastMaxRadius + 0.01f)
             {
                 return float.NegativeInfinity;
             }
 
-            if (!IsFinite(centerHeight) || centerHeight >= HarborBayWaterMaxHeight || bayHeights == null || bayHeights.Count < 4)
+            if (!IsFinite(centerHeight) || centerHeight >= waterCap || bayHeights == null || bayHeights.Count < 4)
             {
                 return float.NegativeInfinity;
             }
@@ -1119,7 +1168,7 @@ namespace ValheimFlood.Core
             for (int i = 0; i < 4; i++)
             {
                 float bh = bayHeights[i];
-                if (!IsFinite(bh) || bh >= HarborBayWaterMaxHeight)
+                if (!IsFinite(bh) || bh >= waterCap)
                 {
                     return float.NegativeInfinity;
                 }
@@ -1460,11 +1509,148 @@ namespace ValheimFlood.Core
     }
 
     /// <summary>
+    /// Pure-C# Shipwright pricing, request parsing, and custom Hammer raft anchor offset helpers
+    /// shared between DrakkarShipEngine, FloodStateMachine, FloodShopModal, FloodBotController,
+    /// and net8.0 xUnit tests.
+    /// </summary>
+    public static class FloodShipwrightMath
+    {
+        public const float CustomRaftBaseLiftY = 0.35f;
+
+        public const string HullPrefix = "shipwright_hull:";
+        public const string MountPrefix = "shipwright_mount:";
+
+        public static int GetShipwrightHullCost(FloodShipClass shipClass)
+        {
+            switch (shipClass)
+            {
+                case FloodShipClass.Karve:
+                    return 180;
+                case FloodShipClass.Longship:
+                    return 340;
+                case FloodShipClass.Drakkar:
+                    return 520;
+                case FloodShipClass.Raft:
+                default:
+                    return 0;
+            }
+        }
+
+        public static int GetShipwrightMountCost(string mountId)
+        {
+            string normalized = NormalizeMountId(mountId);
+            switch (normalized)
+            {
+                case "bulwark":
+                    return 120;
+                case "turret":
+                    return 220;
+                case "ward":
+                    return 240;
+                case "catapult":
+                    return 280;
+                default:
+                    return 0;
+            }
+        }
+
+        public static string NormalizeMountId(string rawMountId)
+        {
+            if (string.IsNullOrWhiteSpace(rawMountId))
+            {
+                return string.Empty;
+            }
+
+            string clean = rawMountId.Trim();
+            if (clean.StartsWith(MountPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                clean = clean.Substring(MountPrefix.Length).Trim();
+            }
+
+            return clean.ToLowerInvariant();
+        }
+
+        public static bool TryParseShipwrightRequest(
+            string rawTemplateId,
+            out bool isHullUpgrade,
+            out FloodShipClass hullClass,
+            out string mountId)
+        {
+            isHullUpgrade = false;
+            hullClass = FloodShipClass.Raft;
+            mountId = string.Empty;
+
+            if (string.IsNullOrWhiteSpace(rawTemplateId))
+            {
+                return false;
+            }
+
+            string trimmed = rawTemplateId.Trim();
+            if (trimmed.StartsWith(HullPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string key = trimmed.Substring(HullPrefix.Length).Trim().ToLowerInvariant();
+                switch (key)
+                {
+                    case "raft":
+                        isHullUpgrade = true;
+                        hullClass = FloodShipClass.Raft;
+                        return true;
+                    case "karve":
+                        isHullUpgrade = true;
+                        hullClass = FloodShipClass.Karve;
+                        return true;
+                    case "longship":
+                        isHullUpgrade = true;
+                        hullClass = FloodShipClass.Longship;
+                        return true;
+                    case "drakkar":
+                        isHullUpgrade = true;
+                        hullClass = FloodShipClass.Drakkar;
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+
+            if (trimmed.StartsWith(MountPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string key = trimmed.Substring(MountPrefix.Length).Trim().ToLowerInvariant();
+                if (GetShipwrightMountCost(key) > 0)
+                {
+                    isHullUpgrade = false;
+                    mountId = key;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static void ComputeCustomRaftLocalAnchorOffset(
+            float pieceX,
+            float pieceY,
+            float pieceZ,
+            float centroidX,
+            float centroidZ,
+            float minPieceY,
+            out float localX,
+            out float localY,
+            out float localZ)
+        {
+            localX = pieceX - centroidX;
+            localY = (pieceY - minPieceY) + CustomRaftBaseLiftY;
+            localZ = pieceZ - centroidZ;
+        }
+    }
+
+    /// <summary>
     /// Pure-C# newcomer mode &amp; phase objective clarity formatter for the HUD overlay.
     /// Returns a crisp 1-line role, objective, and primary-key cue for every FloodGameMode &amp; FloodPhase.
     /// </summary>
     public static class FloodHudObjectiveHelper
     {
+        public static float ComputeUtilityBarY(float viewportHeight) => viewportHeight - 92f;
+
         public static string FormatPhaseObjectiveCue(FloodGameMode mode, FloodPhase phase)
         {
             switch (mode)
