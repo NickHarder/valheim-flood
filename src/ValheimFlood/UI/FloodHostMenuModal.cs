@@ -56,7 +56,7 @@ namespace ValheimFlood.UI
             "PlainsFulingLagoon"
         };
         private static readonly string HostTitleText =
-            $"<color=#FFD97D><b>VALHEIM FLOOD v{FloodConstants.PluginVersion} — HOST CONTROL PANEL</b></color>  <size=12><color=#D4C3A3>[F7]</color></size>";
+            $"<color=#FFE082><b>VALHEIM FLOOD v{FloodConstants.PluginVersion} — HOST CONTROL PANEL</b></color>  <size=12><color=#EADBC0>[F7]</color></size>";
 
         private static bool _isOpen;
         private static bool _isBlockingInput;
@@ -99,7 +99,7 @@ namespace ValheimFlood.UI
         private static string _cachedCoastPlacementMode = string.Empty;
         private static string _cachedCoastReadinessRichText = string.Empty;
 
-        // Cached IMGUI resources (Weathered Dark-Oak & Hammered Gold)
+        // Cached IMGUI resources (High-Contrast Obsidian-Oak & Bright Gold)
         private static bool _stylesReady;
         private static Texture2D _bgTex;
         private static Texture2D _sectionTex;
@@ -107,9 +107,14 @@ namespace ValheimFlood.UI
         private static Texture2D _btnNormalTex;
         private static Texture2D _btnHoverTex;
         private static Texture2D _btnSelectedTex;
+        private static Texture2D _btnSelectedHoverTex;
         private static Texture2D _btnStartTex;
+        private static Texture2D _btnStartHoverTex;
         private static Texture2D _btnSkipTex;
+        private static Texture2D _btnSkipHoverTex;
         private static Texture2D _btnStopTex;
+        private static Texture2D _btnStopHoverTex;
+        private static Texture2D _btnDisabledTex;
         private static Texture2D _mutexOkTex;
         private static Texture2D _mutexActiveTex;
         private static Texture2D _mutexWarnTex;
@@ -126,6 +131,7 @@ namespace ValheimFlood.UI
         private static GUIStyle _btnStartStyle;
         private static GUIStyle _btnSkipStyle;
         private static GUIStyle _btnStopStyle;
+        private static GUIStyle _btnDisabledStyle;
         private static GUIStyle _mutexOkStyle;
         private static GUIStyle _mutexActiveStyle;
         private static GUIStyle _mutexWarnStyle;
@@ -224,9 +230,14 @@ namespace ValheimFlood.UI
             DestroyTex(ref _btnNormalTex);
             DestroyTex(ref _btnHoverTex);
             DestroyTex(ref _btnSelectedTex);
+            DestroyTex(ref _btnSelectedHoverTex);
             DestroyTex(ref _btnStartTex);
+            DestroyTex(ref _btnStartHoverTex);
             DestroyTex(ref _btnSkipTex);
+            DestroyTex(ref _btnSkipHoverTex);
             DestroyTex(ref _btnStopTex);
+            DestroyTex(ref _btnStopHoverTex);
+            DestroyTex(ref _btnDisabledTex);
             DestroyTex(ref _mutexOkTex);
             DestroyTex(ref _mutexActiveTex);
             DestroyTex(ref _mutexWarnTex);
@@ -290,7 +301,7 @@ namespace ValheimFlood.UI
 
             // Section 1: Mode Picker (5 Modes including RagnarokArmada Co-op)
             GUILayout.BeginVertical(_sectionStyle, OptNone);
-            GUILayout.Label("<color=#FFD97D><b>1. GAME MODE</b></color>", _headerStyle, OptNone);
+            GUILayout.Label("<color=#FFE082><b>1. GAME MODE</b></color>", _headerStyle, OptNone);
             GUILayout.Space(4f);
             GUILayout.BeginHorizontal(OptNone);
             DrawModeButton("Classic Flood", FloodGameMode.ClassicFlood);
@@ -313,8 +324,8 @@ namespace ValheimFlood.UI
             if (isWarshipMode)
             {
                 string shipHeader = _selectedMode == FloodGameMode.RagnarokArmada
-                    ? "<color=#FFD97D><b>2. CO-OP FLAGSHIP CLASS — SCENIC COASTAL FJORDS &amp; DEEP OCEAN (5-Wave Ragnarok Armada)</b></color>"
-                    : "<color=#FFD97D><b>2. WARSHIP CLASS — SCENIC COASTAL FJORDS &amp; DEEP OCEAN</b></color>";
+                    ? "<color=#FFE082><b>2. CO-OP FLAGSHIP CLASS — SCENIC COASTAL FJORDS &amp; DEEP OCEAN (5-Wave Ragnarok Armada)</b></color>"
+                    : "<color=#FFE082><b>2. WARSHIP CLASS — SCENIC COASTAL FJORDS &amp; DEEP OCEAN</b></color>";
                 GUILayout.Label(shipHeader, _headerStyle, OptNone);
                 GUILayout.Space(4f);
                 GUILayout.BeginHorizontal(OptNone);
@@ -342,7 +353,7 @@ namespace ValheimFlood.UI
                 GUILayout.BeginHorizontal(OptNone);
                 bool prevPlayHereEnabled = GUI.enabled;
                 GUI.enabled = !otherModActive;
-                if (GUILayout.Button("Play Right Here (Nearby Coast)", _btnStartStyle, OptCoastActionButton))
+                if (GUILayout.Button("Play Right Here (Nearby Coast)", otherModActive ? _btnDisabledStyle : _btnStartStyle, OptCoastActionButton))
                 {
                     FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                     Vector3 localPos = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
@@ -382,7 +393,7 @@ namespace ValheimFlood.UI
 
             // AI Bot Count Stepper (0..3)
             GUILayout.BeginHorizontal(OptNone);
-            GUILayout.Label("<color=#F2E4C6><b>Practice AI Rival Bots (0–3):</b></color>", _bodyStyle, OptWidth220);
+            GUILayout.Label("<color=#FFFDF7><b>Practice AI Rival Bots (0–3):</b></color>", _bodyStyle, OptWidth220);
             if (GUILayout.Button("-", _btnStyle, OptStepBtn26))
             {
                 FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
@@ -397,7 +408,7 @@ namespace ValheimFlood.UI
                 DispatchHostCommand("bots", _selectedBotCount.ToString(), string.Empty);
             }
             GUILayout.FlexibleSpace();
-            GUILayout.Label("<color=#D4C3A3>Used in Practice Dockyard &amp; Solo Drakkar drills</color>", _subStyle, OptNone);
+            GUILayout.Label("<color=#EADBC0>Used in Practice Dockyard &amp; Solo Drakkar drills</color>", _subStyle, OptNone);
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
 
@@ -405,7 +416,7 @@ namespace ValheimFlood.UI
 
             // Section 3: Balance Profile Selector
             GUILayout.BeginVertical(_sectionStyle, OptNone);
-            GUILayout.Label("<color=#FFD97D><b>3. BALANCE PROFILES</b></color>", _headerStyle, OptNone);
+            GUILayout.Label("<color=#FFE082><b>3. BALANCE PROFILES</b></color>", _headerStyle, OptNone);
             GUILayout.Space(4f);
 
             if (_profiles.Count == 0)
@@ -466,7 +477,7 @@ namespace ValheimFlood.UI
             // Section 4: Live Balance Steppers
             FloodBalanceData bal = FloodBalanceConfig.Current ?? new FloodBalanceData();
             GUILayout.BeginVertical(_sectionStyle, OptNone);
-            GUILayout.Label("<color=#FFD97D><b>4. LIVE BALANCE TUNING</b></color>", _headerStyle, OptNone);
+            GUILayout.Label("<color=#FFE082><b>4. LIVE BALANCE TUNING</b></color>", _headerStyle, OptNone);
             GUILayout.Space(4f);
 
             DrawBalanceFloatStepper(
@@ -520,7 +531,7 @@ namespace ValheimFlood.UI
             GUILayout.BeginHorizontal(OptNone);
 
             GUI.enabled = !otherModActive;
-            if (GUILayout.Button("START MATCH", _btnStartStyle, OptFooterAction))
+            if (GUILayout.Button("START MATCH", otherModActive ? _btnDisabledStyle : _btnStartStyle, OptFooterAction))
             {
                 FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 string arenaOrShip = isWarshipMode
@@ -547,17 +558,19 @@ namespace ValheimFlood.UI
 
             GUILayout.Space(4f);
             GUILayout.Label(
-                "<color=#D4C3A3>Hotkeys: [F7] Host Menu  |  [N] Shipwright &amp; Armory  |  [O] Standings  |  [P] Basalt Bomb / Plank Repair  |  Chat: /flood</color>",
+                "<color=#EADBC0>Hotkeys: [F7] Host Menu  |  [N] Shipwright &amp; Armory  |  [O] Standings  |  [P] Basalt Bomb / Plank Repair  |  Chat: /flood</color>",
                 _subStyle,
                 OptNone);
 
             GUILayout.EndArea();
 
-            // Subtle 2px Hammered Gold top & bottom trim border
+            // Crisp 2px Bright Gold (#FFE082) full outer border around the modal perimeter
             if (_goldTrimTex != null)
             {
                 GUI.DrawTexture(new Rect(x, y, width, 2f), _goldTrimTex);
                 GUI.DrawTexture(new Rect(x, y + height - 2f, width, 2f), _goldTrimTex);
+                GUI.DrawTexture(new Rect(x, y, 2f, height), _goldTrimTex);
+                GUI.DrawTexture(new Rect(x + width - 2f, y, 2f, height), _goldTrimTex);
             }
             }
             finally
@@ -635,7 +648,7 @@ namespace ValheimFlood.UI
                     _cachedHasNearbyCoast,
                     _cachedNearestCoastDistMeters,
                     effectivePlacement);
-                string hex = _cachedHasNearbyCoast ? "#C8F5B0" : "#F2E4C6";
+                string hex = _cachedHasNearbyCoast ? "#C8F5B0" : "#FFFDF7";
                 _cachedCoastReadinessRichText = $"<color={hex}><b>{line}</b></color>";
             }
         }
@@ -667,15 +680,15 @@ namespace ValheimFlood.UI
         {
             if (string.Equals(placementMode, "OpenWorldCoast", StringComparison.OrdinalIgnoreCase))
             {
-                return "<color=#FFD97D><b>2. COASTAL OCEAN HARBORS &amp; SCENIC FJORDS (OpenWorldCoast: Nearby Shoreline) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>";
+                return "<color=#FFE082><b>2. COASTAL OCEAN HARBORS &amp; SCENIC FJORDS (OpenWorldCoast: Nearby Shoreline) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>";
             }
 
             if (string.Equals(placementMode, "SkyBasinFallback", StringComparison.OrdinalIgnoreCase))
             {
-                return "<color=#FFD97D><b>2. COASTAL OCEAN HARBORS &amp; SCENIC FJORDS (SkyBasinFallback Y=5600m) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>";
+                return "<color=#FFE082><b>2. COASTAL OCEAN HARBORS &amp; SCENIC FJORDS (SkyBasinFallback Y=5600m) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>";
             }
 
-            return "<color=#FFD97D><b>2. COASTAL OCEAN HARBORS &amp; SCENIC FJORDS (Real Y=30m Ocean) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>";
+            return "<color=#FFE082><b>2. COASTAL OCEAN HARBORS &amp; SCENIC FJORDS (Real Y=30m Ocean) — 6 BUILT-IN &amp; CAPTURED HARBORS</b></color>";
         }
 
         private static string CycleBasinPlacementMode(string currentMode)
@@ -697,8 +710,8 @@ namespace ValheimFlood.UI
         {
             bool isRemoteClient = ZNet.instance != null && !ZNet.instance.IsServer();
             string headerText = isRemoteClient
-                ? "<color=#FFD97D><b>Capture Nearby Harbor (Custom Coastal Blueprint)</b></color>  <color=#E8B064>(Host / Server only)</color>"
-                : "<color=#FFD97D><b>Capture Nearby Harbor (Custom Coastal Blueprint)</b></color>";
+                ? "<color=#FFE082><b>Capture Nearby Harbor (Custom Coastal Blueprint)</b></color>  <color=#EADBC0>(Host / Server only)</color>"
+                : "<color=#FFE082><b>Capture Nearby Harbor (Custom Coastal Blueprint)</b></color>";
             GUILayout.Label(headerText, _subStyle, OptNone);
             GUILayout.Space(2f);
 
@@ -725,7 +738,7 @@ namespace ValheimFlood.UI
             GUILayout.FlexibleSpace();
             bool prevEnabled = GUI.enabled;
             GUI.enabled = !isRemoteClient;
-            if (GUILayout.Button("Capture", _btnSelectedStyle, OptCaptureBtn))
+            if (GUILayout.Button("Capture", isRemoteClient ? _btnDisabledStyle : _btnSelectedStyle, OptCaptureBtn))
             {
                 FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
                 string status = FloodStateMachine.ExecuteCaptureFromUi(_captureHarborName, _captureRadius, _captureAutoClearBays);
@@ -743,7 +756,7 @@ namespace ValheimFlood.UI
         private static void DrawTwistsAndPolishSection(FloodBalanceData bal)
         {
             GUILayout.BeginVertical(_sectionStyle, OptNone);
-            GUILayout.Label("<color=#FFD97D><b>5. VALHEIM 1.0 TWISTS &amp; POLISH</b></color>", _headerStyle, OptNone);
+            GUILayout.Label("<color=#FFE082><b>5. VALHEIM 1.0 TWISTS &amp; POLISH</b></color>", _headerStyle, OptNone);
             GUILayout.Space(4f);
 
             // Row 1
@@ -827,7 +840,7 @@ namespace ValheimFlood.UI
             {
                 GUILayout.BeginHorizontal(_mutexOkStyle, OptNone);
                 GUILayout.Label(
-                    "<color=#F2E4C6><b>DORMANT &amp; READY:</b> Cross-mod mutex is clear. Survival world &amp; character snapshots are protected.</color>",
+                    "<color=#FFFDF7><b>DORMANT &amp; READY:</b> Cross-mod mutex is clear. Survival world &amp; character snapshots are protected.</color>",
                     _bodyStyle,
                     OptNone);
                 GUILayout.EndHorizontal();
@@ -1003,23 +1016,38 @@ namespace ValheimFlood.UI
                 return;
             }
 
-            // Weathered Valheim Dark Oak (#18100A / #22170F), Warm Oak Cards (#2B1E14), Hammered Gold (#C89B3C / #FFD97D), Warm Parchment (#F2E4C6)
-            _bgTex = MakeTex(new Color(0.094f, 0.063f, 0.039f, 0.97f));          // #18100A
-            _sectionTex = MakeTex(new Color(0.169f, 0.118f, 0.078f, 0.92f));     // #2B1E14
-            _goldTrimTex = MakeTex(new Color(0.784f, 0.608f, 0.235f, 0.96f));    // #C89B3C
-            _btnNormalTex = MakeTex(new Color(0.220f, 0.153f, 0.102f, 0.96f));   // Warm Timber
-            _btnHoverTex = MakeTex(new Color(0.298f, 0.212f, 0.141f, 0.98f));    // Burnished Oak
-            _btnSelectedTex = MakeTex(new Color(0.620f, 0.455f, 0.165f, 0.96f)); // Hammered Gold Accent
-            _btnStartTex = MakeTex(new Color(0.180f, 0.420f, 0.210f, 0.96f));    // Deep Pine Green
-            _btnSkipTex = MakeTex(new Color(0.560f, 0.365f, 0.130f, 0.96f));     // Warm Amber
-            _btnStopTex = MakeTex(new Color(0.520f, 0.165f, 0.135f, 0.96f));     // Ashlands Crimson
-            _mutexOkTex = MakeTex(new Color(0.188f, 0.133f, 0.090f, 0.92f));     // Smoked Oak
-            _mutexActiveTex = MakeTex(new Color(0.145f, 0.265f, 0.155f, 0.94f)); // Deep Moss Oak
-            _mutexWarnTex = MakeTex(new Color(0.430f, 0.165f, 0.115f, 0.95f));   // Ember Warning
+            // High-Contrast Obsidian-Oak (#0D0906 @ 0.985f, #16100B card wells w/ #A67C37 bronze border, 2px #FFE082 outer gold border)
+            Color obsidianBg = new Color(13f / 255f, 9f / 255f, 6f / 255f, 0.985f);          // #0D0906
+            Color cardWell = new Color(22f / 255f, 16f / 255f, 11f / 255f, 0.98f);           // #16100B
+            Color bronzeBorder = new Color(166f / 255f, 124f / 255f, 55f / 255f, 0.96f);     // #A67C37
+            Color brightGold = new Color(255f / 255f, 224f / 255f, 130f / 255f, 1.0f);       // #FFE082
+            Color warmWhite = new Color(255f / 255f, 253f / 255f, 247f / 255f, 1.0f);        // #FFFDF7
+            Color subTextColor = new Color(234f / 255f, 219f / 255f, 192f / 255f, 1.0f);     // #EADBC0
+            Color amberSat = new Color(201f / 255f, 131f / 255f, 26f / 255f, 0.98f);         // #C9831A
+            Color amberHover = new Color(222f / 255f, 149f / 255f, 36f / 255f, 1.0f);
+            Color greenSat = new Color(27f / 255f, 115f / 255f, 62f / 255f, 0.98f);          // #1B733E
+            Color greenHover = new Color(35f / 255f, 140f / 255f, 77f / 255f, 1.0f);
+            Color redSat = new Color(150f / 255f, 36f / 255f, 36f / 255f, 0.98f);            // #962424
+            Color redHover = new Color(179f / 255f, 45f / 255f, 45f / 255f, 1.0f);
+            Color disabledDark = new Color(20f / 255f, 17f / 255f, 14f / 255f, 0.96f);       // #14110E
 
-            Color warmParchment = new Color(0.949f, 0.894f, 0.776f, 1f);         // #F2E4C6
-            Color warmSub = new Color(0.831f, 0.765f, 0.639f, 1f);               // #D4C3A3
-            Color hammeredGoldText = new Color(1.0f, 0.851f, 0.490f, 1f);        // #FFD97D
+            _bgTex = MakeTex(obsidianBg);
+            _sectionTex = MakeBorderedTex(cardWell, bronzeBorder);
+            _goldTrimTex = MakeTex(brightGold);
+            _btnNormalTex = MakeBorderedTex(new Color(34f / 255f, 24f / 255f, 16f / 255f, 0.98f), bronzeBorder);
+            _btnHoverTex = MakeBorderedTex(new Color(52f / 255f, 37f / 255f, 24f / 255f, 1.0f), brightGold);
+            _btnSelectedTex = MakeBorderedTex(amberSat, brightGold);
+            _btnSelectedHoverTex = MakeBorderedTex(amberHover, brightGold);
+            _btnStartTex = MakeBorderedTex(greenSat, new Color(74f / 255f, 194f / 255f, 118f / 255f, 0.98f));
+            _btnStartHoverTex = MakeBorderedTex(greenHover, brightGold);
+            _btnSkipTex = MakeBorderedTex(amberSat, brightGold);
+            _btnSkipHoverTex = MakeBorderedTex(amberHover, brightGold);
+            _btnStopTex = MakeBorderedTex(redSat, new Color(224f / 255f, 92f / 255f, 92f / 255f, 0.98f));
+            _btnStopHoverTex = MakeBorderedTex(redHover, brightGold);
+            _btnDisabledTex = MakeBorderedTex(disabledDark, new Color(74f / 255f, 61f / 255f, 49f / 255f, 0.90f));
+            _mutexOkTex = MakeBorderedTex(cardWell, bronzeBorder);
+            _mutexActiveTex = MakeBorderedTex(new Color(18f / 255f, 44f / 255f, 27f / 255f, 0.98f), new Color(62f / 255f, 168f / 255f, 98f / 255f, 0.95f));
+            _mutexWarnTex = MakeBorderedTex(new Color(58f / 255f, 18f / 255f, 18f / 255f, 0.98f), new Color(214f / 255f, 76f / 255f, 76f / 255f, 0.95f));
 
             _windowStyle = new GUIStyle(GUI.skin.box)
             {
@@ -1030,6 +1058,7 @@ namespace ValheimFlood.UI
             _sectionStyle = new GUIStyle(GUI.skin.box)
             {
                 padding = new RectOffset(10, 10, 8, 8),
+                border = new RectOffset(1, 1, 1, 1),
                 normal = { background = _sectionTex }
             };
 
@@ -1038,7 +1067,7 @@ namespace ValheimFlood.UI
                 fontSize = 18,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { textColor = hammeredGoldText }
+                normal = { textColor = brightGold }
             };
 
             _headerStyle = new GUIStyle(GUI.skin.label)
@@ -1046,7 +1075,7 @@ namespace ValheimFlood.UI
                 fontSize = 13,
                 fontStyle = FontStyle.Bold,
                 richText = true,
-                normal = { textColor = hammeredGoldText }
+                normal = { textColor = brightGold }
             };
 
             _bodyStyle = new GUIStyle(GUI.skin.label)
@@ -1054,7 +1083,7 @@ namespace ValheimFlood.UI
                 fontSize = 13,
                 richText = true,
                 wordWrap = true,
-                normal = { textColor = warmParchment }
+                normal = { textColor = warmWhite }
             };
 
             _subStyle = new GUIStyle(GUI.skin.label)
@@ -1062,51 +1091,65 @@ namespace ValheimFlood.UI
                 fontSize = 11,
                 richText = true,
                 wordWrap = true,
-                normal = { textColor = warmSub }
+                normal = { textColor = subTextColor }
             };
 
             _toggleStyle = new GUIStyle(GUI.skin.toggle)
             {
                 fontSize = 12,
-                normal = { textColor = warmParchment },
-                onNormal = { textColor = new Color(0.75f, 0.96f, 0.68f, 1f) },
+                normal = { textColor = warmWhite },
+                onNormal = { textColor = new Color(0.75f, 0.98f, 0.70f, 1f) },
                 hover = { textColor = Color.white },
-                onHover = { textColor = hammeredGoldText }
+                onHover = { textColor = brightGold }
             };
 
             _btnStyle = new GUIStyle(GUI.skin.button)
             {
                 fontSize = 12,
                 fontStyle = FontStyle.Bold,
-                normal = { background = _btnNormalTex, textColor = warmParchment },
-                hover = { background = _btnHoverTex, textColor = Color.white }
+                border = new RectOffset(1, 1, 1, 1),
+                normal = { background = _btnNormalTex, textColor = Color.white },
+                hover = { background = _btnHoverTex, textColor = Color.white },
+                active = { background = _btnSelectedTex, textColor = Color.white }
             };
 
             _btnSelectedStyle = new GUIStyle(_btnStyle)
             {
-                normal = { background = _btnSelectedTex, textColor = new Color(1f, 0.96f, 0.80f, 1f) },
-                hover = { background = _btnSelectedTex, textColor = Color.white }
+                normal = { background = _btnSelectedTex, textColor = Color.white },
+                hover = { background = _btnSelectedHoverTex, textColor = Color.white },
+                active = { background = _btnSelectedTex, textColor = Color.white }
             };
 
             _btnStartStyle = new GUIStyle(_btnStyle)
             {
                 fontSize = 13,
-                normal = { background = _btnStartTex, textColor = warmParchment },
-                hover = { background = _btnSelectedTex, textColor = Color.white }
+                normal = { background = _btnStartTex, textColor = Color.white },
+                hover = { background = _btnStartHoverTex, textColor = Color.white },
+                active = { background = _btnStartTex, textColor = Color.white }
             };
 
             _btnSkipStyle = new GUIStyle(_btnStyle)
             {
                 fontSize = 13,
-                normal = { background = _btnSkipTex, textColor = warmParchment },
-                hover = { background = _btnHoverTex, textColor = Color.white }
+                normal = { background = _btnSkipTex, textColor = Color.white },
+                hover = { background = _btnSkipHoverTex, textColor = Color.white },
+                active = { background = _btnSkipTex, textColor = Color.white }
             };
 
             _btnStopStyle = new GUIStyle(_btnStyle)
             {
                 fontSize = 13,
-                normal = { background = _btnStopTex, textColor = warmParchment },
-                hover = { background = _btnHoverTex, textColor = Color.white }
+                normal = { background = _btnStopTex, textColor = Color.white },
+                hover = { background = _btnStopHoverTex, textColor = Color.white },
+                active = { background = _btnStopTex, textColor = Color.white }
+            };
+
+            _btnDisabledStyle = new GUIStyle(_btnStyle)
+            {
+                fontSize = 12,
+                normal = { background = _btnDisabledTex, textColor = new Color(0.56f, 0.51f, 0.46f, 1f) },
+                hover = { background = _btnDisabledTex, textColor = new Color(0.56f, 0.51f, 0.46f, 1f) },
+                active = { background = _btnDisabledTex, textColor = new Color(0.56f, 0.51f, 0.46f, 1f) }
             };
 
             _mutexOkStyle = new GUIStyle(_sectionStyle) { normal = { background = _mutexOkTex } };
@@ -1114,6 +1157,30 @@ namespace ValheimFlood.UI
             _mutexWarnStyle = new GUIStyle(_sectionStyle) { normal = { background = _mutexWarnTex } };
 
             _stylesReady = true;
+        }
+
+        private static Texture2D MakeBorderedTex(Color fill, Color borderColor)
+        {
+            const int size = 8;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Point,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    bool isBorder = x == 0 || y == 0 || x == size - 1 || y == size - 1;
+                    pixels[y * size + x] = isBorder ? borderColor : fill;
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply();
+            return tex;
         }
 
         private static Texture2D MakeTex(Color color)

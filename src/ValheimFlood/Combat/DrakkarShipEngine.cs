@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimFlood.Arena;
 using ValheimFlood.Audio;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
@@ -117,6 +118,7 @@ namespace ValheimFlood.Combat
             public Quaternion LocalRotation;
             public float ReloadTimer;
             public float RecoilTimer;
+            public bool CollisionIgnored;
         }
 
         private sealed class MountedPowderKeg
@@ -129,6 +131,7 @@ namespace ValheimFlood.Combat
             public PowderKegMarker Marker;
             public Vector3 LocalPosition;
             public Quaternion LocalRotation;
+            public bool CollisionIgnored;
         }
 
         private sealed class MountedDeckPiece
@@ -143,6 +146,7 @@ namespace ValheimFlood.Combat
             public ZSyncTransform SyncTransform;
             public Vector3 LocalPosition;
             public Quaternion LocalRotation;
+            public bool CollisionIgnored;
         }
 
         private sealed class AnchoredCustomRaftPiece
@@ -158,6 +162,7 @@ namespace ValheimFlood.Combat
             public Vector3 LocalPosition;
             public Quaternion LocalRotation;
             public RaftStructuralGraph Graph;
+            public bool CollisionIgnored;
         }
 
         private sealed class ClientCachedMount
@@ -170,6 +175,8 @@ namespace ValheimFlood.Combat
             public Vector3 LocalPosition;
             public Quaternion LocalRotation;
             public bool IsPowderKeg;
+            public bool SyncedPoseOnly;
+            public bool CollisionIgnored;
             public float RecoilTimer;
         }
 
@@ -359,6 +366,69 @@ namespace ValheimFlood.Combat
             }
         }
 
+        private static bool ApplyCollisionIgnoreIfReady(Ship ship, GameObject mountedGo)
+        {
+            if (ship == null || mountedGo == null)
+            {
+                return false;
+            }
+
+            Collider[] shipColliders = ship.GetComponentsInChildren<Collider>(true);
+            Collider[] mountColliders = mountedGo.GetComponentsInChildren<Collider>(true);
+            if (shipColliders == null || shipColliders.Length == 0 ||
+                mountColliders == null || mountColliders.Length == 0)
+            {
+                return false;
+            }
+
+            IgnoreCollisionWithShip(ship, mountedGo);
+            return true;
+        }
+
+        public static int ClearTeamLooseRaftPiecesServer(int teamId)
+        {
+            for (int i = AnchoredCustomRaftPieces.Count - 1; i >= 0; i--)
+            {
+                if (AnchoredCustomRaftPieces[i] == null || AnchoredCustomRaftPieces[i].TeamId == teamId)
+                {
+                    AnchoredCustomRaftPieces.RemoveAt(i);
+                }
+            }
+
+            if (!IsValidTeam(teamId) || ZNet.instance == null || !ZNet.instance.IsServer() || ZDOMan.instance == null)
+            {
+                return 0;
+            }
+
+            var toDestroy = new List<ZDO>();
+            foreach (ZDO zdo in ZDOMan.instance.m_objectsByID.Values)
+            {
+                if (zdo == null || !zdo.IsValid())
+                {
+                    continue;
+                }
+
+                if (zdo.GetBool(FloodZdoKeys.RaftPiece, false) &&
+                    zdo.GetInt(FloodZdoKeys.OwnerTeam, 0) == teamId)
+                {
+                    toDestroy.Add(zdo);
+                }
+            }
+
+            if (toDestroy.Count == 0)
+            {
+                return 0;
+            }
+
+            long sessionId = ZDOMan.GetSessionID();
+            for (int i = 0; i < toDestroy.Count; i++)
+            {
+                FloodBasinManager.DestroyZdoAndDetachInstance(toDestroy[i], sessionId);
+            }
+
+            return toDestroy.Count;
+        }
+
         private static Vector3 GetDeckSpawnLocalOffset(FloodShipClass shipClass)
         {
             switch (shipClass)
@@ -521,6 +591,11 @@ namespace ValheimFlood.Combat
 
             Vector3 spawnPos = new Vector3(bayCenter.x, OceanSeaLevelY + 0.25f, bayCenter.z);
 
+            // Drop this team's Y=32.2m dry-dock scaffold, seabed pilings, and bay banners AND clear any
+            // loose vf_raft_piece blocks BEFORE spawning the Shipwright hull at Y=30.25m so nothing skewers the hull.
+            FloodBasinManager.DropTeamDryDockScaffoldServer(teamId);
+            ClearTeamLooseRaftPiecesServer(teamId);
+
             Ship existingShip = GetShipForTeam(teamId);
             if (existingShip != null)
             {
@@ -549,19 +624,7 @@ namespace ValheimFlood.Combat
             state.PowderKegIntact = false;
             SetStateForTeam(teamId, state);
 
-            // Clear any prior custom Hammer raft anchoring for this team when upgrading to a Shipwright hull.
-            if (shipClass != FloodShipClass.Raft)
-            {
-                for (int i = AnchoredCustomRaftPieces.Count - 1; i >= 0; i--)
-                {
-                    if (AnchoredCustomRaftPieces[i] == null || AnchoredCustomRaftPieces[i].TeamId == teamId)
-                    {
-                        AnchoredCustomRaftPieces.RemoveAt(i);
-                    }
-                }
-            }
-
-            // Re-attach existing Shipwright deck mounts onto the new hull at updated offsets.
+            // Re-attach existing Shipwright deck mounts onto the new hull at updated flush offsets.
             for (int i = MountedDeckPieces.Count - 1; i >= 0; i--)
             {
                 MountedDeckPiece mount = MountedDeckPieces[i];
@@ -580,7 +643,7 @@ namespace ValheimFlood.Combat
                 mount.ParentShip = newShip;
                 mount.LocalPosition = localPos;
                 mount.LocalRotation = localRot;
-                IgnoreCollisionWithShip(newShip, mount.RootObject);
+                mount.CollisionIgnored = ApplyCollisionIgnoreIfReady(newShip, mount.RootObject);
 
                 Vector3 worldPos = newShip.transform.TransformPoint(localPos);
                 Quaternion worldRot = newShip.transform.rotation * localRot;
@@ -618,7 +681,7 @@ namespace ValheimFlood.Combat
                 cat.ParentShip = newShip;
                 cat.LocalPosition = catOffsets[slot];
                 cat.LocalRotation = catRots[slot];
-                IgnoreCollisionWithShip(newShip, cat.Catapult.gameObject);
+                cat.CollisionIgnored = ApplyCollisionIgnoreIfReady(newShip, cat.Catapult.gameObject);
 
                 Vector3 worldPos = newShip.transform.TransformPoint(cat.LocalPosition);
                 Quaternion worldRot = newShip.transform.rotation * cat.LocalRotation;
@@ -794,6 +857,7 @@ namespace ValheimFlood.Combat
 
             if (HasTeamShipwrightHull(teamId) && ResolveLiveShipForTeam(teamId) != null)
             {
+                ClearTeamLooseRaftPiecesServer(teamId);
                 IsCoastalSailingActive = true;
                 return true;
             }
@@ -972,6 +1036,7 @@ namespace ValheimFlood.Combat
                 Rigidbody rb = null;
                 ZSyncTransform zsync = null;
 
+                bool collisionIgnored = false;
                 if (go != null)
                 {
                     WearNTear wnt = go.GetComponent<WearNTear>();
@@ -984,7 +1049,7 @@ namespace ValheimFlood.Combat
 
                     rb = go.GetComponent<Rigidbody>();
                     zsync = ConfigureKinematicMountPhysics(go, rb, disableGravity: true);
-                    IgnoreCollisionWithShip(teamShip, go);
+                    collisionIgnored = ApplyCollisionIgnoreIfReady(teamShip, go);
                     go.transform.SetPositionAndRotation(anchoredWorldPos, anchoredWorldRot);
                 }
 
@@ -1007,7 +1072,8 @@ namespace ValheimFlood.Combat
                     SyncTransform = zsync,
                     LocalPosition = localPos,
                     LocalRotation = localRot,
-                    Graph = graph
+                    Graph = graph,
+                    CollisionIgnored = collisionIgnored
                 });
             }
 
@@ -1067,6 +1133,11 @@ namespace ValheimFlood.Combat
                 }
 
                 Transform shipTr = mount.ParentShip.transform;
+                if (!mount.CollisionIgnored)
+                {
+                    mount.CollisionIgnored = ApplyCollisionIgnoreIfReady(mount.ParentShip, mount.Catapult.gameObject);
+                }
+
                 ComputeCatapultRecoilPose(shipTr, mount.LocalPosition, mount.LocalRotation, mount.RecoilTimer, out Vector3 worldPos, out Quaternion worldRot);
                 EnsureKinematicMountLocked(mount.Body, mount.SyncTransform, disableGravity: true);
                 mount.Catapult.transform.SetPositionAndRotation(worldPos, worldRot);
@@ -1092,6 +1163,11 @@ namespace ValheimFlood.Combat
                 {
                     MountedDeckPieces.RemoveAt(i);
                     continue;
+                }
+
+                if (!mount.CollisionIgnored)
+                {
+                    mount.CollisionIgnored = ApplyCollisionIgnoreIfReady(mount.ParentShip, mount.RootObject);
                 }
 
                 Transform shipTr = mount.ParentShip.transform;
@@ -1161,12 +1237,17 @@ namespace ValheimFlood.Combat
 
                         item.Body = item.RootObject.GetComponent<Rigidbody>();
                         item.SyncTransform = ConfigureKinematicMountPhysics(item.RootObject, item.Body, disableGravity: true);
-                        IgnoreCollisionWithShip(item.ParentShip, item.RootObject);
+                        item.CollisionIgnored = ApplyCollisionIgnoreIfReady(item.ParentShip, item.RootObject);
                     }
                 }
 
                 if (item.RootObject != null)
                 {
+                    if (!item.CollisionIgnored)
+                    {
+                        item.CollisionIgnored = ApplyCollisionIgnoreIfReady(item.ParentShip, item.RootObject);
+                    }
+
                     EnsureKinematicMountLocked(item.Body, item.SyncTransform, disableGravity: true);
                     item.RootObject.transform.SetPositionAndRotation(worldPos, worldRot);
                 }
@@ -1828,6 +1909,7 @@ namespace ValheimFlood.Combat
                 {
                     TeamHasShipwrightHull[state.TeamId] = state.ShipClass != FloodShipClass.Raft;
                     IsCoastalSailingActive = true;
+                    FloodBasinManager.ClearTeamBuildBayCornerLanterns(state.TeamId);
                 }
                 else if (state.TeamId == RedTeamId || state.TeamId == BlueTeamId)
                 {
@@ -2044,11 +2126,11 @@ namespace ValheimFlood.Combat
             // Anchor Catapults, Powder Kegs, Shipwright deck mounts, and custom Hammer raft pieces.
             if (isServer)
             {
-                SnapServerMountsToShip(shipTeam, shipTr, fixedDeltaTime);
+                SnapServerMountsToShip(shipTeam, __instance, shipTr, fixedDeltaTime);
             }
             else
             {
-                SnapClientCachedMountsToShip(shipTeam, shipTr, fixedDeltaTime);
+                SnapClientCachedMountsToShip(shipTeam, __instance, shipTr, fixedDeltaTime);
             }
 
             // Keep Track 4 Yardarm GrapplingPoint synced to ship mast crossbeam in Drakkar modes.
@@ -2394,7 +2476,7 @@ namespace ValheimFlood.Combat
             }
         }
 
-        private static void SnapServerMountsToShip(int shipTeam, Transform shipTr, float dt)
+        private static void SnapServerMountsToShip(int shipTeam, Ship ship, Transform shipTr, float dt)
         {
             for (int i = 0; i < MountedCatapults.Count; i++)
             {
@@ -2402,6 +2484,11 @@ namespace ValheimFlood.Combat
                 if (mount == null || mount.TeamId != shipTeam || mount.Catapult == null)
                 {
                     continue;
+                }
+
+                if (!mount.CollisionIgnored)
+                {
+                    mount.CollisionIgnored = ApplyCollisionIgnoreIfReady(ship, mount.Catapult.gameObject);
                 }
 
                 if (mount.RecoilTimer > 0f && dt > 0f)
@@ -2423,6 +2510,11 @@ namespace ValheimFlood.Combat
                     continue;
                 }
 
+                if (!keg.CollisionIgnored)
+                {
+                    keg.CollisionIgnored = ApplyCollisionIgnoreIfReady(ship, keg.RootObject);
+                }
+
                 Vector3 worldPos = shipTr.TransformPoint(keg.LocalPosition);
                 Quaternion worldRot = shipTr.rotation * keg.LocalRotation;
                 keg.RootObject.transform.SetPositionAndRotation(worldPos, worldRot);
@@ -2434,6 +2526,11 @@ namespace ValheimFlood.Combat
                 if (deckPiece == null || deckPiece.TeamId != shipTeam || deckPiece.RootObject == null)
                 {
                     continue;
+                }
+
+                if (!deckPiece.CollisionIgnored)
+                {
+                    deckPiece.CollisionIgnored = ApplyCollisionIgnoreIfReady(ship, deckPiece.RootObject);
                 }
 
                 Vector3 worldPos = shipTr.TransformPoint(deckPiece.LocalPosition);
@@ -2450,6 +2547,11 @@ namespace ValheimFlood.Combat
                     continue;
                 }
 
+                if (!raftPiece.CollisionIgnored)
+                {
+                    raftPiece.CollisionIgnored = ApplyCollisionIgnoreIfReady(ship, raftPiece.RootObject);
+                }
+
                 Vector3 worldPos = shipTr.TransformPoint(raftPiece.LocalPosition);
                 Quaternion worldRot = shipTr.rotation * raftPiece.LocalRotation;
                 EnsureKinematicMountLocked(raftPiece.Body, raftPiece.SyncTransform, disableGravity: true);
@@ -2457,7 +2559,7 @@ namespace ValheimFlood.Combat
             }
         }
 
-        private static void SnapClientCachedMountsToShip(int shipTeam, Transform shipTr, float dt)
+        private static void SnapClientCachedMountsToShip(int shipTeam, Ship ship, Transform shipTr, float dt)
         {
             bool foundForTeam = false;
             for (int i = ClientCachedMounts.Count - 1; i >= 0; i--)
@@ -2475,6 +2577,17 @@ namespace ValheimFlood.Combat
                 }
 
                 foundForTeam = true;
+                if (!cached.CollisionIgnored)
+                {
+                    cached.CollisionIgnored = ApplyCollisionIgnoreIfReady(ship, cached.NetView.gameObject);
+                }
+
+                if (cached.SyncedPoseOnly)
+                {
+                    EnsureKinematicMountLocked(cached.Body, cached.SyncTransform, disableGravity: true);
+                    continue;
+                }
+
                 if (!cached.IsPowderKeg && cached.RecoilTimer > 0f && dt > 0f)
                 {
                     cached.RecoilTimer = Mathf.Max(0f, cached.RecoilTimer - dt);
@@ -2587,7 +2700,7 @@ namespace ValheimFlood.Combat
                     int clampedIdx = Math.Min(idx, catOffsets.Length - 1);
                     Rigidbody rb = nview.GetComponent<Rigidbody>();
                     ZSyncTransform zsync = ConfigureKinematicMountPhysics(nview.gameObject, rb, disableGravity: true);
-                    IgnoreCollisionWithShip(teamShip, nview.gameObject);
+                    bool collisionIgnored = ApplyCollisionIgnoreIfReady(teamShip, nview.gameObject);
 
                     existingRecoils.TryGetValue(nview, out float savedRecoil);
                     ClientCachedMounts.Add(new ClientCachedMount
@@ -2600,6 +2713,8 @@ namespace ValheimFlood.Combat
                         LocalPosition = catOffsets[clampedIdx],
                         LocalRotation = catRots[clampedIdx],
                         IsPowderKeg = false,
+                        SyncedPoseOnly = false,
+                        CollisionIgnored = collisionIgnored,
                         RecoilTimer = savedRecoil
                     });
                 }
@@ -2608,7 +2723,7 @@ namespace ValheimFlood.Combat
                     Vector3 kegOffset = GetPowderKegLocalOffset(shipClass);
                     Rigidbody rb = nview.GetComponent<Rigidbody>();
                     ZSyncTransform zsync = ConfigureKinematicMountPhysics(nview.gameObject, rb, disableGravity: false);
-                    IgnoreCollisionWithShip(teamShip, nview.gameObject);
+                    bool collisionIgnored = ApplyCollisionIgnoreIfReady(teamShip, nview.gameObject);
 
                     PowderKegMarker marker = nview.GetComponent<PowderKegMarker>();
                     if (marker == null)
@@ -2627,7 +2742,9 @@ namespace ValheimFlood.Combat
                         SyncTransform = zsync,
                         LocalPosition = kegOffset,
                         LocalRotation = Quaternion.identity,
-                        IsPowderKeg = true
+                        IsPowderKeg = true,
+                        SyncedPoseOnly = false,
+                        CollisionIgnored = collisionIgnored
                     });
                 }
                 else if (zdo.GetBool(FloodZdoKeys.RoundPiece, false))
@@ -2641,8 +2758,19 @@ namespace ValheimFlood.Combat
                     }
 
                     Rigidbody rb = nview.GetComponent<Rigidbody>();
-                    ConfigureKinematicMountPhysics(nview.gameObject, rb, disableGravity: true);
-                    IgnoreCollisionWithShip(teamShip, nview.gameObject);
+                    ZSyncTransform zsync = ConfigureKinematicMountPhysics(nview.gameObject, rb, disableGravity: true);
+                    bool collisionIgnored = ApplyCollisionIgnoreIfReady(teamShip, nview.gameObject);
+
+                    ClientCachedMounts.Add(new ClientCachedMount
+                    {
+                        TeamId = teamId,
+                        NetView = nview,
+                        Body = rb,
+                        SyncTransform = zsync,
+                        IsPowderKeg = false,
+                        SyncedPoseOnly = true,
+                        CollisionIgnored = collisionIgnored
+                    });
                 }
             }
         }
@@ -3245,16 +3373,16 @@ namespace ValheimFlood.Combat
                     switch (shipClass)
                     {
                         case FloodShipClass.Raft:
-                            localPos = new Vector3(1.35f * sideSign, 0.70f, 0.0f);
+                            localPos = new Vector3(1.35f * sideSign, 0.40f, 0.0f);
                             break;
                         case FloodShipClass.Karve:
-                            localPos = new Vector3(1.15f * sideSign, 1.15f, 0.2f);
+                            localPos = new Vector3(1.15f * sideSign, 0.82f, 0.2f);
                             break;
                         case FloodShipClass.Longship:
-                            localPos = new Vector3(1.50f * sideSign, 1.50f, 0.4f);
+                            localPos = new Vector3(1.50f * sideSign, 1.05f, 0.4f);
                             break;
                         default:
-                            localPos = new Vector3(2.20f * sideSign, 2.35f, 0.8f);
+                            localPos = new Vector3(2.20f * sideSign, 1.95f, 0.8f);
                             break;
                     }
                     break;
@@ -3264,16 +3392,16 @@ namespace ValheimFlood.Combat
                     switch (shipClass)
                     {
                         case FloodShipClass.Raft:
-                            localPos = new Vector3(0.00f, 0.75f, 0.90f);
+                            localPos = new Vector3(0.00f, 0.38f, 0.85f);
                             break;
                         case FloodShipClass.Karve:
-                            localPos = new Vector3(0.00f, 1.25f, 1.60f);
+                            localPos = new Vector3(0.00f, 0.80f, 1.45f);
                             break;
                         case FloodShipClass.Longship:
-                            localPos = new Vector3(0.00f, 1.65f, 2.40f);
+                            localPos = new Vector3(0.00f, 1.02f, 2.25f);
                             break;
                         default:
-                            localPos = new Vector3(0.00f, 2.65f, 3.60f);
+                            localPos = new Vector3(0.00f, 1.92f, 3.40f);
                             break;
                     }
                     break;
@@ -3284,16 +3412,16 @@ namespace ValheimFlood.Combat
                     switch (shipClass)
                     {
                         case FloodShipClass.Raft:
-                            localPos = new Vector3(0.00f, 0.70f, -0.40f);
+                            localPos = new Vector3(0.00f, 0.36f, -0.40f);
                             break;
                         case FloodShipClass.Karve:
-                            localPos = new Vector3(0.00f, 1.15f, -0.80f);
+                            localPos = new Vector3(0.00f, 0.78f, -0.65f);
                             break;
                         case FloodShipClass.Longship:
-                            localPos = new Vector3(0.00f, 1.55f, -1.40f);
+                            localPos = new Vector3(0.00f, 1.00f, -1.35f);
                             break;
                         default:
-                            localPos = new Vector3(0.00f, 2.55f, -1.80f);
+                            localPos = new Vector3(0.00f, 1.90f, -1.75f);
                             break;
                     }
                     break;
@@ -3332,7 +3460,7 @@ namespace ValheimFlood.Combat
 
             Rigidbody rb = go.GetComponent<Rigidbody>();
             ZSyncTransform zsync = ConfigureKinematicMountPhysics(go, rb, disableGravity: true);
-            IgnoreCollisionWithShip(ship, go);
+            bool collisionIgnored = ApplyCollisionIgnoreIfReady(ship, go);
 
             ZNetView nview = go.GetComponent<ZNetView>();
             if (nview != null && nview.IsValid())
@@ -3357,7 +3485,8 @@ namespace ValheimFlood.Combat
                 Body = rb,
                 SyncTransform = zsync,
                 LocalPosition = localPos,
-                LocalRotation = localRot
+                LocalRotation = localRot,
+                CollisionIgnored = collisionIgnored
             };
 
             MountedDeckPieces.Add(mounted);
@@ -3421,7 +3550,7 @@ namespace ValheimFlood.Combat
             ZNetView nview = catGo.GetComponent<ZNetView>();
             Rigidbody rb = catGo.GetComponent<Rigidbody>();
             ZSyncTransform zsync = ConfigureKinematicMountPhysics(catGo, rb, disableGravity: true);
-            IgnoreCollisionWithShip(ship, catGo);
+            bool collisionIgnored = ApplyCollisionIgnoreIfReady(ship, catGo);
 
             if (nview != null && nview.IsValid())
             {
@@ -3445,7 +3574,8 @@ namespace ValheimFlood.Combat
                 SyncTransform = zsync,
                 LocalPosition = localOffset,
                 LocalRotation = localRot,
-                ReloadTimer = 0f
+                ReloadTimer = 0f,
+                CollisionIgnored = collisionIgnored
             };
 
             TryLoadBombSiege(mount);
@@ -3495,7 +3625,7 @@ namespace ValheimFlood.Combat
             GameObject kegGo = UnityEngine.Object.Instantiate(kegPrefab, worldPos, worldRot);
             Rigidbody rb = kegGo.GetComponent<Rigidbody>();
             ZSyncTransform zsync = ConfigureKinematicMountPhysics(kegGo, rb, disableGravity: false);
-            IgnoreCollisionWithShip(ship, kegGo);
+            bool collisionIgnored = ApplyCollisionIgnoreIfReady(ship, kegGo);
 
             WearNTear wnt = kegGo.GetComponent<WearNTear>();
             if (wnt != null)
@@ -3535,7 +3665,8 @@ namespace ValheimFlood.Combat
                 SyncTransform = zsync,
                 Marker = marker,
                 LocalPosition = localPos,
-                LocalRotation = localRot
+                LocalRotation = localRot,
+                CollisionIgnored = collisionIgnored
             });
         }
 

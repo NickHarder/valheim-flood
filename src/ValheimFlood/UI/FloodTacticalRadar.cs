@@ -52,7 +52,7 @@ namespace ValheimFlood.UI
         private const float RadarOuterRadiusSq = 62.5f * 62.5f;
         private const float RadarMaskRadiusSq = 60.0f * 60.0f;
 
-        private static readonly Color32 TransparentColor = new Color32(0, 0, 0, 0);
+        private static readonly Color32 OuterCornerObsidianOakColor = new Color32(14, 10, 7, 252);
         private static readonly Color32 BezelColor = new Color32(138, 112, 58, 240);
         private static readonly Color32 BackgroundColor = new Color32(12, 22, 34, 232);
         private static readonly Color32 RangeRingColor = new Color32(28, 48, 68, 232);
@@ -81,6 +81,8 @@ namespace ValheimFlood.UI
         private static Texture _originalSmallMapTex;
         private static Material _originalSmallMapMat;
         private static Rect _originalSmallMapUvRect = new Rect(0f, 0f, 1f, 1f);
+        private static bool _hasSavedBiomeTextState;
+        private static bool _originalBiomeTextActive;
         private static bool _isSwapped;
         private static bool _suppressWorldMapExplore;
         private static float _accumSec;
@@ -158,6 +160,7 @@ namespace ValheimFlood.UI
             }
 
             bool justSwapped = EnsureRadarTextureAndSwap(Minimap.instance.m_mapImageSmall);
+            SuppressVanillaBiomeText(Minimap.instance);
 
             _accumSec += dt > 0f ? dt : 0f;
             if (!justSwapped && _accumSec < UpdateIntervalSec)
@@ -179,20 +182,29 @@ namespace ValheimFlood.UI
             }
 
             if (!GUIManager.IsHeadless() &&
-                Minimap.instance != null &&
-                Minimap.instance.m_mapImageSmall != null)
+                Minimap.instance != null)
             {
-                RawImage smallMapImage = Minimap.instance.m_mapImageSmall;
-                if (_originalSmallMapTex != null && smallMapImage.texture == _radarTex)
+                if (Minimap.instance.m_mapImageSmall != null)
                 {
-                    smallMapImage.texture = _originalSmallMapTex;
+                    RawImage smallMapImage = Minimap.instance.m_mapImageSmall;
+                    if (_originalSmallMapTex != null && smallMapImage.texture == _radarTex)
+                    {
+                        smallMapImage.texture = _originalSmallMapTex;
+                    }
+
+                    smallMapImage.material = _originalSmallMapMat;
+                    smallMapImage.uvRect = _originalSmallMapUvRect;
                 }
 
-                smallMapImage.material = _originalSmallMapMat;
-                smallMapImage.uvRect = _originalSmallMapUvRect;
+                if (_hasSavedBiomeTextState && Minimap.instance.m_biomeNameSmall != null)
+                {
+                    Minimap.instance.m_biomeNameSmall.gameObject.SetActive(_originalBiomeTextActive);
+                }
             }
 
             _isSwapped = false;
+            _hasSavedBiomeTextState = false;
+            _originalBiomeTextActive = false;
             _originalSmallMapTex = null;
             _originalSmallMapMat = null;
             _originalSmallMapUvRect = FullUvRect;
@@ -242,7 +254,33 @@ namespace ValheimFlood.UI
             }
 
             EnforceRadarRawImageLock(smallMapImage);
+            SuppressVanillaBiomeText(Minimap.instance);
             return swappedNow;
+        }
+
+        private static void SuppressVanillaBiomeText(Minimap minimap)
+        {
+            if (minimap == null || minimap.m_biomeNameSmall == null)
+            {
+                return;
+            }
+
+            GameObject go = minimap.m_biomeNameSmall.gameObject;
+            if (go == null)
+            {
+                return;
+            }
+
+            if (!_hasSavedBiomeTextState)
+            {
+                _originalBiomeTextActive = go.activeSelf;
+                _hasSavedBiomeTextState = true;
+            }
+
+            if (go.activeSelf)
+            {
+                go.SetActive(false);
+            }
         }
 
         private static void EnforceRadarRawImageLock(RawImage smallMapImage)
@@ -436,7 +474,7 @@ namespace ValheimFlood.UI
 
                     if (distSq > RadarOuterRadiusSq)
                     {
-                        buf[idx] = TransparentColor;
+                        buf[idx] = OuterCornerObsidianOakColor;
                         continue;
                     }
 
@@ -663,6 +701,7 @@ namespace ValheimFlood.UI
                 }
 
                 EnforceRadarRawImageLock(__instance.m_mapImageSmall);
+                SuppressVanillaBiomeText(__instance);
             }
         }
     }

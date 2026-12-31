@@ -328,6 +328,71 @@ namespace ValheimFlood.Tests
                 string.Join(", ", forbiddenPrimitiveCallers));
         }
 
+        [Fact]
+        public void CompiledModAssembly_WiresFix2FloodScaffoldDropCollisionIgnoreToastCalcHeightAndRadarBiomeSuppression()
+        {
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            TypeDefinition? basinType = modAssembly.MainModule.GetType("ValheimFlood.Arena.FloodBasinManager");
+            TypeDefinition? drakkarType = modAssembly.MainModule.GetType("ValheimFlood.Combat.DrakkarShipEngine");
+            TypeDefinition? hudType = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodHudOverlay");
+            TypeDefinition? radarType = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodTacticalRadar");
+
+            Assert.NotNull(basinType);
+            Assert.NotNull(drakkarType);
+            Assert.NotNull(hudType);
+            Assert.NotNull(radarType);
+
+            // 1. FloodBasinManager exposes DropTeamDryDockScaffoldServer(int)
+            Assert.Contains(basinType!.Methods, m => m.Name == "DropTeamDryDockScaffoldServer" && m.Parameters.Count == 1);
+
+            // 2. DrakkarShipEngine.SpawnOrUpgradeCoastalShipwrightHullServer drops team dry-dock scaffold & clears loose raft pieces
+            MethodDefinition? spawnHull = drakkarType!.Methods.FirstOrDefault(m => m.Name == "SpawnOrUpgradeCoastalShipwrightHullServer");
+            Assert.NotNull(spawnHull);
+            Assert.Contains(
+                spawnHull!.Body.Instructions,
+                i => i.Operand is MethodReference mr && mr.Name == "DropTeamDryDockScaffoldServer");
+            Assert.Contains(
+                spawnHull.Body.Instructions,
+                i => i.Operand is MethodReference mr && mr.Name == "ClearTeamLooseRaftPiecesServer");
+
+            // 3. DrakkarShipEngine mount nested classes track bool CollisionIgnored
+            string[] mountTypes = { "MountedCatapult", "MountedPowderKeg", "MountedDeckPiece", "AnchoredCustomRaftPiece", "ClientCachedMount" };
+            foreach (string nestedName in mountTypes)
+            {
+                TypeDefinition? nested = drakkarType.NestedTypes.FirstOrDefault(t => t.Name == nestedName);
+                Assert.NotNull(nested);
+                Assert.Contains(nested!.Fields, f => f.Name == "CollisionIgnored" && f.FieldType.FullName == "System.Boolean");
+            }
+
+            // 4. FloodHudOverlay.OnGuiDraw suppresses HUD when Menu.IsVisible() and dynamically sizes toasts via GUIStyle.CalcHeight
+            MethodDefinition? onGuiDraw = hudType!.Methods.FirstOrDefault(m => m.Name == "OnGuiDraw");
+            Assert.NotNull(onGuiDraw);
+            Assert.Contains(
+                onGuiDraw!.Body.Instructions,
+                i => i.Operand is MethodReference mr && mr.DeclaringType.Name == "Menu" && mr.Name == "IsVisible");
+            Assert.Contains(
+                onGuiDraw.Body.Instructions,
+                i => i.Operand is MethodReference mr && mr.DeclaringType.Name == "GUIStyle" && mr.Name == "CalcHeight");
+
+            // 5. FloodTacticalRadar suppresses and restores Minimap.m_biomeNameSmall
+            var radarFields = radarType!.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand)
+                .OfType<FieldReference>()
+                .Select(fr => fr.Name)
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.Contains("m_biomeNameSmall", radarFields);
+        }
+
         private static IEnumerable<TypeDefinition> EnumerateAllTypes(IEnumerable<TypeDefinition> types)
         {
             foreach (TypeDefinition type in types)

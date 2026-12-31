@@ -1788,11 +1788,25 @@ namespace ValheimFlood.Match
                     return;
                 }
 
+                // Clear any remaining custom raft graph nodes for this team since loose vf_raft_piece
+                // blocks and dry-dock scaffolds were removed when the Shipwright hull spawned.
+                ClearTeamRaftGraphOnlyServer(teamId);
+
                 BroadcastSingleEconomyServer(peerId);
                 FloodRpcBus.BroadcastBuoyancy(Graph.GetTeamSummary(teamId));
 
                 if (isLocalPeer)
                 {
+                    Player local = Player.m_localPlayer;
+                    if (local != null && FloodBasinManager.IsInsideBuildBay(teamId, local.transform.position))
+                    {
+                        Vector3 deckSpawn = DrakkarShipEngine.GetTeamDeckSpawn(teamId);
+                        if (deckSpawn.sqrMagnitude > 0.01f)
+                        {
+                            local.transform.position = deckSpawn + Vector3.up * 0.25f;
+                        }
+                    }
+
                     string msg = cost > 0
                         ? $"Shipwright hull upgraded to {hullClass} (-{cost}g)!"
                         : $"Launched Shipwright {hullClass}!";
@@ -2771,6 +2785,11 @@ namespace ValheimFlood.Match
                 Vector3 harborOrigin = FloodBasinManager.BasinOrigin;
                 foreach (int teamId in activeTeams)
                 {
+                    if (DrakkarShipEngine.HasTeamShipwrightHull(teamId))
+                    {
+                        ClearTeamRaftGraphOnlyServer(teamId);
+                    }
+
                     DrakkarShipEngine.AttachCustomRaftToSailingChassisServer(
                         teamId,
                         FloodBasinManager.GetBuildBayCenter(teamId),
@@ -4742,6 +4761,17 @@ namespace ValheimFlood.Match
                 DestroyRaftPieceZdoByPieceId(node.PieceId);
                 int refund = FloodBuildAndShopService.GetPieceCostGold(node.PrefabName);
                 Economy.RefundBuildPiece(peerId, teamId, refund);
+            }
+        }
+
+        private static void ClearTeamRaftGraphOnlyServer(int teamId)
+        {
+            List<RaftNode> existing = Graph.GetTeamNodes(teamId);
+            for (int i = 0; i < existing.Count; i++)
+            {
+                RaftNode node = existing[i];
+                Graph.RemovePiece(node.PieceId);
+                RaftPieceZdosById.Remove(node.PieceId);
             }
         }
 

@@ -469,6 +469,19 @@ namespace ValheimFlood.Match
                             balance))
                     {
                         upgradedToShipwrightHull = true;
+                        // Ensure zero loose custom raft nodes remain in graph/map beside the upgraded Karve/Longship.
+                        if (graph != null)
+                        {
+                            List<RaftNode> staleNodes = graph.GetTeamNodes(teamId);
+                            for (int s = 0; s < staleNodes.Count; s++)
+                            {
+                                int staleId = staleNodes[s].PieceId;
+                                graph.RemovePiece(staleId);
+                                raftZdoMap?.Remove(staleId);
+                            }
+                        }
+                        agent.SpawnedPieceZdos.Clear();
+
                         if (econState != null && hullCost > 0)
                         {
                             econState.PersonalGold = Math.Max(0, econState.PersonalGold - hullCost);
@@ -498,83 +511,86 @@ namespace ValheimFlood.Match
                     }
                 }
 
-                for (int p = 0; !upgradedToShipwrightHull && p < template.Length; p++)
+                if (!upgradedToShipwrightHull)
                 {
-                    RaftTemplatePiece tpl = template[p];
-                    Vector3 piecePos = bayCenter + new Vector3(tpl.LocalX, tpl.LocalY, tpl.LocalZ);
-                    Quaternion pieceRot = Quaternion.Euler(0f, tpl.YawDeg, 0f);
-
-                    FloodCatalog.TryGetRaftPiece(tpl.PrefabName, out RaftPieceSpec spec);
-                    int pieceId = graph != null
-                        ? graph.AddPiece(teamId, tpl.PrefabName, piecePos.x, piecePos.y, piecePos.z, spec)
-                        : ((idx + 1) * 1000) + p + 1;
-
-                    if (netScene == null)
+                    for (int p = 0; p < template.Length; p++)
                     {
-                        continue;
-                    }
+                        RaftTemplatePiece tpl = template[p];
+                        Vector3 piecePos = bayCenter + new Vector3(tpl.LocalX, tpl.LocalY, tpl.LocalZ);
+                        Quaternion pieceRot = Quaternion.Euler(0f, tpl.YawDeg, 0f);
 
-                    GameObject prefab = netScene.GetPrefab(tpl.PrefabName);
-                    if (prefab == null)
-                    {
-                        continue;
-                    }
+                        FloodCatalog.TryGetRaftPiece(tpl.PrefabName, out RaftPieceSpec spec);
+                        int pieceId = graph != null
+                            ? graph.AddPiece(teamId, tpl.PrefabName, piecePos.x, piecePos.y, piecePos.z, spec)
+                            : ((idx + 1) * 1000) + p + 1;
 
-                    GameObject spawned = UnityEngine.Object.Instantiate(prefab, piecePos, pieceRot);
-                    if (spawned == null)
-                    {
-                        continue;
-                    }
-
-                    WearNTear wnt = spawned.GetComponent<WearNTear>();
-                    if (wnt != null)
-                    {
-                        wnt.m_noSupportWear = true;
-                        wnt.m_noRoofWear = true;
-                        wnt.m_support = 100f;
-                        if (spec != null && spec.MaxHp > 0f)
+                        if (netScene == null)
                         {
-                            wnt.m_health = spec.MaxHp;
+                            continue;
                         }
-                    }
 
-                    ZNetView znv = spawned.GetComponent<ZNetView>();
-                    if (znv != null && znv.IsValid())
-                    {
-                        ZDO zdo = znv.GetZDO();
-                        if (zdo != null)
+                        GameObject prefab = netScene.GetPrefab(tpl.PrefabName);
+                        if (prefab == null)
                         {
-                            zdo.Persistent = false;
-                            zdo.Set(FloodZdoKeys.RoundPiece, true);
-                            zdo.Set(FloodZdoKeys.RaftPiece, true);
-                            zdo.Set(FloodZdoKeys.OwnerTeam, teamId);
-                            zdo.Set(FloodZdoKeys.PieceId, pieceId);
+                            continue;
+                        }
 
-                            if (string.Equals(tpl.PrefabName, "piece_shieldgenerator", StringComparison.OrdinalIgnoreCase))
-                            {
-                                zdo.Set(ZDOVars.s_fuel, 10f);
-                                ShieldGenerator sg = spawned.GetComponent<ShieldGenerator>();
-                                if (sg != null)
-                                {
-                                    sg.SetFuel(10f);
-                                }
-                            }
-                            else if (string.Equals(tpl.PrefabName, "piece_turret", StringComparison.OrdinalIgnoreCase))
-                            {
-                                zdo.Set(ZDOVars.s_ammo, 20);
-                                zdo.Set(ZDOVars.s_ammoType, "TurretBolt");
-                                Turret turret = spawned.GetComponent<Turret>();
-                                if (turret != null)
-                                {
-                                    turret.m_targetPlayers = false;
-                                    turret.m_targetEnemies = false;
-                                }
-                            }
+                        GameObject spawned = UnityEngine.Object.Instantiate(prefab, piecePos, pieceRot);
+                        if (spawned == null)
+                        {
+                            continue;
+                        }
 
-                            agent.SpawnedPieceZdos.Add(zdo.m_uid);
-                            if (raftZdoMap != null)
+                        WearNTear wnt = spawned.GetComponent<WearNTear>();
+                        if (wnt != null)
+                        {
+                            wnt.m_noSupportWear = true;
+                            wnt.m_noRoofWear = true;
+                            wnt.m_support = 100f;
+                            if (spec != null && spec.MaxHp > 0f)
                             {
-                                raftZdoMap[pieceId] = zdo.m_uid;
+                                wnt.m_health = spec.MaxHp;
+                            }
+                        }
+
+                        ZNetView znv = spawned.GetComponent<ZNetView>();
+                        if (znv != null && znv.IsValid())
+                        {
+                            ZDO zdo = znv.GetZDO();
+                            if (zdo != null)
+                            {
+                                zdo.Persistent = false;
+                                zdo.Set(FloodZdoKeys.RoundPiece, true);
+                                zdo.Set(FloodZdoKeys.RaftPiece, true);
+                                zdo.Set(FloodZdoKeys.OwnerTeam, teamId);
+                                zdo.Set(FloodZdoKeys.PieceId, pieceId);
+
+                                if (string.Equals(tpl.PrefabName, "piece_shieldgenerator", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    zdo.Set(ZDOVars.s_fuel, 10f);
+                                    ShieldGenerator sg = spawned.GetComponent<ShieldGenerator>();
+                                    if (sg != null)
+                                    {
+                                        sg.SetFuel(10f);
+                                    }
+                                }
+                                else if (string.Equals(tpl.PrefabName, "piece_turret", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    zdo.Set(ZDOVars.s_ammo, 20);
+                                    zdo.Set(ZDOVars.s_ammoType, "TurretBolt");
+                                    Turret turret = spawned.GetComponent<Turret>();
+                                    if (turret != null)
+                                    {
+                                        turret.m_targetPlayers = false;
+                                        turret.m_targetEnemies = false;
+                                    }
+                                }
+
+                                agent.SpawnedPieceZdos.Add(zdo.m_uid);
+                                if (raftZdoMap != null)
+                                {
+                                    raftZdoMap[pieceId] = zdo.m_uid;
+                                }
                             }
                         }
                     }
@@ -1120,15 +1136,9 @@ namespace ValheimFlood.Match
                     bot.WaveRoarVisualTimer = Mathf.Max(0f, bot.WaveRoarVisualTimer - dt);
                 }
 
-                // 1. Find highest-net-buoyancy connected component, highest surviving raft piece, or live sailing vessel deck.
-                bool hasDeckAnchor = TryFindBestComponentAnchor(bot, out Vector3 anchorPos);
-                bool hasHighestRecoveryPiece = TryGetHighestSurvivingTeamRaftTarget(bot.TeamId, out Vector3 highestRaftPos);
-                if (!hasHighestRecoveryPiece && hasDeckAnchor)
-                {
-                    hasHighestRecoveryPiece = true;
-                    highestRaftPos = anchorPos;
-                }
-
+                // 1. Strictly separate Shipwright hull bots from custom raft bots so AI Jarls stay cleanly
+                //    anchored to their upgraded Karve/Longship OR their custom raft (never mixed debris).
+                bool hasShipwrightHull = DrakkarShipEngine.HasTeamShipwrightHull(bot.TeamId);
                 Vector3 myShipPos = Vector3.zero;
                 Vector3 myShipFwd = Vector3.forward;
                 bool hasLiveVessel = DrakkarShipEngine.IsCoastalSailingActive &&
@@ -1136,23 +1146,54 @@ namespace ValheimFlood.Match
                 ShipZoneState myShipState = hasLiveVessel ? DrakkarShipEngine.GetTeamShipState(bot.TeamId) : null;
                 bool myShipAfloat = hasLiveVessel && (myShipState == null || !myShipState.IsSunk);
 
-                if (myShipAfloat)
-                {
-                    Vector3 liveDeckSpawn = DrakkarShipEngine.GetTeamDeckSpawn(bot.TeamId);
-                    Vector3 vesselAnchor = liveDeckSpawn.sqrMagnitude > 0.01f
-                        ? liveDeckSpawn
-                        : (myShipPos + new Vector3(0f, 0.85f, 0f));
+                bool hasDeckAnchor = false;
+                Vector3 anchorPos = bot.Pos;
+                bool hasHighestRecoveryPiece = false;
+                Vector3 highestRaftPos = bot.Pos;
 
-                    if (!hasDeckAnchor || DrakkarShipEngine.HasTeamShipwrightHull(bot.TeamId))
+                if (hasShipwrightHull)
+                {
+                    if (myShipAfloat)
                     {
+                        Vector3 liveDeckSpawn = DrakkarShipEngine.GetTeamDeckSpawn(bot.TeamId);
+                        Vector3 vesselAnchor = liveDeckSpawn.sqrMagnitude > 0.01f
+                            ? liveDeckSpawn
+                            : (myShipPos + new Vector3(0f, 1.25f, 0f));
+
                         hasDeckAnchor = true;
                         anchorPos = vesselAnchor;
-                    }
-
-                    if (!hasHighestRecoveryPiece || vesselAnchor.y > highestRaftPos.y)
-                    {
                         hasHighestRecoveryPiece = true;
                         highestRaftPos = vesselAnchor;
+                    }
+                }
+                else
+                {
+                    hasDeckAnchor = TryFindBestComponentAnchor(bot, out anchorPos);
+                    hasHighestRecoveryPiece = TryGetHighestSurvivingTeamRaftTarget(bot.TeamId, out highestRaftPos);
+                    if (!hasHighestRecoveryPiece && hasDeckAnchor)
+                    {
+                        hasHighestRecoveryPiece = true;
+                        highestRaftPos = anchorPos;
+                    }
+
+                    if (myShipAfloat)
+                    {
+                        Vector3 liveDeckSpawn = DrakkarShipEngine.GetTeamDeckSpawn(bot.TeamId);
+                        Vector3 vesselAnchor = liveDeckSpawn.sqrMagnitude > 0.01f
+                            ? liveDeckSpawn
+                            : (myShipPos + new Vector3(0f, 0.85f, 0f));
+
+                        if (!hasDeckAnchor)
+                        {
+                            hasDeckAnchor = true;
+                            anchorPos = vesselAnchor;
+                        }
+
+                        if (!hasHighestRecoveryPiece || vesselAnchor.y > highestRaftPos.y)
+                        {
+                            hasHighestRecoveryPiece = true;
+                            highestRaftPos = vesselAnchor;
+                        }
                     }
                 }
 

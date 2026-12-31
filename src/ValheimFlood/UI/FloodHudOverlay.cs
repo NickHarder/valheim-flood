@@ -36,6 +36,9 @@ namespace ValheimFlood.UI
         private static string _toastMessage = string.Empty;
         private static string _cachedToastFormatted = string.Empty;
         private static float _toastUntilTime;
+        private static readonly GUIContent ToastContent = new GUIContent();
+        private static readonly GUIContent SubmergedWarnContent =
+            new GUIContent("<color=#FF8872><b>FREEZING SERPENT WATER! Press [P] to throw Basalt Bomb!</b></color>");
 
         // Cached IMGUI textures & styles (Weathered Dark-Oak & Hammered Gold)
         private static bool _stylesReady;
@@ -222,6 +225,7 @@ namespace ValheimFlood.UI
             _scoreboardOpen = false;
             _toastMessage = string.Empty;
             _cachedToastFormatted = string.Empty;
+            ToastContent.text = string.Empty;
             ResetStringCaches();
             ResetArmadaWaveState();
             FloodIconAtlas.Dispose();
@@ -253,7 +257,8 @@ namespace ValheimFlood.UI
             }
 
             _toastMessage = message;
-            _cachedToastFormatted = "<color=#FFE294><b>" + message + "</b></color>";
+            _cachedToastFormatted = "<color=#FFE082><b>" + message + "</b></color>";
+            ToastContent.text = _cachedToastFormatted;
             _toastUntilTime = Time.unscaledTime + Mathf.Max(0.5f, durationSec);
         }
 
@@ -332,7 +337,10 @@ namespace ValheimFlood.UI
 
         public static void OnGuiDraw()
         {
-            if (GUIManager.IsHeadless() || !FloodStateMachine.IsMatchActive || Player.m_localPlayer == null)
+            if (GUIManager.IsHeadless() ||
+                !FloodStateMachine.IsMatchActive ||
+                Player.m_localPlayer == null ||
+                Menu.IsVisible())
             {
                 return;
             }
@@ -354,17 +362,20 @@ namespace ValheimFlood.UI
                 // 3. Subtle compact bottom-center drop-shadowed prompt at ComputeUtilityBarY(vh) (0 box!)
                 DrawDiegeticUtilityPrompt(vw, vh);
 
-                // 4. Transient Event Toast Banner
-                float topStackBottom = 68f;
+                // 4. Transient Event Toast Banner (dynamic word-wrapped height, min 48f, cleanly at Y = 66f below top header)
+                float topStackBottom = 66f;
                 if (!string.IsNullOrEmpty(_toastMessage) && Time.unscaledTime <= _toastUntilTime)
                 {
-                    float toastW = 540f;
+                    float toastW = Mathf.Min(560f, vw - 48f);
                     float toastX = (vw - toastW) * 0.5f;
-                    float toastY = topStackBottom + 6f;
-                    GUI.Box(new Rect(toastX, toastY, toastW, 34f), GUIContent.none, _panelStyle);
-                    DrawGoldTrim(toastX, toastY, toastW, 34f);
-                    GUI.Label(new Rect(toastX + 10f, toastY + 5f, toastW - 20f, 24f), _cachedToastFormatted, _centerWarnStyle);
-                    topStackBottom = toastY + 34f;
+                    float toastY = 66f;
+                    float innerW = toastW - 24f;
+                    float textH = _centerWarnStyle.CalcHeight(ToastContent, innerW);
+                    float toastH = Mathf.Max(48f, Mathf.Ceil(textH) + 18f);
+                    GUI.Box(new Rect(toastX, toastY, toastW, toastH), GUIContent.none, _panelStyle);
+                    DrawGoldTrim(toastX, toastY, toastW, toastH);
+                    GUI.Label(new Rect(toastX + 12f, toastY + 9f, innerW, toastH - 18f), ToastContent, _centerWarnStyle);
+                    topStackBottom = toastY + toastH;
                 }
 
                 // 5. Transient 3s Remote Phase Banner (with fade-out)
@@ -892,14 +903,17 @@ namespace ValheimFlood.UI
             GUI.DrawTexture(new Rect(vw - border, border, border, vh - (border * 2f)), _vignetteTex);
             GUI.color = prev;
 
-            float warnW = 430f;
+            float warnW = Mathf.Min(540f, vw - 48f);
             float warnX = (vw - warnW) * 0.5f;
-            float warnY = ComputeUtilityBarY(vh) - 44f;
-            GUI.Box(new Rect(warnX, warnY, warnW, 32f), GUIContent.none, _panelStyle);
-            DrawGoldTrim(warnX, warnY, warnW, 32f);
+            float innerW = warnW - 24f;
+            float textH = _centerWarnStyle.CalcHeight(SubmergedWarnContent, innerW);
+            float warnH = Mathf.Max(48f, Mathf.Ceil(textH) + 18f);
+            float warnY = ComputeUtilityBarY(vh) - warnH - 14f;
+            GUI.Box(new Rect(warnX, warnY, warnW, warnH), GUIContent.none, _panelStyle);
+            DrawGoldTrim(warnX, warnY, warnW, warnH);
             GUI.Label(
-                new Rect(warnX + 8f, warnY + 5f, warnW - 16f, 22f),
-                "<color=#FF8872><b>FREEZING SERPENT WATER! Press [P] to throw Basalt Bomb!</b></color>",
+                new Rect(warnX + 12f, warnY + 9f, innerW, warnH - 18f),
+                SubmergedWarnContent,
                 _centerWarnStyle);
         }
 
@@ -1109,13 +1123,13 @@ namespace ValheimFlood.UI
                 return;
             }
 
-            // Weathered Valheim Dark Oak (#22170F / #18100A) + Hammered Gold (#C89B3C / #FFD97D) + Warm Parchment (#F2E4C6)
-            _panelBgTex = MakeTex(new Color(0.133f, 0.090f, 0.059f, 0.93f));
-            _bannerBgTex = MakeTex(new Color(0.094f, 0.063f, 0.039f, 0.95f));
-            _podiumCardTex = MakeTex(new Color(0.169f, 0.118f, 0.078f, 0.92f));
-            _barBgTex = MakeTex(new Color(0.094f, 0.063f, 0.039f, 0.92f));
-            _barGoldTex = MakeTex(new Color(0.784f, 0.608f, 0.235f, 0.96f));
-            _goldTrimTex = MakeTex(new Color(0.784f, 0.608f, 0.235f, 0.95f));
+            // High-Contrast Obsidian-Oak (#0D0906 / #16100B) + Bright Gold (#FFE082) + Warm-White (#FFFDF7)
+            _panelBgTex = MakeTex(new Color(13f / 255f, 9f / 255f, 6f / 255f, 0.97f));
+            _bannerBgTex = MakeTex(new Color(13f / 255f, 9f / 255f, 6f / 255f, 0.98f));
+            _podiumCardTex = MakeTex(new Color(22f / 255f, 16f / 255f, 11f / 255f, 0.96f));
+            _barBgTex = MakeTex(new Color(13f / 255f, 9f / 255f, 6f / 255f, 0.94f));
+            _barGoldTex = MakeTex(new Color(201f / 255f, 131f / 255f, 26f / 255f, 0.98f));
+            _goldTrimTex = MakeTex(new Color(255f / 255f, 224f / 255f, 130f / 255f, 0.98f));
             _vignetteTex = MakeTex(Color.white);
 
             Color shadowColor = new Color(0.06f, 0.04f, 0.02f, 0.90f);
@@ -1228,7 +1242,8 @@ namespace ValheimFlood.UI
                 fontSize = 13,
                 alignment = TextAnchor.MiddleCenter,
                 richText = true,
-                normal = { textColor = warmParchmentColor }
+                wordWrap = true,
+                normal = { textColor = new Color(1f, 253f / 255f, 247f / 255f, 1f) }
             };
 
             _tableHeaderStyle = new GUIStyle(GUI.skin.label)

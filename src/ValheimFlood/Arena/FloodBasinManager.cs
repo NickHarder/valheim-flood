@@ -52,8 +52,18 @@ namespace ValheimFlood.Arena
 
         private static readonly List<ZDOID> TrackedBasinZdoIds = new List<ZDOID>();
         private static readonly List<ZDOID> TrackedScaffoldZdoIds = new List<ZDOID>();
+        private static readonly List<ZDOID>[] TrackedTeamScaffoldZdoIds =
+        {
+            new List<ZDOID>(),
+            new List<ZDOID>(),
+            new List<ZDOID>(),
+            new List<ZDOID>(),
+            new List<ZDOID>()
+        };
         private static readonly Dictionary<string, string> RemoteCustomBasins =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        private const float BayBannerPilingOffsetMeters = 7.8f;
 
         private static readonly Color[] BuildBayTeamColors =
         {
@@ -64,6 +74,7 @@ namespace ValheimFlood.Arena
         };
 
         private static GameObject _cornerLanternRoot;
+        private static readonly GameObject[] BayCornerLanternRoots = new GameObject[5];
 
         private static GameObject _coastalHarborDressingRoot;
         private static bool _hasCoastalDressingOrigin;
@@ -570,9 +581,10 @@ namespace ValheimFlood.Arena
             ZNetScene netScene = ZNetScene.instance;
             GameObject lanternPrefab = ResolveFirstAvailablePrefab(netScene, CornerLanternPrefabFallbacks);
 
-            float halfExtent = BuildBayHalfExtent;
-            float lanternY = BuildDeckWorldY + 0.25f;
-            float bannerY = BuildDeckWorldY + 1.85f;
+            // Seat corner lanterns cleanly atop the ±7.8m vertical wood_pole_log_4 seabed pilings
+            // (bay banners are mounted server-side directly onto those same pilings — zero mid-air floating banners).
+            float pilingOffset = BayBannerPilingOffsetMeters;
+            float lanternY = BuildDeckWorldY + 3.25f;
 
             GameObject stagingHolder = new GameObject("ValheimFlood_LanternStaging");
             stagingHolder.hideFlags = HideFlags.HideAndDontSave;
@@ -583,12 +595,13 @@ namespace ValheimFlood.Arena
                 float[] signs = { -1f, 1f };
                 for (int bay = 1; bay <= bayCount; bay++)
                 {
+                    GameObject bayRoot = new GameObject($"ValheimFlood_Bay{bay}_LanternRoot");
+                    bayRoot.transform.SetParent(_cornerLanternRoot.transform, false);
+                    BayCornerLanternRoots[bay] = bayRoot;
+
                     Vector3 bayCenter = GetBuildBayCenter(bay);
                     int slot = (bay - 1) % BuildBayTeamColors.Length;
                     Color teamColor = BuildBayTeamColors[slot];
-                    string preferredBanner = TeamBayPrimaryBanners[slot % TeamBayPrimaryBanners.Length];
-                    GameObject bannerPrefab = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, preferredBanner);
-                    GameObject effectiveLanternPrefab = lanternPrefab ?? bannerPrefab;
 
                     for (int sx = 0; sx < signs.Length; sx++)
                     {
@@ -596,12 +609,12 @@ namespace ValheimFlood.Arena
                         {
                             int cornerIndex = sx * 2 + sz + 1;
                             Vector3 cornerPos = new Vector3(
-                                bayCenter.x + signs[sx] * halfExtent,
+                                bayCenter.x + signs[sx] * pilingOffset,
                                 lanternY,
-                                bayCenter.z + signs[sz] * halfExtent);
+                                bayCenter.z + signs[sz] * pilingOffset);
 
                             GameObject beacon = CreateCornerLanternVisual(
-                                effectiveLanternPrefab,
+                                lanternPrefab,
                                 stagingHolder,
                                 cornerPos,
                                 teamColor,
@@ -610,34 +623,8 @@ namespace ValheimFlood.Arena
 
                             if (beacon != null)
                             {
-                                beacon.transform.SetParent(_cornerLanternRoot.transform, true);
+                                beacon.transform.SetParent(bayRoot.transform, true);
                                 beacon.SetActive(true);
-                            }
-
-                            if (bannerPrefab != null && bannerPrefab != effectiveLanternPrefab)
-                            {
-                                Vector3 toCenter = new Vector3(bayCenter.x - cornerPos.x, 0f, bayCenter.z - cornerPos.z);
-                                Quaternion faceCenter = toCenter.sqrMagnitude > 0.001f
-                                    ? Quaternion.LookRotation(toCenter.normalized, Vector3.up)
-                                    : Quaternion.identity;
-                                Vector3 outward = toCenter.sqrMagnitude > 0.001f ? -toCenter.normalized : Vector3.forward;
-                                Vector3 bannerPos = new Vector3(
-                                    cornerPos.x + outward.x * 0.45f,
-                                    bannerY,
-                                    cornerPos.z + outward.z * 0.45f);
-
-                                GameObject banner = InstantiateZeroZdoDecorativeVisual(
-                                    bannerPrefab,
-                                    stagingHolder.transform,
-                                    bannerPos,
-                                    faceCenter,
-                                    $"ValheimFlood_Bay{bay}_Banner_{cornerIndex}");
-
-                                if (banner != null)
-                                {
-                                    banner.transform.SetParent(_cornerLanternRoot.transform, true);
-                                    banner.SetActive(true);
-                                }
                             }
                         }
                     }
@@ -652,8 +639,27 @@ namespace ValheimFlood.Arena
             }
         }
 
+        public static void ClearTeamBuildBayCornerLanterns(int teamId)
+        {
+            if (teamId < 1 || teamId >= BayCornerLanternRoots.Length)
+            {
+                return;
+            }
+
+            if (BayCornerLanternRoots[teamId] != null)
+            {
+                UnityEngine.Object.Destroy(BayCornerLanternRoots[teamId]);
+                BayCornerLanternRoots[teamId] = null;
+            }
+        }
+
         public static void ClearBuildBayCornerLanterns()
         {
+            for (int i = 0; i < BayCornerLanternRoots.Length; i++)
+            {
+                BayCornerLanternRoots[i] = null;
+            }
+
             if (_cornerLanternRoot != null)
             {
                 UnityEngine.Object.Destroy(_cornerLanternRoot);
@@ -705,43 +711,44 @@ namespace ValheimFlood.Arena
                 GameObject bannerPrimary = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, "piece_banner01");
                 GameObject bannerSecondary = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, "piece_banner04");
 
-                float mooringBaseY = BuildDeckWorldY - 1.2f;
-                float bannerBaseY = BuildDeckWorldY + 1.5f;
+                float mooringTopY = BuildDeckWorldY + 1.2f;
+                float bannerBaseY = BuildDeckWorldY + 2.1f;
 
                 for (int i = 0; i < HarborOuterPierCornerOffsetsXZ.Length; i++)
                 {
                     Vector2 corner = HarborOuterPierCornerOffsetsXZ[i];
                     Vector3 cornerWorld = new Vector3(origin.x + corner.x, BuildDeckWorldY, origin.z + corner.y);
                     Vector3 toHarbor = new Vector3(origin.x - cornerWorld.x, 0f, origin.z - cornerWorld.z);
-                    Quaternion faceHarbor = toHarbor.sqrMagnitude > 0.001f
-                        ? Quaternion.LookRotation(toHarbor.normalized, Vector3.up)
-                        : Quaternion.identity;
-                    Vector3 outward = toHarbor.sqrMagnitude > 0.001f ? -toHarbor.normalized : Vector3.forward;
+                    Vector3 toHarborNorm = toHarbor.sqrMagnitude > 0.001f ? toHarbor.normalized : Vector3.forward;
+                    Quaternion faceHarbor = Quaternion.LookRotation(toHarborNorm, Vector3.up);
+                    Vector3 outward = -toHarborNorm;
 
-                    // Outer mooring post flanking the sea-wall corner
-                    Vector3 postPos = new Vector3(
-                        cornerWorld.x + outward.x * 1.4f,
-                        mooringBaseY,
-                        cornerWorld.z + outward.z * 1.4f);
-                    GameObject post = InstantiateZeroZdoDecorativeVisual(
-                        mooringPrefab,
-                        stagingHolder.transform,
-                        postPos,
-                        faceHarbor,
-                        $"ValheimFlood_HarborMooringPost_{i + 1}");
-
-                    if (post != null)
+                    // Vertical seabed-to-deck mooring piling flanking the sea-wall corner
+                    float postX = cornerWorld.x + outward.x * 1.4f;
+                    float postZ = cornerWorld.z + outward.z * 1.4f;
+                    for (float py = mooringTopY; py >= CoastalHarborMath.CoastalHarborSeabedY; py -= 4.0f)
                     {
-                        post.transform.SetParent(_coastalHarborDressingRoot.transform, true);
-                        post.SetActive(true);
+                        Vector3 postPos = new Vector3(postX, py, postZ);
+                        GameObject post = InstantiateZeroZdoDecorativeVisual(
+                            mooringPrefab,
+                            stagingHolder.transform,
+                            postPos,
+                            faceHarbor,
+                            $"ValheimFlood_HarborMooringPost_{i + 1}_{Mathf.RoundToInt(py)}");
+
+                        if (post != null)
+                        {
+                            post.transform.SetParent(_coastalHarborDressingRoot.transform, true);
+                            post.SetActive(true);
+                        }
                     }
 
-                    // Fluttering Viking banner pennant on the pier corner facing the harbor basin
+                    // Fluttering Viking banner pennant mounted flush onto the inward face of the mooring piling
                     GameObject bannerPrefab = (i % 2 == 0) ? bannerPrimary : bannerSecondary;
                     Vector3 bannerPos = new Vector3(
-                        cornerWorld.x - outward.x * 0.6f,
+                        postX + toHarborNorm.x * 0.16f,
                         bannerBaseY,
-                        cornerWorld.z - outward.z * 0.6f);
+                        postZ + toHarborNorm.z * 0.16f);
                     GameObject banner = InstantiateZeroZdoDecorativeVisual(
                         bannerPrefab,
                         stagingHolder.transform,
@@ -849,9 +856,28 @@ namespace ValheimFlood.Arena
                 bench.SetActive(true);
             }
 
-            // Viking Shoreline Banner facing the harbor
-            Vector3 bannerPos = perchPos + (forward * 1.15f) - (right * 2.35f);
-            bannerPos.y = SampleShorelineGroundY(bannerPos.x, bannerPos.z, perchPos.y) + 1.85f;
+            // Viking Shoreline Banner mounted on a grounded timber piling facing the harbor
+            Vector3 bannerBasePos = perchPos + (forward * 1.15f) - (right * 2.35f);
+            float bannerGroundY = SampleShorelineGroundY(bannerBasePos.x, bannerBasePos.z, perchPos.y);
+
+            GameObject overlookPostPrefab = ResolveFirstAvailablePrefab(netScene, HarborMooringPrefabFallbacks);
+            GameObject overlookPost = InstantiateZeroZdoDecorativeVisual(
+                overlookPostPrefab,
+                stagingParent,
+                new Vector3(bannerBasePos.x, bannerGroundY + 1.4f, bannerBasePos.z),
+                lookRot,
+                "ValheimFlood_OverlookBannerPost");
+
+            if (overlookPost != null)
+            {
+                overlookPost.transform.SetParent(dressingRoot, true);
+                overlookPost.SetActive(true);
+            }
+
+            Vector3 bannerPos = new Vector3(
+                bannerBasePos.x + forward.x * 0.16f,
+                bannerGroundY + 2.3f,
+                bannerBasePos.z + forward.z * 0.16f);
 
             GameObject bannerPrefab = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, "piece_banner01");
             GameObject banner = InstantiateZeroZdoDecorativeVisual(
@@ -1280,6 +1306,73 @@ namespace ValheimFlood.Arena
             return spawned;
         }
 
+        public static int DropTeamDryDockScaffoldServer(int teamId)
+        {
+            ClearTeamBuildBayCornerLanterns(teamId);
+
+            if (teamId < 1 || teamId > 4 || ZNet.instance == null || !ZNet.instance.IsServer() || ZDOMan.instance == null)
+            {
+                return 0;
+            }
+
+            var toDestroy = new List<ZDO>();
+            var seen = new HashSet<ZDOID>();
+            HashSet<ZDOID> protectedPlayers = CollectProtectedPlayerZdos();
+
+            List<ZDOID> teamTracked = TrackedTeamScaffoldZdoIds[teamId];
+            for (int i = 0; i < teamTracked.Count; i++)
+            {
+                ZDOID id = teamTracked[i];
+                if (id.IsNone() || protectedPlayers.Contains(id) || !seen.Add(id))
+                {
+                    continue;
+                }
+
+                ZDO zdo = ZDOMan.instance.GetZDO(id);
+                if (zdo != null && zdo.IsValid() && zdo.GetPrefab() != PlayerPrefabHash)
+                {
+                    toDestroy.Add(zdo);
+                }
+            }
+
+            foreach (ZDO zdo in ZDOMan.instance.m_objectsByID.Values)
+            {
+                if (zdo == null || !zdo.IsValid())
+                {
+                    continue;
+                }
+
+                if (protectedPlayers.Contains(zdo.m_uid) || zdo.GetPrefab() == PlayerPrefabHash)
+                {
+                    continue;
+                }
+
+                if (zdo.GetBool(FloodZdoKeys.DockScaffold, false) &&
+                    zdo.GetInt(FloodZdoKeys.OwnerTeam, 0) == teamId &&
+                    seen.Add(zdo.m_uid))
+                {
+                    toDestroy.Add(zdo);
+                }
+            }
+
+            teamTracked.Clear();
+            for (int i = TrackedScaffoldZdoIds.Count - 1; i >= 0; i--)
+            {
+                if (seen.Contains(TrackedScaffoldZdoIds[i]))
+                {
+                    TrackedScaffoldZdoIds.RemoveAt(i);
+                }
+            }
+
+            int destroyed = DestroyZdosWithOwnershipClaim(toDestroy);
+            if (destroyed > 0)
+            {
+                Jotunn.Logger.LogInfo($"[FloodBasinManager] Dropped {destroyed} dry-dock scaffold/piling/banner ZDO(s) for Team {teamId}.");
+            }
+
+            return destroyed;
+        }
+
         public static int DropDockScaffoldsServer()
         {
             ClearBuildBayCornerLanterns();
@@ -1327,6 +1420,11 @@ namespace ValheimFlood.Arena
             }
 
             TrackedScaffoldZdoIds.Clear();
+            for (int t = 0; t < TrackedTeamScaffoldZdoIds.Length; t++)
+            {
+                TrackedTeamScaffoldZdoIds[t].Clear();
+            }
+
             int destroyed = DestroyZdosWithOwnershipClaim(toDestroy);
             if (destroyed > 0)
             {
@@ -1340,6 +1438,10 @@ namespace ValheimFlood.Arena
         {
             TrackedBasinZdoIds.Clear();
             TrackedScaffoldZdoIds.Clear();
+            for (int t = 0; t < TrackedTeamScaffoldZdoIds.Length; t++)
+            {
+                TrackedTeamScaffoldZdoIds[t].Clear();
+            }
             IsSkyBasinActive = false;
             ActiveBasinName = string.Empty;
             RestoreHiddenBuildBayClutter();
@@ -1413,23 +1515,32 @@ namespace ValheimFlood.Arena
 
         private static int SpawnDryDockScaffoldsServer()
         {
-            GameObject floorPrefab = ZNetScene.instance.GetPrefab("wood_floor");
+            ZNetScene netScene = ZNetScene.instance;
+            GameObject floorPrefab = netScene.GetPrefab("wood_floor");
             GameObject pierPrefab = IsCoastalOceanMode
-                ? (ZNetScene.instance.GetPrefab("wood_pole_log_4")
-                    ?? ZNetScene.instance.GetPrefab("wood_pole2")
-                    ?? ZNetScene.instance.GetPrefab("stone_pillar")
+                ? (netScene.GetPrefab("wood_pole_log_4")
+                    ?? netScene.GetPrefab("wood_pole2")
+                    ?? netScene.GetPrefab("stone_pillar")
                     ?? floorPrefab)
-                : (ZNetScene.instance.GetPrefab("wood_pole2")
-                    ?? ZNetScene.instance.GetPrefab("stone_pillar")
+                : (netScene.GetPrefab("wood_pole2")
+                    ?? netScene.GetPrefab("stone_pillar")
                     ?? floorPrefab);
+            GameObject bannerPilingPrefab = ResolveFirstAvailablePrefab(netScene, HarborMooringPrefabFallbacks) ?? pierPrefab;
 
             if (floorPrefab == null)
             {
                 return 0;
             }
 
+            for (int t = 0; t < TrackedTeamScaffoldZdoIds.Length; t++)
+            {
+                TrackedTeamScaffoldZdoIds[t].Clear();
+            }
+
             int spawned = 0;
             bool coastal = IsCoastalOceanMode;
+            float[] legOffsets = { -4f, 4f };
+            float[] bannerPilingSigns = { -1f, 1f };
 
             for (int bay = 1; bay <= 4; bay++)
             {
@@ -1442,7 +1553,7 @@ namespace ValheimFlood.Arena
                     for (int dz = -4; dz <= 4; dz += 2)
                     {
                         Vector3 tilePos = new Vector3(bayCenter.x + dx, deckY, bayCenter.z + dz);
-                        if (SpawnScaffoldPiece(floorPrefab, tilePos, Quaternion.identity))
+                        if (SpawnScaffoldPiece(floorPrefab, tilePos, Quaternion.identity, bay))
                         {
                             spawned++;
                         }
@@ -1452,7 +1563,6 @@ namespace ValheimFlood.Arena
                 // 4 corner vertical cradle legs beneath the dry-dock deck (extending to Y = 20m seabed in coastal mode)
                 if (pierPrefab != null)
                 {
-                    float[] legOffsets = { -4f, 4f };
                     for (int ix = 0; ix < legOffsets.Length; ix++)
                     {
                         for (int iz = 0; iz < legOffsets.Length; iz++)
@@ -1462,7 +1572,7 @@ namespace ValheimFlood.Arena
                                 for (float ly = bayCenter.y - 2.0f; ly >= CoastalHarborMath.CoastalHarborSeabedY; ly -= 4.0f)
                                 {
                                     Vector3 legPos = new Vector3(bayCenter.x + legOffsets[ix], ly, bayCenter.z + legOffsets[iz]);
-                                    if (SpawnScaffoldPiece(pierPrefab, legPos, Quaternion.identity))
+                                    if (SpawnScaffoldPiece(pierPrefab, legPos, Quaternion.identity, bay))
                                     {
                                         spawned++;
                                     }
@@ -1474,10 +1584,52 @@ namespace ValheimFlood.Arena
                                     bayCenter.x + legOffsets[ix],
                                     bayCenter.y - 2.6f,
                                     bayCenter.z + legOffsets[iz]);
-                                if (SpawnScaffoldPiece(pierPrefab, legPos, Quaternion.identity))
+                                if (SpawnScaffoldPiece(pierPrefab, legPos, Quaternion.identity, bay))
                                 {
                                     spawned++;
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // 4 outer bay vertical wood_pole_log_4 seabed pilings at ±7.8m with team banners mounted flush onto each piling
+                int slot = (bay - 1) % TeamBayPrimaryBanners.Length;
+                GameObject bannerPrefab = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, TeamBayPrimaryBanners[slot]);
+                float minPilingY = coastal ? CoastalHarborMath.CoastalHarborSeabedY : (bayCenter.y - 4.0f);
+
+                for (int sx = 0; sx < bannerPilingSigns.Length; sx++)
+                {
+                    for (int sz = 0; sz < bannerPilingSigns.Length; sz++)
+                    {
+                        float px = bayCenter.x + bannerPilingSigns[sx] * BayBannerPilingOffsetMeters;
+                        float pz = bayCenter.z + bannerPilingSigns[sz] * BayBannerPilingOffsetMeters;
+
+                        if (bannerPilingPrefab != null)
+                        {
+                            for (float py = bayCenter.y + 1.2f; py >= minPilingY; py -= 4.0f)
+                            {
+                                Vector3 pilingPos = new Vector3(px, py, pz);
+                                if (SpawnScaffoldPiece(bannerPilingPrefab, pilingPos, Quaternion.identity, bay))
+                                {
+                                    spawned++;
+                                }
+                            }
+                        }
+
+                        if (bannerPrefab != null && bannerPilingPrefab != null)
+                        {
+                            Vector3 toCenter = new Vector3(bayCenter.x - px, 0f, bayCenter.z - pz);
+                            Vector3 toCenterNorm = toCenter.sqrMagnitude > 0.001f ? toCenter.normalized : Vector3.forward;
+                            Quaternion faceCenter = Quaternion.LookRotation(toCenterNorm, Vector3.up);
+                            Vector3 bannerPos = new Vector3(
+                                px + toCenterNorm.x * 0.16f,
+                                bayCenter.y + 2.15f,
+                                pz + toCenterNorm.z * 0.16f);
+
+                            if (SpawnScaffoldPiece(bannerPrefab, bannerPos, faceCenter, bay))
+                            {
+                                spawned++;
                             }
                         }
                     }
@@ -1487,7 +1639,7 @@ namespace ValheimFlood.Arena
             return spawned;
         }
 
-        private static bool SpawnScaffoldPiece(GameObject prefab, Vector3 pos, Quaternion rot)
+        private static bool SpawnScaffoldPiece(GameObject prefab, Vector3 pos, Quaternion rot, int ownerTeamId)
         {
             GameObject go = UnityEngine.Object.Instantiate(prefab, pos, rot);
             if (go == null)
@@ -1506,6 +1658,12 @@ namespace ValheimFlood.Arena
                     zdo.Persistent = false;
                     zdo.Set(FloodZdoKeys.RoundPiece, true);
                     zdo.Set(FloodZdoKeys.DockScaffold, true);
+                    if (ownerTeamId >= 1 && ownerTeamId <= 4)
+                    {
+                        zdo.Set(FloodZdoKeys.OwnerTeam, ownerTeamId);
+                        TrackedTeamScaffoldZdoIds[ownerTeamId].Add(zdo.m_uid);
+                    }
+
                     TrackedScaffoldZdoIds.Add(zdo.m_uid);
                     return true;
                 }
