@@ -924,6 +924,38 @@ namespace ValheimFlood.Core
         public const float CoastalFloodTargetWorldY = FloodConstants.SeaLevelY + 0.78f; // 30.78f
         public const float CoastalOvertimeMaxSurgeMeters = 3.2f;
         public const float CoastalHarborSeabedY = 20.0f;
+        public const float CoastalSubmergedStoneMaxY = 33.5f;
+
+        /// <summary>
+        /// Pure-C# CoastalOcean blueprint piece filter:
+        /// skips stray open-water gates/doors and submerged sky-basin stone ruins
+        /// (<c>stone_floor*</c>, <c>stone_pillar*</c>, <c>stone_wall*</c>, <c>stone_arch*</c> below 33.5m)
+        /// so the natural fjord cove seabed remains clean Valheim water and shoreline.
+        /// </summary>
+        public static bool ShouldSkipCoastalBlueprintPiece(string prefabName, float worldY)
+        {
+            if (string.IsNullOrWhiteSpace(prefabName))
+            {
+                return true;
+            }
+
+            string lower = prefabName.Trim().ToLowerInvariant();
+            if (lower.Contains("gate") || lower.Contains("door"))
+            {
+                return true;
+            }
+
+            if (worldY < CoastalSubmergedStoneMaxY &&
+                (lower.StartsWith("stone_floor", StringComparison.Ordinal) ||
+                 lower.StartsWith("stone_pillar", StringComparison.Ordinal) ||
+                 lower.StartsWith("stone_wall", StringComparison.Ordinal) ||
+                 lower.StartsWith("stone_arch", StringComparison.Ordinal)))
+            {
+                return true;
+            }
+
+            return false;
+        }
 
         // Coastal harbor candidate thresholds (NW quadrant X in [-5800, -2200], Z in [2200, 5800])
         public const float HarborScanMinX = -5800f;

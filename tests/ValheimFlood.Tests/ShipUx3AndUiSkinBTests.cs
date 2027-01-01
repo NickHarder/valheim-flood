@@ -488,18 +488,39 @@ namespace ValheimFlood.Tests
                 modPath,
                 new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
 
-            // 1. All 4 flood_dragon_prow assets embedded verbatim in ValheimFlood.dll
+            // 1. All 20 custom 3D model assets (5 models x 4 files) embedded verbatim in ValheimFlood.dll
             var embeddedResources = modAssembly.MainModule.Resources
                 .OfType<EmbeddedResource>()
                 .ToList();
 
-            string[] requiredAssets =
+            var expectedObjCounts = new Dictionary<string, (int Verts, int Faces)>(StringComparer.OrdinalIgnoreCase)
             {
-                "flood_dragon_prow.obj",
-                "flood_dragon_prow_albedo.png",
-                "flood_dragon_prow_normal.png",
-                "flood_dragon_prow_emission.png"
+                ["flood_dragon_prow.obj"] = (714, 1300),
+                ["flood_viking_barge_hull.obj"] = (1150, 2048),
+                ["flood_viking_square_sail.obj"] = (390, 752),
+                ["flood_deck_ballista.obj"] = (552, 948),
+                ["flood_runic_ward_pylon.obj"] = (450, 848)
             };
+
+            string[] modelBases =
+            {
+                "flood_dragon_prow",
+                "flood_viking_barge_hull",
+                "flood_viking_square_sail",
+                "flood_deck_ballista",
+                "flood_runic_ward_pylon"
+            };
+
+            var requiredAssets = new List<string>(20);
+            foreach (string modelBase in modelBases)
+            {
+                requiredAssets.Add($"{modelBase}.obj");
+                requiredAssets.Add($"{modelBase}_albedo.png");
+                requiredAssets.Add($"{modelBase}_normal.png");
+                requiredAssets.Add($"{modelBase}_emission.png");
+            }
+
+            Assert.Equal(20, requiredAssets.Count);
 
             foreach (string fileName in requiredAssets)
             {
@@ -515,21 +536,29 @@ namespace ValheimFlood.Tests
                 Assert.True(File.Exists(diskPath), $"Missing asset on disk: {diskPath}");
                 Assert.Equal(File.ReadAllBytes(diskPath), embeddedBytes);
 
-                if (fileName.EndsWith(".obj", StringComparison.OrdinalIgnoreCase))
+                if (expectedObjCounts.TryGetValue(fileName, out var expectedCounts))
                 {
                     string objText = System.Text.Encoding.UTF8.GetString(embeddedBytes);
                     int vCount = objText.Split('\n').Count(l => l.StartsWith("v ", StringComparison.Ordinal));
                     int fCount = objText.Split('\n').Count(l => l.StartsWith("f ", StringComparison.Ordinal));
-                    Assert.Equal(714, vCount);
-                    Assert.Equal(1300, fCount);
+                    Assert.Equal(expectedCounts.Verts, vCount);
+                    Assert.Equal(expectedCounts.Faces, fCount);
                 }
             }
 
-            // 2. FloodCustomModelBuilder exists, gates on GUIManager.IsHeadless, uses HideFlags, RecalculateBounds/Tangents, wood_pole_log_4
+            // 2. FloodCustomModelBuilder exists, gates on GUIManager.IsHeadless, uses HideFlags,
+            //    RecalculateBounds/Tangents, wood_pole_log_4 / stone_wall_2x1, and exposes all 5 model builders
             TypeDefinition? prowBuilder = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodCustomModelBuilder");
             Assert.NotNull(prowBuilder);
 
-            var builderMethodCalls = prowBuilder!.Methods
+            Assert.Contains(prowBuilder!.Methods, m => m.Name == "CreateDragonProwInstance");
+            Assert.Contains(prowBuilder.Methods, m => m.Name == "CreateVikingBargeHullInstance");
+            Assert.Contains(prowBuilder.Methods, m => m.Name == "CreateVikingSquareSailInstance");
+            Assert.Contains(prowBuilder.Methods, m => m.Name == "CreateDeckBallistaInstance");
+            Assert.Contains(prowBuilder.Methods, m => m.Name == "CreateRunicWardPylonInstance");
+            Assert.Contains(prowBuilder.Methods, m => m.Name == "Dispose");
+
+            var builderMethodCalls = prowBuilder.Methods
                 .Where(m => m.HasBody)
                 .SelectMany(m => m.Body.Instructions)
                 .Select(i => i.Operand)
@@ -550,17 +579,39 @@ namespace ValheimFlood.Tests
             Assert.Contains("RecalculateTangents", builderMethodCalls);
             Assert.Contains("LoadImage", builderMethodCalls);
             Assert.Contains("wood_pole_log_4", builderStringLiterals);
+            Assert.Contains("stone_wall_2x1", builderStringLiterals);
             Assert.Contains("_BumpMap", builderStringLiterals);
             Assert.Contains("_EmissionMap", builderStringLiterals);
             Assert.Contains("_EMISSION", builderStringLiterals);
 
-            // 3. DrakkarShipEngine exposes TryGetTeamShipwrightHullDisplayName and mounts dragon prow figureheads
+            // 3. DrakkarShipEngine exposes TryGetTeamShipwrightHullDisplayName, mounts Viking barge hull,
+            //    billowing square sail, deck ballista, runic ward pylon, and gunwale round shields
             TypeDefinition? drakkarType = modAssembly.MainModule.GetType("ValheimFlood.Combat.DrakkarShipEngine");
             Assert.NotNull(drakkarType);
             Assert.Contains(drakkarType!.Methods, m => m.Name == "TryGetTeamShipwrightHullDisplayName" && m.Parameters.Count == 2);
-            Assert.Contains(
-                drakkarType.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions),
-                i => i.Operand is MethodReference mr && mr.Name == "EnsureDragonProwMountedOnShip");
+
+            var drakkarCalls = drakkarType.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand)
+                .OfType<MethodReference>()
+                .Select(mr => mr.Name)
+                .ToHashSet(StringComparer.Ordinal);
+
+            var drakkarStrings = drakkarType.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Where(i => i.Operand is string)
+                .Select(i => (string)i.Operand)
+                .ToHashSet(StringComparer.Ordinal);
+
+            Assert.Contains("EnsureVikingBargeHullMountedOnShip", drakkarCalls);
+            Assert.Contains("EnsureVikingSquareSailMountedOnShip", drakkarCalls);
+            Assert.Contains("EnsureDeckBallistaMountedOnShip", drakkarCalls);
+            Assert.Contains("EnsureRunicWardPylonMountedOnShip", drakkarCalls);
+            Assert.Contains("EnsureGunwaleShieldsMountedOnShip", drakkarCalls);
+            Assert.Contains("ShieldWood", drakkarStrings);
+            Assert.Contains("ShieldBanded", drakkarStrings);
 
             // 4. FloodHudOverlay queries DrakkarShipEngine.TryGetTeamShipwrightHullDisplayName
             TypeDefinition? hudType = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodHudOverlay");
@@ -569,19 +620,71 @@ namespace ValheimFlood.Tests
                 hudType!.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions),
                 i => i.Operand is MethodReference mr && mr.Name == "TryGetTeamShipwrightHullDisplayName");
 
-            // 5. FloodBasinManager exposes ResolveDeepOffshoreWaterPosition, ShouldSkipCoastalBlueprintPiece, and mounts harbor pier dragon prow
+            // 5. FloodBasinManager exposes ResolveDeepOffshoreWaterPosition, ShouldSkipCoastalBlueprintPiece(string, float), and mounts harbor pier dragon prow
             TypeDefinition? basinType = modAssembly.MainModule.GetType("ValheimFlood.Arena.FloodBasinManager");
             Assert.NotNull(basinType);
             Assert.Contains(basinType!.Methods, m => m.Name == "ResolveDeepOffshoreWaterPosition");
-            Assert.Contains(basinType.Methods, m => m.Name == "ShouldSkipCoastalBlueprintPiece");
+            Assert.Contains(
+                basinType.Methods,
+                m => m.Name == "ShouldSkipCoastalBlueprintPiece" &&
+                     m.Parameters.Count == 2 &&
+                     m.Parameters[0].ParameterType.FullName == "System.String" &&
+                     m.Parameters[1].ParameterType.FullName == "System.Single");
             Assert.Contains(
                 basinType.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions),
                 i => i.Operand is MethodReference mr && mr.Name == "CreateHarborPierDragonProw");
 
-            // 6. MeadhallBasin.blueprint no longer has stray open-water north darkwood_gate at (0, 4, 36)
+            // 6. FloodStateMachine exposes GrantBonusGoldForTestingServer(int) and suppresses MessageHud.QueueUnlockMsg during active rounds
+            TypeDefinition? stateMachineType = modAssembly.MainModule.GetType("ValheimFlood.Match.FloodStateMachine");
+            Assert.NotNull(stateMachineType);
+
+            MethodDefinition? grantGoldMethod = stateMachineType!.Methods.FirstOrDefault(m =>
+                m.Name == "GrantBonusGoldForTestingServer" &&
+                m.IsPublic &&
+                m.IsStatic &&
+                m.Parameters.Count == 1 &&
+                m.Parameters[0].ParameterType.FullName == "System.Int32");
+            Assert.NotNull(grantGoldMethod);
+            Assert.Contains(
+                grantGoldMethod!.Body.Instructions,
+                i => i.Operand is MethodReference mr && mr.Name == "RefundBuildPiece");
+            Assert.Contains(
+                grantGoldMethod.Body.Instructions,
+                i => i.Operand is MethodReference mr && mr.Name == "BroadcastSingleEconomyServer");
+
+            TypeDefinition? unlockPatchType = stateMachineType.NestedTypes.FirstOrDefault(t => t.Name == "UnlockPopupSuppressionPatch");
+            Assert.NotNull(unlockPatchType);
+            Assert.Contains(unlockPatchType!.Methods, m => m.Name == "MessageHud_QueueUnlockMsg_Prefix");
+
+            // 7. MeadhallBasin.blueprint no longer has stray open-water north darkwood_gate at (0, 4, 36)
             string meadhallPath = Path.Combine(repoRoot, "src", "ValheimFlood", "Arena", "DefaultArenas", "MeadhallBasin.blueprint");
             string meadhallRaw = File.ReadAllText(meadhallPath);
             Assert.DoesNotContain("darkwood_gate;Building;0;4;36;", meadhallRaw, StringComparison.Ordinal);
+        }
+
+        [Theory]
+        [InlineData("stone_floor", 25.5f, true)]
+        [InlineData("stone_floor_2x2", 30.0f, true)]
+        [InlineData("stone_pillar", 26.5f, true)]
+        [InlineData("stone_pillar", 30.5f, true)]
+        [InlineData("stone_wall_4x2", 27.5f, true)]
+        [InlineData("stone_wall_2x1", 33.4f, true)]
+        [InlineData("stone_arch", 31.0f, true)]
+        [InlineData("stone_pillar", 33.5f, false)]
+        [InlineData("stone_wall_4x2", 36.0f, false)]
+        [InlineData("stone_floor", 34.0f, false)]
+        [InlineData("darkwood_gate", 37.0f, true)]
+        [InlineData("wood_door", 35.0f, true)]
+        [InlineData("wood_floor", 32.2f, false)]
+        [InlineData("wood_pole_log_4", 26.0f, false)]
+        [InlineData("piece_walltorch", 32.5f, false)]
+        public void ShouldSkipCoastalBlueprintPiece_SkipsSubmergedStoneRuinsAndGatesOnly(
+            string prefabName,
+            float worldY,
+            bool expectedSkip)
+        {
+            Assert.Equal(33.5f, CoastalHarborMath.CoastalSubmergedStoneMaxY, precision: 3);
+            Assert.Equal(expectedSkip, CoastalHarborMath.ShouldSkipCoastalBlueprintPiece(prefabName, worldY));
         }
 
         private static IEnumerable<TypeDefinition> EnumerateAllTypes(IEnumerable<TypeDefinition> types)

@@ -85,6 +85,22 @@
     <EmbeddedResource Include="Assets/CustomModels/flood_dragon_prow_albedo.png" />
     <EmbeddedResource Include="Assets/CustomModels/flood_dragon_prow_normal.png" />
     <EmbeddedResource Include="Assets/CustomModels/flood_dragon_prow_emission.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_viking_barge_hull.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_viking_barge_hull_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_viking_barge_hull_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_viking_barge_hull_emission.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_viking_square_sail.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_viking_square_sail_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_viking_square_sail_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_viking_square_sail_emission.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_deck_ballista.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_deck_ballista_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_deck_ballista_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_deck_ballista_emission.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_runic_ward_pylon.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_runic_ward_pylon_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_runic_ward_pylon_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_runic_ward_pylon_emission.png" />
   </ItemGroup>
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />

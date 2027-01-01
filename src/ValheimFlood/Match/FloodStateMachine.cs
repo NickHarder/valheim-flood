@@ -4,6 +4,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
 using ValheimFlood.Arena;
@@ -664,6 +665,25 @@ namespace ValheimFlood.Match
             {
                 Jotunn.Logger.LogInfo($"[ValheimFlood] Match stopped: {reason}");
                 ShowLocalCenterMessage($"ValheimFlood ended: {reason}");
+            }
+        }
+
+        public static void GrantBonusGoldForTestingServer(int amount)
+        {
+            if (amount <= 0 || ZNet.instance == null || !ZNet.instance.IsServer() || !IsMatchActive)
+            {
+                return;
+            }
+
+            foreach (PlayerMatchState p in Economy.Players.Values)
+            {
+                if (p == null || p.IsBot || string.IsNullOrEmpty(p.PeerId))
+                {
+                    continue;
+                }
+
+                Economy.RefundBuildPiece(p.PeerId, p.TeamId, amount);
+                BroadcastSingleEconomyServer(p.PeerId);
             }
         }
 
@@ -6196,6 +6216,21 @@ namespace ValheimFlood.Match
             }
 
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// Suppresses vanilla Valheim "New item / New material / New recipe" unlock banners
+        /// during active ValheimFlood rounds so combat &amp; shipwright HUD stays clutter-free.
+        /// </summary>
+        [HarmonyPatch]
+        private static class UnlockPopupSuppressionPatch
+        {
+            [HarmonyPatch(typeof(MessageHud), nameof(MessageHud.QueueUnlockMsg), new[] { typeof(Sprite), typeof(string), typeof(string) })]
+            [HarmonyPrefix]
+            private static bool MessageHud_QueueUnlockMsg_Prefix()
+            {
+                return !IsMatchActive;
+            }
         }
     }
 }

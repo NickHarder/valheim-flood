@@ -1146,7 +1146,9 @@ namespace ValheimFlood.Arena
                     continue;
                 }
 
-                if (coastalMode && ShouldSkipCoastalBlueprintPiece(entry))
+                Vector3 worldPos = origin + new Vector3(entry.PosX, entry.PosY, entry.PosZ);
+
+                if (coastalMode && ShouldSkipCoastalBlueprintPiece(entry.PrefabName, worldPos.y))
                 {
                     continue;
                 }
@@ -1156,8 +1158,6 @@ namespace ValheimFlood.Arena
                 {
                     continue;
                 }
-
-                Vector3 worldPos = origin + new Vector3(entry.PosX, entry.PosY, entry.PosZ);
 
                 // In OpenWorldCoast mode, avoid burying static perimeter walls inside natural shoreline hills.
                 if (coastalMode && isOpenWorldCoast && wg != null)
@@ -1292,21 +1292,19 @@ namespace ValheimFlood.Arena
             return ConfiguredSkyBasinOrigin;
         }
 
-        internal static bool ShouldSkipCoastalBlueprintPiece(BlueprintPieceEntry entry)
+        public static bool ShouldSkipCoastalBlueprintPiece(string prefabName, float worldY)
         {
-            if (entry == null || string.IsNullOrWhiteSpace(entry.PrefabName))
+            return CoastalHarborMath.ShouldSkipCoastalBlueprintPiece(prefabName, worldY);
+        }
+
+        internal static bool ShouldSkipCoastalBlueprintPiece(BlueprintPieceEntry entry, float originY)
+        {
+            if (entry == null)
             {
                 return true;
             }
 
-            string lower = entry.PrefabName.ToLowerInvariant();
-            // Never leave stray isolated wooden gates/doors sticking out of open cove water in CoastalOcean mode.
-            if (lower.Contains("gate") || lower.Contains("door"))
-            {
-                return true;
-            }
-
-            return false;
+            return ShouldSkipCoastalBlueprintPiece(entry.PrefabName, originY + entry.PosY);
         }
 
         private static bool ShouldSupportWithCoastalPiling(BlueprintPieceEntry entry)

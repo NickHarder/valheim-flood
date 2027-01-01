@@ -81,6 +81,7 @@ namespace ValheimFlood.Combat
         private const float CatapultRecoilDurationSec = 0.55f;
         private const float CatapultRecoilDistanceMeters = 0.55f;
         private const float CatapultMuzzleHopDegrees = 4.0f;
+        public const string GunwaleShieldsObjectName = "ValheimFlood_GunwaleShields";
 
         private static readonly Vector3 YardarmLocalOffset = new Vector3(0f, 6.8f, 0f);
         private static readonly string[] CatapultMuzzleVfxCandidates =
@@ -311,6 +312,34 @@ namespace ValheimFlood.Combat
             return false;
         }
 
+        private static FloodShipClass ResolveShipClassFromInstance(Ship ship, int teamId)
+        {
+            if (ship != null && !string.IsNullOrEmpty(ship.name))
+            {
+                if (ship.name.StartsWith("Raft", StringComparison.OrdinalIgnoreCase))
+                {
+                    return FloodShipClass.Raft;
+                }
+
+                if (ship.name.StartsWith("Karve", StringComparison.OrdinalIgnoreCase))
+                {
+                    return FloodShipClass.Karve;
+                }
+
+                if (ship.name.StartsWith("VikingShip_Ashlands", StringComparison.OrdinalIgnoreCase))
+                {
+                    return FloodShipClass.Drakkar;
+                }
+
+                if (ship.name.StartsWith("VikingShip", StringComparison.OrdinalIgnoreCase))
+                {
+                    return FloodShipClass.Longship;
+                }
+            }
+
+            return GetTeamShipClass(teamId);
+        }
+
         private static bool IsCustomSailingRaft(Ship ship, int teamId)
         {
             if (ship == null || !IsValidTeam(teamId))
@@ -318,12 +347,306 @@ namespace ValheimFlood.Combat
                 return false;
             }
 
-            if (HasTeamShipwrightHull(teamId) || GetTeamShipClass(teamId) != FloodShipClass.Raft)
+            return ResolveShipClassFromInstance(ship, teamId) == FloodShipClass.Raft;
+        }
+
+        private static void EnsureCustomRaftBargeVisuals(Ship ship)
+        {
+            if (GUIManager.IsHeadless() || ship == null)
             {
-                return false;
+                return;
             }
 
-            return ship.name != null && ship.name.StartsWith("Raft", StringComparison.OrdinalIgnoreCase);
+            FloodCustomModelBuilder.EnsureVikingBargeHullMountedOnShip(ship);
+            FloodCustomModelBuilder.EnsureVikingSquareSailMountedOnShip(ship);
+        }
+
+        private static void EnsureShipVisualSuperstructure(Ship ship, int teamId)
+        {
+            if (GUIManager.IsHeadless() || ship == null)
+            {
+                return;
+            }
+
+            FloodShipClass shipClass = ResolveShipClassFromInstance(ship, teamId);
+            if (shipClass == FloodShipClass.Raft)
+            {
+                EnsureCustomRaftBargeVisuals(ship);
+            }
+            else if (shipClass == FloodShipClass.Karve || shipClass == FloodShipClass.Longship)
+            {
+                EnsureGunwaleShieldsMountedOnShip(ship, shipClass);
+            }
+        }
+
+        private static void HideVanillaTurretVisualsForBallista(GameObject turretRoot)
+        {
+            if (GUIManager.IsHeadless() || turretRoot == null)
+            {
+                return;
+            }
+
+            Renderer[] renderers = turretRoot.GetComponentsInChildren<Renderer>(true);
+            if (renderers == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                if (renderers[i] != null)
+                {
+                    renderers[i].enabled = false;
+                }
+            }
+        }
+
+        private static void EnsureGunwaleShieldsMountedOnShip(Ship ship, FloodShipClass shipClass)
+        {
+            if (GUIManager.IsHeadless() || ship == null)
+            {
+                return;
+            }
+
+            if (shipClass != FloodShipClass.Karve && shipClass != FloodShipClass.Longship)
+            {
+                return;
+            }
+
+            if (ship.transform.Find(GunwaleShieldsObjectName) != null)
+            {
+                return;
+            }
+
+            GameObject shieldWoodPrefab = ResolveShieldItemPrefab("ShieldWood");
+            GameObject shieldBandedPrefab = ResolveShieldItemPrefab("ShieldBanded");
+            if (shieldWoodPrefab == null && shieldBandedPrefab == null)
+            {
+                return;
+            }
+
+            GameObject stagingHolder = new GameObject("ValheimFlood_GunwaleShieldStaging")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            stagingHolder.SetActive(false);
+
+            GameObject container = new GameObject(GunwaleShieldsObjectName)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            container.transform.SetParent(ship.transform, false);
+            container.transform.localPosition = Vector3.zero;
+            container.transform.localRotation = Quaternion.identity;
+            container.transform.localScale = Vector3.one;
+
+            int perSide = shipClass == FloodShipClass.Longship ? 6 : 4;
+            float zSpan = shipClass == FloodShipClass.Longship ? 3.25f : 1.65f;
+            float midHalfBeam = shipClass == FloodShipClass.Longship ? 1.62f : 1.18f;
+            float endHalfBeam = shipClass == FloodShipClass.Longship ? 1.34f : 1.02f;
+            float midRailY = shipClass == FloodShipClass.Longship ? 1.36f : 1.02f;
+            float endRailY = shipClass == FloodShipClass.Longship ? 1.48f : 1.10f;
+            float shieldScale = shipClass == FloodShipClass.Longship ? 0.94f : 0.86f;
+
+            try
+            {
+                for (int sideIdx = 0; sideIdx < 2; sideIdx++)
+                {
+                    bool starboard = sideIdx == 0;
+                    float sideSign = starboard ? 1f : -1f;
+
+                    for (int i = 0; i < perSide; i++)
+                    {
+                        float frac = perSide > 1 ? (float)i / (perSide - 1) : 0.5f;
+                        float localZ = Mathf.Lerp(-zSpan, zSpan, frac);
+                        float endCurve = zSpan > 0.01f ? Mathf.Abs(localZ) / zSpan : 0f;
+                        float curveSq = endCurve * endCurve;
+                        float localX = Mathf.Lerp(midHalfBeam, endHalfBeam, curveSq) * sideSign;
+                        float localY = Mathf.Lerp(midRailY, endRailY, curveSq);
+
+                        bool useWood = ((i + sideIdx) & 1) == 0;
+                        GameObject prefab = useWood
+                            ? (shieldWoodPrefab ?? shieldBandedPrefab)
+                            : (shieldBandedPrefab ?? shieldWoodPrefab);
+
+                        GameObject shieldGo = InstantiateZeroZdoGunwaleShield(
+                            prefab,
+                            stagingHolder.transform,
+                            $"GunwaleShield_{(starboard ? "S" : "P")}_{i + 1}");
+
+                        if (shieldGo == null)
+                        {
+                            continue;
+                        }
+
+                        Quaternion baseRot = ComputeOutwardShieldRotation(shieldGo, starboard);
+                        Quaternion gunwaleTilt = Quaternion.Euler(0f, 0f, starboard ? -8f : 8f);
+
+                        shieldGo.transform.SetParent(container.transform, false);
+                        shieldGo.transform.localPosition = new Vector3(localX, localY, localZ);
+                        shieldGo.transform.localRotation = gunwaleTilt * baseRot;
+                        shieldGo.transform.localScale = Vector3.one * shieldScale;
+                        shieldGo.SetActive(true);
+                    }
+                }
+            }
+            finally
+            {
+                if (stagingHolder != null)
+                {
+                    UnityEngine.Object.Destroy(stagingHolder);
+                }
+            }
+        }
+
+        private static GameObject ResolveShieldItemPrefab(string prefabName)
+        {
+            if (ObjectDB.instance != null)
+            {
+                GameObject itemPrefab = ObjectDB.instance.GetItemPrefab(prefabName);
+                if (itemPrefab != null)
+                {
+                    return itemPrefab;
+                }
+            }
+
+            if (ZNetScene.instance != null)
+            {
+                return ZNetScene.instance.GetPrefab(prefabName);
+            }
+
+            return null;
+        }
+
+        private static GameObject InstantiateZeroZdoGunwaleShield(
+            GameObject prefab,
+            Transform stagingParent,
+            string objectName)
+        {
+            if (prefab == null || stagingParent == null)
+            {
+                return null;
+            }
+
+            GameObject clone = null;
+            bool prevForceDisable = ZNetView.m_forceDisableInit;
+            ZNetView.m_forceDisableInit = true;
+            try
+            {
+                clone = UnityEngine.Object.Instantiate(prefab, Vector3.zero, Quaternion.identity, stagingParent);
+            }
+            finally
+            {
+                ZNetView.m_forceDisableInit = prevForceDisable;
+            }
+
+            if (clone == null)
+            {
+                return null;
+            }
+
+            clone.name = objectName;
+            StripShieldGameplayComponents(clone);
+
+            // Ensure a visible mesh renderer exists (activate "attach" fallback if dropped mesh is inactive).
+            bool hasActiveMesh = false;
+            MeshRenderer[] renderers = clone.GetComponentsInChildren<MeshRenderer>(true);
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                if (renderers[i] != null && renderers[i].gameObject.activeSelf)
+                {
+                    hasActiveMesh = true;
+                    break;
+                }
+            }
+
+            if (!hasActiveMesh)
+            {
+                Transform attach = clone.transform.Find("attach");
+                if (attach != null)
+                {
+                    attach.gameObject.SetActive(true);
+                }
+            }
+
+            ApplyHideAndDontSaveRecursive(clone.transform);
+            return clone;
+        }
+
+        private static void StripShieldGameplayComponents(GameObject root)
+        {
+            DestroyComponentsImmediate<ItemDrop>(root);
+            DestroyComponentsImmediate<Floating>(root);
+            DestroyComponentsImmediate<ImpactEffect>(root);
+            DestroyComponentsImmediate<StaticPhysics>(root);
+            DestroyComponentsImmediate<Piece>(root);
+            DestroyComponentsImmediate<WearNTear>(root);
+            DestroyComponentsImmediate<AudioSource>(root);
+            DestroyComponentsImmediate<ZSyncTransform>(root);
+            DestroyComponentsImmediate<ZNetView>(root);
+            DestroyComponentsImmediate<Collider>(root);
+            DestroyComponentsImmediate<Rigidbody>(root);
+        }
+
+        private static void DestroyComponentsImmediate<T>(GameObject root) where T : Component
+        {
+            T[] comps = root.GetComponentsInChildren<T>(true);
+            for (int i = 0; i < comps.Length; i++)
+            {
+                if (comps[i] != null)
+                {
+                    UnityEngine.Object.DestroyImmediate(comps[i]);
+                }
+            }
+        }
+
+        private static void ApplyHideAndDontSaveRecursive(Transform root)
+        {
+            if (root == null)
+            {
+                return;
+            }
+
+            root.gameObject.hideFlags = HideFlags.HideAndDontSave;
+            for (int i = 0; i < root.childCount; i++)
+            {
+                ApplyHideAndDontSaveRecursive(root.GetChild(i));
+            }
+        }
+
+        private static Quaternion ComputeOutwardShieldRotation(GameObject shieldGo, bool starboard)
+        {
+            MeshFilter[] filters = shieldGo.GetComponentsInChildren<MeshFilter>(false);
+            Vector3 size = new Vector3(0.8f, 0.1f, 0.8f);
+            for (int i = 0; i < filters.Length; i++)
+            {
+                MeshFilter mf = filters[i];
+                if (mf != null && mf.sharedMesh != null)
+                {
+                    Vector3 b = mf.sharedMesh.bounds.size;
+                    // Transform mesh-local extents into shieldGo root space so child 90-deg rotations are respected.
+                    Vector3 ax = shieldGo.transform.InverseTransformVector(mf.transform.TransformVector(new Vector3(b.x, 0f, 0f)));
+                    Vector3 ay = shieldGo.transform.InverseTransformVector(mf.transform.TransformVector(new Vector3(0f, b.y, 0f)));
+                    Vector3 az = shieldGo.transform.InverseTransformVector(mf.transform.TransformVector(new Vector3(0f, 0f, b.z)));
+                    size = new Vector3(
+                        Mathf.Abs(ax.x) + Mathf.Abs(ay.x) + Mathf.Abs(az.x),
+                        Mathf.Abs(ax.y) + Mathf.Abs(ay.y) + Mathf.Abs(az.y),
+                        Mathf.Abs(ax.z) + Mathf.Abs(ay.z) + Mathf.Abs(az.z));
+                    break;
+                }
+            }
+
+            if (size.y <= size.x && size.y <= size.z)
+            {
+                return Quaternion.Euler(0f, 0f, starboard ? -90f : 90f);
+            }
+
+            if (size.z <= size.x && size.z <= size.y)
+            {
+                return Quaternion.Euler(0f, starboard ? 90f : -90f, 0f);
+            }
+
+            return starboard ? Quaternion.identity : Quaternion.Euler(0f, 180f, 0f);
         }
 
         public static FloodShipClass GetTeamShipClass(int teamId)
@@ -655,11 +978,6 @@ namespace ValheimFlood.Combat
                 return false;
             }
 
-            if (shipClass == FloodShipClass.Raft && !GUIManager.IsHeadless())
-            {
-                FloodCustomModelBuilder.EnsureDragonProwMountedOnShip(newShip);
-            }
-
             if (!IsDrakkarMatchActive)
             {
                 _oceanCenter = new Vector3(harborCenter.x, OceanSeaLevelY, harborCenter.z);
@@ -669,6 +987,11 @@ namespace ValheimFlood.Combat
             TeamShipClasses[teamId] = shipClass;
             TeamHasShipwrightHull[teamId] = shipClass != FloodShipClass.Raft;
             IsCoastalSailingActive = true;
+
+            if (!GUIManager.IsHeadless())
+            {
+                EnsureShipVisualSuperstructure(newShip, teamId);
+            }
 
             ShipZoneState state = CreateInitialShipZoneState(teamId, shipClass, balance);
             state.PowderKegHp = 0f;
@@ -706,6 +1029,19 @@ namespace ValheimFlood.Combat
                     {
                         zdo.SetPosition(worldPos);
                         zdo.SetRotation(worldRot);
+                    }
+                }
+
+                if (!GUIManager.IsHeadless())
+                {
+                    if (string.Equals(mount.MountId, "turret", StringComparison.OrdinalIgnoreCase))
+                    {
+                        FloodCustomModelBuilder.EnsureDeckBallistaMountedOnShip(newShip, shipClass);
+                        HideVanillaTurretVisualsForBallista(mount.RootObject);
+                    }
+                    else if (string.Equals(mount.MountId, "ward", StringComparison.OrdinalIgnoreCase))
+                    {
+                        FloodCustomModelBuilder.EnsureRunicWardPylonMountedOnShip(newShip, shipClass);
                     }
                 }
             }
@@ -852,6 +1188,12 @@ namespace ValheimFlood.Combat
                         }
                     }
 
+                    if (!GUIManager.IsHeadless())
+                    {
+                        FloodCustomModelBuilder.EnsureDeckBallistaMountedOnShip(ship, shipClass);
+                        HideVanillaTurretVisualsForBallista(mounted.RootObject);
+                    }
+
                     return true;
                 }
 
@@ -882,7 +1224,12 @@ namespace ValheimFlood.Combat
                     ShieldGenerator sg = mounted.RootObject != null ? mounted.RootObject.GetComponent<ShieldGenerator>() : null;
                     if (sg != null)
                     {
-                        sg.SetFuel(10f);
+                        try { sg.SetFuel(10f); } catch { }
+                    }
+
+                    if (!GUIManager.IsHeadless())
+                    {
+                        FloodCustomModelBuilder.EnsureRunicWardPylonMountedOnShip(ship, shipClass);
                     }
 
                     return true;
@@ -1048,7 +1395,7 @@ namespace ValheimFlood.Combat
 
             if (!GUIManager.IsHeadless())
             {
-                FloodCustomModelBuilder.EnsureDragonProwMountedOnShip(teamShip);
+                EnsureCustomRaftBargeVisuals(teamShip);
             }
 
             if (!IsDrakkarMatchActive)
@@ -2189,11 +2536,11 @@ namespace ValheimFlood.Combat
                 SetShipForTeam(shipTeam, __instance);
             }
 
-            // Ensure every custom sailing Raft carries the zero-ZDO custom 3D dragonhead prow figurehead
-            // on both host and remote clients (parented directly to Ship.transform).
-            if (!GUIManager.IsHeadless() && IsCustomSailingRaft(__instance, shipTeam))
+            // Ensure every custom sailing Raft carries the Viking barge superstructure + billowing square sail,
+            // and every Karve/Longship carries zero-ZDO painted Viking round gunwale shields on host & remote clients.
+            if (!GUIManager.IsHeadless())
             {
-                FloodCustomModelBuilder.EnsureDragonProwMountedOnShip(__instance);
+                EnsureShipVisualSuperstructure(__instance, shipTeam);
             }
 
             bool isServer = ZNet.instance != null && ZNet.instance.IsServer();
@@ -2837,6 +3184,22 @@ namespace ValheimFlood.Combat
                     ZSyncTransform zsync = ConfigureKinematicMountPhysics(nview.gameObject, rb, disableGravity: true);
                     bool collisionIgnored = ApplyCollisionIgnoreIfReady(teamShip, nview.gameObject);
 
+                    if (!GUIManager.IsHeadless() && teamShip != null)
+                    {
+                        FloodShipClass resolvedClass = ResolveShipClassFromInstance(teamShip, teamId);
+                        if (nview.GetComponent<Turret>() != null ||
+                            nview.gameObject.name.IndexOf("piece_turret", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            FloodCustomModelBuilder.EnsureDeckBallistaMountedOnShip(teamShip, resolvedClass);
+                            HideVanillaTurretVisualsForBallista(nview.gameObject);
+                        }
+                        else if (nview.GetComponent<ShieldGenerator>() != null ||
+                                 nview.gameObject.name.IndexOf("shieldgenerator", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            FloodCustomModelBuilder.EnsureRunicWardPylonMountedOnShip(teamShip, resolvedClass);
+                        }
+                    }
+
                     ClientCachedMounts.Add(new ClientCachedMount
                     {
                         TeamId = teamId,
@@ -3465,41 +3828,13 @@ namespace ValheimFlood.Combat
 
                 case "turret":
                     localRot = Quaternion.identity;
-                    switch (shipClass)
-                    {
-                        case FloodShipClass.Raft:
-                            localPos = new Vector3(0.00f, 0.38f, 0.85f);
-                            break;
-                        case FloodShipClass.Karve:
-                            localPos = new Vector3(0.00f, 0.80f, 1.45f);
-                            break;
-                        case FloodShipClass.Longship:
-                            localPos = new Vector3(0.00f, 1.02f, 2.25f);
-                            break;
-                        default:
-                            localPos = new Vector3(0.00f, 1.92f, 3.40f);
-                            break;
-                    }
+                    localPos = FloodCustomModelBuilder.GetDeckBallistaLocalOffset(shipClass);
                     break;
 
                 case "ward":
                 default:
                     localRot = Quaternion.identity;
-                    switch (shipClass)
-                    {
-                        case FloodShipClass.Raft:
-                            localPos = new Vector3(0.00f, 0.36f, -0.40f);
-                            break;
-                        case FloodShipClass.Karve:
-                            localPos = new Vector3(0.00f, 0.78f, -0.65f);
-                            break;
-                        case FloodShipClass.Longship:
-                            localPos = new Vector3(0.00f, 1.00f, -1.35f);
-                            break;
-                        default:
-                            localPos = new Vector3(0.00f, 1.90f, -1.75f);
-                            break;
-                    }
+                    localPos = FloodCustomModelBuilder.GetRunicWardPylonLocalOffset(shipClass);
                     break;
             }
         }

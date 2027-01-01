@@ -7,34 +7,213 @@ using System.Reflection;
 using Jotunn.Managers;
 using UnityEngine;
 using UnityEngine.Rendering;
+using ValheimFlood.Core;
 
 namespace ValheimFlood.Combat
 {
     /// <summary>
-    /// Zero-ZDO custom 3D figurehead builder for ValheimFlood.
-    /// Loads the embedded Unity Left-Handed <c>flood_dragon_prow</c> OBJ mesh and PBR textures
-    /// (albedo, DXT5nm normal, amber-gold rune emission) onto a cloned Valheim <c>Custom/Piece</c>
-    /// material, strictly gated behind <see cref="GUIManager.IsHeadless"/> and tagged with
-    /// <see cref="HideFlags.HideAndDontSave"/> so zero world ZDOs or save artifacts are ever created.
-    /// Uses zero <c>Queue&lt;T&gt;</c> and zero <c>GameObject.CreatePrimitive</c>.
+    /// Zero-ZDO custom 3D model builder for ValheimFlood (all 5 embedded Unity Left-Handed OBJ models):
+    /// <list type="bullet">
+    /// <item><c>flood_dragon_prow</c> — harbor pier mooring post figurehead (amber rune eyes)</item>
+    /// <item><c>flood_viking_barge_hull</c> — custom sailing Raft Viking dragon-prow barge superstructure (amber rune eyes)</item>
+    /// <item><c>flood_viking_square_sail</c> — billowing red-and-white striped wool square sail (no emission)</item>
+    /// <item><c>flood_deck_ballista</c> — Shipwright foredeck oak-and-iron Viking deck ballista</item>
+    /// <item><c>flood_runic_ward_pylon</c> — Shipwright mid-deck glowing azure runic ward pylon + point light</item>
+    /// </list>
+    /// Strictly headless-gated via <see cref="GUIManager.IsHeadless"/>, tagged with
+    /// <see cref="HideFlags.HideAndDontSave"/>, zero colliders on ship visuals, zero <c>Queue&lt;T&gt;</c>,
+    /// and zero <c>GameObject.CreatePrimitive</c>.
     /// </summary>
     public static class FloodCustomModelBuilder
     {
         public const string DragonProwObjectName = "ValheimFlood_DragonProwFigurehead";
+        public const string VikingBargeHullObjectName = "ValheimFlood_VikingBargeHull";
+        public const string VikingSquareSailObjectName = "ValheimFlood_VikingSquareSail";
+        public const string DeckBallistaObjectName = "ValheimFlood_DeckBallista";
+        public const string RunicWardPylonObjectName = "ValheimFlood_RunicWardPylon";
+
         public const string DragonProwObjResource = "ValheimFlood.Assets.CustomModels.flood_dragon_prow.obj";
         public const string DragonProwAlbedoResource = "ValheimFlood.Assets.CustomModels.flood_dragon_prow_albedo.png";
         public const string DragonProwNormalResource = "ValheimFlood.Assets.CustomModels.flood_dragon_prow_normal.png";
         public const string DragonProwEmissionResource = "ValheimFlood.Assets.CustomModels.flood_dragon_prow_emission.png";
 
-        public static readonly Vector3 CustomRaftBowLocalOffset = new Vector3(0f, 0.45f, 2.35f);
-        private static readonly Color DragonProwEmissionTint = new Color(1.0f, 0.72f, 0.20f, 1.0f) * 1.75f;
+        public const string VikingBargeHullObjResource = "ValheimFlood.Assets.CustomModels.flood_viking_barge_hull.obj";
+        public const string VikingBargeHullAlbedoResource = "ValheimFlood.Assets.CustomModels.flood_viking_barge_hull_albedo.png";
+        public const string VikingBargeHullNormalResource = "ValheimFlood.Assets.CustomModels.flood_viking_barge_hull_normal.png";
+        public const string VikingBargeHullEmissionResource = "ValheimFlood.Assets.CustomModels.flood_viking_barge_hull_emission.png";
 
-        private static Mesh _dragonProwMesh;
-        private static Texture2D _albedoTex;
-        private static Texture2D _normalTex;
-        private static Texture2D _emissionTex;
-        private static Material _dragonProwMaterial;
-        private static bool _materialBuiltFromValheimPrefab;
+        public const string VikingSquareSailObjResource = "ValheimFlood.Assets.CustomModels.flood_viking_square_sail.obj";
+        public const string VikingSquareSailAlbedoResource = "ValheimFlood.Assets.CustomModels.flood_viking_square_sail_albedo.png";
+        public const string VikingSquareSailNormalResource = "ValheimFlood.Assets.CustomModels.flood_viking_square_sail_normal.png";
+        public const string VikingSquareSailEmissionResource = "ValheimFlood.Assets.CustomModels.flood_viking_square_sail_emission.png";
+
+        public const string DeckBallistaObjResource = "ValheimFlood.Assets.CustomModels.flood_deck_ballista.obj";
+        public const string DeckBallistaAlbedoResource = "ValheimFlood.Assets.CustomModels.flood_deck_ballista_albedo.png";
+        public const string DeckBallistaNormalResource = "ValheimFlood.Assets.CustomModels.flood_deck_ballista_normal.png";
+        public const string DeckBallistaEmissionResource = "ValheimFlood.Assets.CustomModels.flood_deck_ballista_emission.png";
+
+        public const string RunicWardPylonObjResource = "ValheimFlood.Assets.CustomModels.flood_runic_ward_pylon.obj";
+        public const string RunicWardPylonAlbedoResource = "ValheimFlood.Assets.CustomModels.flood_runic_ward_pylon_albedo.png";
+        public const string RunicWardPylonNormalResource = "ValheimFlood.Assets.CustomModels.flood_runic_ward_pylon_normal.png";
+        public const string RunicWardPylonEmissionResource = "ValheimFlood.Assets.CustomModels.flood_runic_ward_pylon_emission.png";
+
+        public static readonly Vector3 CustomRaftBowLocalOffset = new Vector3(0f, 0.45f, 2.35f);
+        public static readonly Vector3 BargeHullLocalOffset = new Vector3(0f, 0.08f, 0f);
+        public static readonly Vector3 SquareSailLocalOffset = new Vector3(0f, 0.10f, 0.15f);
+
+        private static readonly Color AmberRuneEmissionTint = new Color(1.0f, 0.72f, 0.20f, 1.0f) * 1.75f;
+        private static readonly Color AzureRuneEmissionTint = new Color(0.26f, 0.86f, 1.0f, 1.0f) * 2.1f;
+        private static readonly Color DefaultWardLightColor = new Color(0.26f, 0.86f, 1.0f, 1.0f);
+        private static readonly Color ShipWardLightColor = new Color(0.24f, 0.84f, 1.0f, 1.0f);
+
+        private sealed class CustomModelAsset
+        {
+            public readonly string AssetKey;
+            public readonly string ObjResource;
+            public readonly string AlbedoResource;
+            public readonly string NormalResource;
+            public readonly string EmissionResource;
+            public readonly string PrimarySourcePrefab;
+            public readonly string SecondarySourcePrefab;
+            public readonly float BumpScale;
+            public readonly bool EnableEmission;
+            public readonly Color EmissionTint;
+
+            public Mesh Mesh;
+            public Texture2D AlbedoTex;
+            public Texture2D NormalTex;
+            public Texture2D EmissionTex;
+            public Material Material;
+            public bool MaterialBuiltFromValheimPrefab;
+
+            public CustomModelAsset(
+                string assetKey,
+                string objResource,
+                string albedoResource,
+                string normalResource,
+                string emissionResource,
+                string primarySourcePrefab,
+                string secondarySourcePrefab,
+                float bumpScale,
+                bool enableEmission,
+                Color emissionTint)
+            {
+                AssetKey = assetKey;
+                ObjResource = objResource;
+                AlbedoResource = albedoResource;
+                NormalResource = normalResource;
+                EmissionResource = emissionResource;
+                PrimarySourcePrefab = primarySourcePrefab;
+                SecondarySourcePrefab = secondarySourcePrefab;
+                BumpScale = bumpScale;
+                EnableEmission = enableEmission;
+                EmissionTint = emissionTint;
+            }
+
+            public void Dispose()
+            {
+                if (Material != null)
+                {
+                    UnityEngine.Object.Destroy(Material);
+                    Material = null;
+                }
+
+                MaterialBuiltFromValheimPrefab = false;
+
+                if (AlbedoTex != null)
+                {
+                    UnityEngine.Object.Destroy(AlbedoTex);
+                    AlbedoTex = null;
+                }
+
+                if (NormalTex != null)
+                {
+                    UnityEngine.Object.Destroy(NormalTex);
+                    NormalTex = null;
+                }
+
+                if (EmissionTex != null)
+                {
+                    UnityEngine.Object.Destroy(EmissionTex);
+                    EmissionTex = null;
+                }
+
+                if (Mesh != null)
+                {
+                    UnityEngine.Object.Destroy(Mesh);
+                    Mesh = null;
+                }
+            }
+        }
+
+        private static readonly CustomModelAsset DragonProwAsset = new CustomModelAsset(
+            "DragonProw",
+            DragonProwObjResource,
+            DragonProwAlbedoResource,
+            DragonProwNormalResource,
+            DragonProwEmissionResource,
+            "wood_pole_log_4",
+            "stone_wall_2x1",
+            bumpScale: 1.35f,
+            enableEmission: true,
+            emissionTint: AmberRuneEmissionTint);
+
+        private static readonly CustomModelAsset VikingBargeHullAsset = new CustomModelAsset(
+            "VikingBargeHull",
+            VikingBargeHullObjResource,
+            VikingBargeHullAlbedoResource,
+            VikingBargeHullNormalResource,
+            VikingBargeHullEmissionResource,
+            "wood_pole_log_4",
+            "stone_wall_2x1",
+            bumpScale: 1.30f,
+            enableEmission: true,
+            emissionTint: AmberRuneEmissionTint);
+
+        private static readonly CustomModelAsset VikingSquareSailAsset = new CustomModelAsset(
+            "VikingSquareSail",
+            VikingSquareSailObjResource,
+            VikingSquareSailAlbedoResource,
+            VikingSquareSailNormalResource,
+            VikingSquareSailEmissionResource,
+            "wood_pole_log_4",
+            "stone_wall_2x1",
+            bumpScale: 1.15f,
+            enableEmission: false,
+            emissionTint: Color.black);
+
+        private static readonly CustomModelAsset DeckBallistaAsset = new CustomModelAsset(
+            "DeckBallista",
+            DeckBallistaObjResource,
+            DeckBallistaAlbedoResource,
+            DeckBallistaNormalResource,
+            DeckBallistaEmissionResource,
+            "wood_pole_log_4",
+            "stone_wall_2x1",
+            bumpScale: 1.25f,
+            enableEmission: false,
+            emissionTint: Color.black);
+
+        private static readonly CustomModelAsset RunicWardPylonAsset = new CustomModelAsset(
+            "RunicWardPylon",
+            RunicWardPylonObjResource,
+            RunicWardPylonAlbedoResource,
+            RunicWardPylonNormalResource,
+            RunicWardPylonEmissionResource,
+            "stone_wall_2x1",
+            "wood_pole_log_4",
+            bumpScale: 1.30f,
+            enableEmission: true,
+            emissionTint: AzureRuneEmissionTint);
+
+        private static readonly CustomModelAsset[] AllAssets =
+        {
+            DragonProwAsset,
+            VikingBargeHullAsset,
+            VikingSquareSailAsset,
+            DeckBallistaAsset,
+            RunicWardPylonAsset
+        };
 
         private readonly struct ObjVertexKey : IEquatable<ObjVertexKey>
         {
@@ -73,11 +252,10 @@ namespace ValheimFlood.Combat
             }
         }
 
-        /// <summary>
-        /// Ensures a zero-ZDO <c>flood_dragon_prow</c> figurehead is mounted cleanly at the bow
-        /// of a custom sailing Raft chassis, parented directly to the Ship transform so it bobs
-        /// and turns naturally with the vessel.
-        /// </summary>
+        // -----------------------------------------------------------------
+        // 1. Dragon Prow Figurehead (Harbor Mooring Posts & Legacy Helper)
+        // -----------------------------------------------------------------
+
         public static GameObject EnsureDragonProwMountedOnShip(Ship ship)
         {
             if (GUIManager.IsHeadless() || ship == null)
@@ -104,10 +282,6 @@ namespace ValheimFlood.Combat
             return go;
         }
 
-        /// <summary>
-        /// Creates a standalone zero-ZDO <c>flood_dragon_prow</c> visual ornament at the given world
-        /// pose (e.g., atop a CoastalOcean Shipwright harbor pier head mooring piling).
-        /// </summary>
         public static GameObject CreateHarborPierDragonProw(
             Vector3 worldPos,
             Quaternion worldRot,
@@ -136,25 +310,319 @@ namespace ValheimFlood.Combat
             return go;
         }
 
-        /// <summary>
-        /// Instantiates a zero-ZDO, collider-free <c>flood_dragon_prow</c> GameObject sharing the
-        /// cached Unity LH mesh and cloned <c>Custom/Piece</c> material.
-        /// </summary>
         public static GameObject CreateDragonProwInstance(string objectName = DragonProwObjectName)
         {
-            if (GUIManager.IsHeadless())
+            return CreateAssetInstance(
+                DragonProwAsset,
+                parent: null,
+                localPos: Vector3.zero,
+                localRot: Quaternion.identity,
+                objectName: string.IsNullOrWhiteSpace(objectName) ? DragonProwObjectName : objectName);
+        }
+
+        // -----------------------------------------------------------------
+        // 2. Viking Barge Hull (Custom Sailing Raft Superstructure)
+        // -----------------------------------------------------------------
+
+        public static GameObject CreateVikingBargeHullInstance(
+            Transform parent = null,
+            Vector3? localPos = null,
+            Quaternion? localRot = null,
+            string objectName = VikingBargeHullObjectName)
+        {
+            return CreateAssetInstance(
+                VikingBargeHullAsset,
+                parent,
+                localPos ?? Vector3.zero,
+                localRot ?? Quaternion.identity,
+                string.IsNullOrWhiteSpace(objectName) ? VikingBargeHullObjectName : objectName);
+        }
+
+        public static GameObject EnsureVikingBargeHullMountedOnShip(Ship ship)
+        {
+            if (GUIManager.IsHeadless() || ship == null)
             {
                 return null;
             }
 
-            Mesh mesh = GetOrBuildDragonProwMesh();
-            Material mat = GetOrBuildDragonProwMaterial();
+            // Replace any legacy standalone dragon prow so it never duplicates on top of the barge hull.
+            Transform legacyProw = ship.transform.Find(DragonProwObjectName);
+            if (legacyProw != null)
+            {
+                UnityEngine.Object.Destroy(legacyProw.gameObject);
+            }
+
+            Transform existing = ship.transform.Find(VikingBargeHullObjectName);
+            if (existing != null)
+            {
+                return existing.gameObject;
+            }
+
+            return CreateVikingBargeHullInstance(
+                ship.transform,
+                BargeHullLocalOffset,
+                Quaternion.identity,
+                VikingBargeHullObjectName);
+        }
+
+        // -----------------------------------------------------------------
+        // 3. Viking Square Sail (Billowing Red-and-White Wool Sail)
+        // -----------------------------------------------------------------
+
+        public static GameObject CreateVikingSquareSailInstance(
+            Transform parent = null,
+            Vector3? localPos = null,
+            Quaternion? localRot = null,
+            string objectName = VikingSquareSailObjectName)
+        {
+            return CreateAssetInstance(
+                VikingSquareSailAsset,
+                parent,
+                localPos ?? Vector3.zero,
+                localRot ?? Quaternion.identity,
+                string.IsNullOrWhiteSpace(objectName) ? VikingSquareSailObjectName : objectName);
+        }
+
+        public static GameObject EnsureVikingSquareSailMountedOnShip(Ship ship)
+        {
+            if (GUIManager.IsHeadless() || ship == null)
+            {
+                return null;
+            }
+
+            Transform existing = ship.transform.Find(VikingSquareSailObjectName);
+            if (existing != null)
+            {
+                return existing.gameObject;
+            }
+
+            HideOverlappingVanillaRaftSailRenderers(ship);
+
+            return CreateVikingSquareSailInstance(
+                ship.transform,
+                SquareSailLocalOffset,
+                Quaternion.identity,
+                VikingSquareSailObjectName);
+        }
+
+        private static void HideOverlappingVanillaRaftSailRenderers(Ship ship)
+        {
+            if (ship == null)
+            {
+                return;
+            }
+
+            Renderer[] renderers = ship.GetComponentsInChildren<Renderer>(true);
+            if (renderers == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer r = renderers[i];
+                if (r == null || r.gameObject == null)
+                {
+                    continue;
+                }
+
+                if (string.Equals(r.gameObject.name, VikingSquareSailObjectName, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string lowerName = r.gameObject.name.ToLowerInvariant();
+                string parentLower = r.transform.parent != null
+                    ? r.transform.parent.name.ToLowerInvariant()
+                    : string.Empty;
+
+                if (lowerName.Contains("sail") ||
+                    parentLower.Contains("sail_full") ||
+                    parentLower.Contains("sail_half") ||
+                    parentLower.Contains("sail_off") ||
+                    string.Equals(parentLower, "sail", StringComparison.Ordinal))
+                {
+                    r.enabled = false;
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 4. Shipwright Deck Ballista (Oak & Iron Foredeck Siege Weapon)
+        // -----------------------------------------------------------------
+
+        public static GameObject CreateDeckBallistaInstance(
+            Transform parent = null,
+            Vector3? localPos = null,
+            Quaternion? localRot = null,
+            string objectName = DeckBallistaObjectName)
+        {
+            return CreateAssetInstance(
+                DeckBallistaAsset,
+                parent,
+                localPos ?? Vector3.zero,
+                localRot ?? Quaternion.identity,
+                string.IsNullOrWhiteSpace(objectName) ? DeckBallistaObjectName : objectName);
+        }
+
+        public static Vector3 GetDeckBallistaLocalOffset(FloodShipClass shipClass)
+        {
+            switch (shipClass)
+            {
+                case FloodShipClass.Raft:
+                    return new Vector3(0f, 0.65f, 1.2f);
+                case FloodShipClass.Karve:
+                    return new Vector3(0f, 0.85f, 1.6f);
+                case FloodShipClass.Longship:
+                    return new Vector3(0f, 1.05f, 3.2f);
+                default:
+                    return new Vector3(0f, 1.92f, 4.2f);
+            }
+        }
+
+        public static GameObject EnsureDeckBallistaMountedOnShip(Ship ship, FloodShipClass shipClass)
+        {
+            if (GUIManager.IsHeadless() || ship == null)
+            {
+                return null;
+            }
+
+            Vector3 localPos = GetDeckBallistaLocalOffset(shipClass);
+            Transform existing = ship.transform.Find(DeckBallistaObjectName);
+            if (existing != null)
+            {
+                existing.localPosition = localPos;
+                existing.localRotation = Quaternion.identity;
+                existing.localScale = Vector3.one;
+                return existing.gameObject;
+            }
+
+            return CreateDeckBallistaInstance(
+                ship.transform,
+                localPos,
+                Quaternion.identity,
+                DeckBallistaObjectName);
+        }
+
+        // -----------------------------------------------------------------
+        // 5. Shipwright Runic Ward Pylon (Glowing Azure Crystal + Point Light)
+        // -----------------------------------------------------------------
+
+        public static GameObject CreateRunicWardPylonInstance(
+            Transform parent = null,
+            Vector3? localPos = null,
+            Quaternion? localRot = null,
+            string objectName = RunicWardPylonObjectName,
+            float lightRange = 7f,
+            float lightIntensity = 1.8f,
+            Color? lightColor = null)
+        {
+            GameObject go = CreateAssetInstance(
+                RunicWardPylonAsset,
+                parent,
+                localPos ?? Vector3.zero,
+                localRot ?? Quaternion.identity,
+                string.IsNullOrWhiteSpace(objectName) ? RunicWardPylonObjectName : objectName);
+
+            if (go == null)
+            {
+                return null;
+            }
+
+            var lightHolder = new GameObject("WardCrystalPointLight")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            lightHolder.transform.SetParent(go.transform, false);
+            lightHolder.transform.localPosition = new Vector3(0f, 1.15f, 0f);
+
+            Light point = lightHolder.AddComponent<Light>();
+            point.type = LightType.Point;
+            point.color = lightColor ?? DefaultWardLightColor;
+            point.range = lightRange;
+            point.intensity = lightIntensity;
+
+            return go;
+        }
+
+        public static Vector3 GetRunicWardPylonLocalOffset(FloodShipClass shipClass)
+        {
+            switch (shipClass)
+            {
+                case FloodShipClass.Raft:
+                    return new Vector3(0f, 0.62f, -0.8f);
+                case FloodShipClass.Karve:
+                    return new Vector3(0f, 0.80f, -0.6f);
+                case FloodShipClass.Longship:
+                    return new Vector3(0f, 1.00f, -1.1f);
+                default:
+                    return new Vector3(0f, 1.90f, -1.75f);
+            }
+        }
+
+        public static GameObject EnsureRunicWardPylonMountedOnShip(Ship ship, FloodShipClass shipClass)
+        {
+            if (GUIManager.IsHeadless() || ship == null)
+            {
+                return null;
+            }
+
+            Vector3 localPos = GetRunicWardPylonLocalOffset(shipClass);
+            Transform existing = ship.transform.Find(RunicWardPylonObjectName);
+            if (existing != null)
+            {
+                existing.localPosition = localPos;
+                existing.localRotation = Quaternion.identity;
+                existing.localScale = Vector3.one;
+                return existing.gameObject;
+            }
+
+            return CreateRunicWardPylonInstance(
+                ship.transform,
+                localPos,
+                Quaternion.identity,
+                RunicWardPylonObjectName,
+                lightRange: 9f,
+                lightIntensity: 2.2f,
+                lightColor: ShipWardLightColor);
+        }
+
+        // -----------------------------------------------------------------
+        // Cleanup
+        // -----------------------------------------------------------------
+
+        public static void Dispose()
+        {
+            for (int i = 0; i < AllAssets.Length; i++)
+            {
+                AllAssets[i].Dispose();
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // Shared Zero-ZDO Mesh/Material Instantiation & Unity LH OBJ Parser
+        // -----------------------------------------------------------------
+
+        private static GameObject CreateAssetInstance(
+            CustomModelAsset asset,
+            Transform parent,
+            Vector3 localPos,
+            Quaternion localRot,
+            string objectName)
+        {
+            if (GUIManager.IsHeadless() || asset == null)
+            {
+                return null;
+            }
+
+            Mesh mesh = GetOrBuildAssetMesh(asset);
+            Material mat = GetOrBuildAssetMaterial(asset);
             if (mesh == null || mat == null)
             {
                 return null;
             }
 
-            var go = new GameObject(string.IsNullOrWhiteSpace(objectName) ? DragonProwObjectName : objectName)
+            var go = new GameObject(objectName)
             {
                 hideFlags = HideFlags.HideAndDontSave
             };
@@ -167,107 +635,98 @@ namespace ValheimFlood.Combat
             mr.shadowCastingMode = ShadowCastingMode.On;
             mr.receiveShadows = true;
 
+            if (parent != null)
+            {
+                go.transform.SetParent(parent, false);
+                go.transform.localPosition = localPos;
+                go.transform.localRotation = localRot;
+                go.transform.localScale = Vector3.one;
+            }
+            else
+            {
+                go.transform.SetPositionAndRotation(localPos, localRot);
+                go.transform.localScale = Vector3.one;
+            }
+
             return go;
         }
 
-        public static void Dispose()
+        private static Mesh GetOrBuildAssetMesh(CustomModelAsset asset)
         {
-            if (_dragonProwMaterial != null)
-            {
-                UnityEngine.Object.Destroy(_dragonProwMaterial);
-                _dragonProwMaterial = null;
-            }
-
-            _materialBuiltFromValheimPrefab = false;
-
-            if (_albedoTex != null)
-            {
-                UnityEngine.Object.Destroy(_albedoTex);
-                _albedoTex = null;
-            }
-
-            if (_normalTex != null)
-            {
-                UnityEngine.Object.Destroy(_normalTex);
-                _normalTex = null;
-            }
-
-            if (_emissionTex != null)
-            {
-                UnityEngine.Object.Destroy(_emissionTex);
-                _emissionTex = null;
-            }
-
-            if (_dragonProwMesh != null)
-            {
-                UnityEngine.Object.Destroy(_dragonProwMesh);
-                _dragonProwMesh = null;
-            }
-        }
-
-        private static Mesh GetOrBuildDragonProwMesh()
-        {
-            if (GUIManager.IsHeadless())
+            if (GUIManager.IsHeadless() || asset == null)
             {
                 return null;
             }
 
-            if (_dragonProwMesh != null)
+            if (asset.Mesh != null)
             {
-                return _dragonProwMesh;
+                return asset.Mesh;
             }
 
-            string objText = ReadEmbeddedText(DragonProwObjResource);
+            string objText = ReadEmbeddedText(asset.ObjResource);
             if (string.IsNullOrWhiteSpace(objText))
             {
-                Jotunn.Logger.LogWarning($"[FloodCustomModelBuilder] Missing embedded OBJ resource '{DragonProwObjResource}'.");
+                Jotunn.Logger.LogWarning($"[FloodCustomModelBuilder] Missing embedded OBJ resource '{asset.ObjResource}'.");
                 return null;
             }
 
-            _dragonProwMesh = BuildMeshFromUnityLeftHandedObj(objText, "ValheimFlood_DragonProwMesh");
-            return _dragonProwMesh;
+            asset.Mesh = BuildMeshFromUnityLeftHandedObj(objText, $"ValheimFlood_{asset.AssetKey}Mesh");
+            return asset.Mesh;
         }
 
-        private static Material GetOrBuildDragonProwMaterial()
+        private static Material GetOrBuildAssetMaterial(CustomModelAsset asset)
         {
-            if (GUIManager.IsHeadless())
+            if (GUIManager.IsHeadless() || asset == null)
             {
                 return null;
             }
 
-            bool hasLivePolePrefab = ZNetScene.instance != null &&
-                                     ZNetScene.instance.GetPrefab("wood_pole_log_4") != null;
+            GameObject livePrefab = ResolveLiveMaterialPrefab(asset.PrimarySourcePrefab, asset.SecondarySourcePrefab);
+            bool hasLivePrefab = livePrefab != null;
 
-            if (_dragonProwMaterial != null && (_materialBuiltFromValheimPrefab || !hasLivePolePrefab))
+            if (asset.Material != null && (asset.MaterialBuiltFromValheimPrefab || !hasLivePrefab))
             {
-                return _dragonProwMaterial;
+                return asset.Material;
             }
 
-            if (_albedoTex == null)
+            if (asset.AlbedoTex == null)
             {
-                _albedoTex = LoadEmbeddedTexture(DragonProwAlbedoResource, linear: false, "ValheimFlood_DragonProwAlbedo");
+                asset.AlbedoTex = LoadEmbeddedTexture(asset.AlbedoResource, linear: false, $"ValheimFlood_{asset.AssetKey}Albedo");
             }
 
-            if (_normalTex == null)
+            if (asset.NormalTex == null)
             {
-                _normalTex = LoadEmbeddedTexture(DragonProwNormalResource, linear: true, "ValheimFlood_DragonProwNormal");
+                asset.NormalTex = LoadEmbeddedTexture(asset.NormalResource, linear: true, $"ValheimFlood_{asset.AssetKey}Normal");
             }
 
-            if (_emissionTex == null)
+            if (asset.EnableEmission && asset.EmissionTex == null && !string.IsNullOrEmpty(asset.EmissionResource))
             {
-                _emissionTex = LoadEmbeddedTexture(DragonProwEmissionResource, linear: false, "ValheimFlood_DragonProwEmission");
+                asset.EmissionTex = LoadEmbeddedTexture(asset.EmissionResource, linear: false, $"ValheimFlood_{asset.AssetKey}Emission");
             }
 
             Material sourceMat = null;
-            GameObject polePrefab = ZNetScene.instance != null
-                ? ZNetScene.instance.GetPrefab("wood_pole_log_4")
-                : null;
-            if (polePrefab != null)
+            if (livePrefab != null)
             {
-                Renderer rend = polePrefab.GetComponentInChildren<Renderer>(true);
-                if (rend != null && rend.sharedMaterial != null)
+                MeshRenderer[] activeRenderers = livePrefab.GetComponentsInChildren<MeshRenderer>(false);
+                for (int r = 0; r < activeRenderers.Length; r++)
                 {
-                    sourceMat = rend.sharedMaterial;
+                    MeshRenderer mr = activeRenderers[r];
+                    if (mr == null || mr.sharedMaterial == null)
+                    {
+                        continue;
+                    }
+
+                    if (sourceMat == null)
+                    {
+                        sourceMat = mr.sharedMaterial;
+                    }
+
+                    if (mr.sharedMaterial.shader != null &&
+                        mr.sharedMaterial.shader.name.IndexOf("Piece", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        sourceMat = mr.sharedMaterial;
+                        break;
+                    }
                 }
             }
 
@@ -275,27 +734,49 @@ namespace ValheimFlood.Combat
             if (sourceMat != null)
             {
                 mat = new Material(sourceMat);
-                _materialBuiltFromValheimPrefab = true;
+                asset.MaterialBuiltFromValheimPrefab = true;
             }
             else
             {
                 Shader shader = Shader.Find("Custom/Piece") ?? Shader.Find("Standard");
                 if (shader == null)
                 {
-                    Jotunn.Logger.LogWarning("[FloodCustomModelBuilder] Unable to resolve Custom/Piece or Standard shader.");
+                    Jotunn.Logger.LogWarning($"[FloodCustomModelBuilder] Unable to resolve Custom/Piece or Standard shader for '{asset.AssetKey}'.");
                     return null;
                 }
 
                 mat = new Material(shader);
-                _materialBuiltFromValheimPrefab = false;
+                asset.MaterialBuiltFromValheimPrefab = false;
             }
 
-            mat.name = "ValheimFlood_DragonProwMat";
+            mat.name = $"ValheimFlood_{asset.AssetKey}Mat";
             mat.hideFlags = HideFlags.HideAndDontSave;
 
-            if (_albedoTex != null && mat.HasProperty("_MainTex"))
+            if (asset.AlbedoTex != null && mat.HasProperty("_MainTex"))
             {
-                mat.SetTexture("_MainTex", _albedoTex);
+                mat.SetTexture("_MainTex", asset.AlbedoTex);
+                mat.mainTextureScale = Vector2.one;
+                mat.mainTextureOffset = Vector2.zero;
+            }
+
+            if (mat.HasProperty("_MetalTex"))
+            {
+                mat.SetTexture("_MetalTex", null);
+            }
+
+            if (mat.HasProperty("_MetallicGlossMap"))
+            {
+                mat.SetTexture("_MetallicGlossMap", null);
+            }
+
+            if (mat.HasProperty("_Metallic"))
+            {
+                mat.SetFloat("_Metallic", 0.05f);
+            }
+
+            if (mat.HasProperty("_Glossiness"))
+            {
+                mat.SetFloat("_Glossiness", 0.18f);
             }
 
             if (mat.HasProperty("_Color"))
@@ -303,15 +784,15 @@ namespace ValheimFlood.Combat
                 mat.SetColor("_Color", Color.white);
             }
 
-            if (_normalTex != null && mat.HasProperty("_BumpMap"))
+            if (asset.NormalTex != null && mat.HasProperty("_BumpMap"))
             {
-                mat.SetTexture("_BumpMap", _normalTex);
+                mat.SetTexture("_BumpMap", asset.NormalTex);
                 mat.EnableKeyword("_NORMALMAP");
             }
 
             if (mat.HasProperty("_BumpScale"))
             {
-                mat.SetFloat("_BumpScale", 1.35f);
+                mat.SetFloat("_BumpScale", asset.BumpScale);
             }
 
             if (mat.HasProperty("_RippleDistance"))
@@ -324,25 +805,71 @@ namespace ValheimFlood.Combat
                 mat.SetFloat("_ValueNoise", 0f);
             }
 
-            if (_emissionTex != null && mat.HasProperty("_EmissionMap"))
+            if (asset.EnableEmission)
             {
-                mat.SetTexture("_EmissionMap", _emissionTex);
+                if (asset.EmissionTex != null && mat.HasProperty("_EmissionMap"))
+                {
+                    mat.SetTexture("_EmissionMap", asset.EmissionTex);
+                }
+
+                if (mat.HasProperty("_EmissionColor"))
+                {
+                    mat.SetColor("_EmissionColor", asset.EmissionTint);
+                }
+
+                mat.EnableKeyword("_EMISSION");
+            }
+            else
+            {
+                if (mat.HasProperty("_EmissionMap"))
+                {
+                    mat.SetTexture("_EmissionMap", null);
+                }
+
+                if (mat.HasProperty("_EmissionColor"))
+                {
+                    mat.SetColor("_EmissionColor", Color.black);
+                }
+
+                mat.DisableKeyword("_EMISSION");
             }
 
-            if (mat.HasProperty("_EmissionColor"))
+            if (asset.Material != null)
             {
-                mat.SetColor("_EmissionColor", DragonProwEmissionTint);
+                UnityEngine.Object.Destroy(asset.Material);
             }
 
-            mat.EnableKeyword("_EMISSION");
+            asset.Material = mat;
+            return asset.Material;
+        }
 
-            if (_dragonProwMaterial != null)
+        private static GameObject ResolveLiveMaterialPrefab(string primaryName, string secondaryName)
+        {
+            ZNetScene scene = ZNetScene.instance;
+            if (scene == null)
             {
-                UnityEngine.Object.Destroy(_dragonProwMaterial);
+                return null;
             }
 
-            _dragonProwMaterial = mat;
-            return _dragonProwMaterial;
+            if (!string.IsNullOrEmpty(primaryName))
+            {
+                GameObject primary = scene.GetPrefab(primaryName);
+                if (primary != null)
+                {
+                    return primary;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(secondaryName))
+            {
+                GameObject secondary = scene.GetPrefab(secondaryName);
+                if (secondary != null)
+                {
+                    return secondary;
+                }
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -351,14 +878,14 @@ namespace ValheimFlood.Combat
         /// </summary>
         private static Mesh BuildMeshFromUnityLeftHandedObj(string objText, string meshName)
         {
-            var rawPositions = new List<Vector3>(1024);
-            var rawUvs = new List<Vector2>(256);
-            var rawNormals = new List<Vector3>(1024);
+            var rawPositions = new List<Vector3>(1536);
+            var rawUvs = new List<Vector2>(512);
+            var rawNormals = new List<Vector3>(1536);
 
-            var weldedPositions = new List<Vector3>(1536);
-            var weldedUvs = new List<Vector2>(1536);
-            var weldedNormals = new List<Vector3>(1536);
-            var triangles = new List<int>(4096);
+            var weldedPositions = new List<Vector3>(2048);
+            var weldedUvs = new List<Vector2>(2048);
+            var weldedNormals = new List<Vector3>(2048);
+            var triangles = new List<int>(6144);
             var vertexMap = new Dictionary<ObjVertexKey, int>(2048);
             var faceCornerIndices = new List<int>(8);
 
