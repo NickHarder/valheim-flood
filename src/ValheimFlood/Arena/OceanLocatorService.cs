@@ -236,10 +236,18 @@ namespace ValheimFlood.Arena
                     }
 
                     bool baysClear = true;
+                    float ringCap = Mathf.Max(maxBayWaterHeight, CoastalHarborMath.HarborBayWaterFallbackMaxHeight);
+                    const float hullRing = CoastalHarborMath.DeepBayHullCheckRadiusMeters;
                     for (int b = 0; b < 4; b++)
                     {
-                        float bh = wg.GetHeight(cx + HarborBayOffsetsXZ[b].x, cz + HarborBayOffsetsXZ[b].y);
-                        if (bh >= maxBayWaterHeight)
+                        float bx = cx + HarborBayOffsetsXZ[b].x;
+                        float bz = cz + HarborBayOffsetsXZ[b].y;
+                        float bh = wg.GetHeight(bx, bz);
+                        if (bh >= maxBayWaterHeight ||
+                            wg.GetHeight(bx + hullRing, bz) >= ringCap ||
+                            wg.GetHeight(bx - hullRing, bz) >= ringCap ||
+                            wg.GetHeight(bx, bz + hullRing) >= ringCap ||
+                            wg.GetHeight(bx, bz - hullRing) >= ringCap)
                         {
                             baysClear = false;
                             break;
@@ -364,10 +372,18 @@ namespace ValheimFlood.Arena
                     }
 
                     bool baysClear = true;
+                    float ringCap = Mathf.Max(maxBayWaterHeight, CoastalHarborMath.HarborBayWaterFallbackMaxHeight);
+                    const float hullRing = CoastalHarborMath.DeepBayHullCheckRadiusMeters;
                     for (int b = 0; b < 4; b++)
                     {
-                        float bh = wg.GetHeight(cx + HarborBayOffsetsXZ[b].x, cz + HarborBayOffsetsXZ[b].y);
-                        if (bh >= maxBayWaterHeight)
+                        float bx = cx + HarborBayOffsetsXZ[b].x;
+                        float bz = cz + HarborBayOffsetsXZ[b].y;
+                        float bh = wg.GetHeight(bx, bz);
+                        if (bh >= maxBayWaterHeight ||
+                            wg.GetHeight(bx + hullRing, bz) >= ringCap ||
+                            wg.GetHeight(bx - hullRing, bz) >= ringCap ||
+                            wg.GetHeight(bx, bz + hullRing) >= ringCap ||
+                            wg.GetHeight(bx, bz - hullRing) >= ringCap)
                         {
                             baysClear = false;
                             break;

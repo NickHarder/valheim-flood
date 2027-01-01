@@ -83,6 +83,10 @@ namespace ValheimFlood.UI
         private static Rect _originalSmallMapUvRect = new Rect(0f, 0f, 1f, 1f);
         private static bool _hasSavedBiomeTextState;
         private static bool _originalBiomeTextActive;
+        private static bool _hasSavedPinRootSmallState;
+        private static bool _originalPinRootSmallActive;
+        private static bool _hasSavedPinNameRootSmallState;
+        private static bool _originalPinNameRootSmallActive;
         private static bool _isSwapped;
         private static bool _suppressWorldMapExplore;
         private static float _accumSec;
@@ -200,11 +204,25 @@ namespace ValheimFlood.UI
                 {
                     Minimap.instance.m_biomeNameSmall.gameObject.SetActive(_originalBiomeTextActive);
                 }
+
+                if (_hasSavedPinRootSmallState && Minimap.instance.m_pinRootSmall != null)
+                {
+                    Minimap.instance.m_pinRootSmall.gameObject.SetActive(_originalPinRootSmallActive);
+                }
+
+                if (_hasSavedPinNameRootSmallState && Minimap.instance.m_pinNameRootSmall != null)
+                {
+                    Minimap.instance.m_pinNameRootSmall.gameObject.SetActive(_originalPinNameRootSmallActive);
+                }
             }
 
             _isSwapped = false;
             _hasSavedBiomeTextState = false;
             _originalBiomeTextActive = false;
+            _hasSavedPinRootSmallState = false;
+            _originalPinRootSmallActive = false;
+            _hasSavedPinNameRootSmallState = false;
+            _originalPinNameRootSmallActive = false;
             _originalSmallMapTex = null;
             _originalSmallMapMat = null;
             _originalSmallMapUvRect = FullUvRect;
@@ -260,26 +278,63 @@ namespace ValheimFlood.UI
 
         private static void SuppressVanillaBiomeText(Minimap minimap)
         {
-            if (minimap == null || minimap.m_biomeNameSmall == null)
+            if (minimap == null)
             {
                 return;
             }
 
-            GameObject go = minimap.m_biomeNameSmall.gameObject;
-            if (go == null)
+            if (minimap.m_biomeNameSmall != null)
             {
-                return;
+                GameObject biomeGo = minimap.m_biomeNameSmall.gameObject;
+                if (biomeGo != null)
+                {
+                    if (!_hasSavedBiomeTextState)
+                    {
+                        _originalBiomeTextActive = biomeGo.activeSelf;
+                        _hasSavedBiomeTextState = true;
+                    }
+
+                    if (biomeGo.activeSelf)
+                    {
+                        biomeGo.SetActive(false);
+                    }
+                }
             }
 
-            if (!_hasSavedBiomeTextState)
+            if (minimap.m_pinRootSmall != null)
             {
-                _originalBiomeTextActive = go.activeSelf;
-                _hasSavedBiomeTextState = true;
+                GameObject pinRootGo = minimap.m_pinRootSmall.gameObject;
+                if (pinRootGo != null)
+                {
+                    if (!_hasSavedPinRootSmallState)
+                    {
+                        _originalPinRootSmallActive = pinRootGo.activeSelf;
+                        _hasSavedPinRootSmallState = true;
+                    }
+
+                    if (pinRootGo.activeSelf)
+                    {
+                        pinRootGo.SetActive(false);
+                    }
+                }
             }
 
-            if (go.activeSelf)
+            if (minimap.m_pinNameRootSmall != null)
             {
-                go.SetActive(false);
+                GameObject pinNameGo = minimap.m_pinNameRootSmall.gameObject;
+                if (pinNameGo != null)
+                {
+                    if (!_hasSavedPinNameRootSmallState)
+                    {
+                        _originalPinNameRootSmallActive = pinNameGo.activeSelf;
+                        _hasSavedPinNameRootSmallState = true;
+                    }
+
+                    if (pinNameGo.activeSelf)
+                    {
+                        pinNameGo.SetActive(false);
+                    }
+                }
             }
         }
 

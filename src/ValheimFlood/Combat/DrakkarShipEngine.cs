@@ -284,6 +284,48 @@ namespace ValheimFlood.Combat
             return IsValidTeam(teamId) && TeamHasShipwrightHull[teamId];
         }
 
+        public static bool TryGetTeamShipwrightHullDisplayName(int teamId, out string hullName)
+        {
+            hullName = string.Empty;
+            if (!IsValidTeam(teamId))
+            {
+                return false;
+            }
+
+            ShipZoneState state = TeamShipStates[teamId];
+            if (state != null && state.IsSunk)
+            {
+                return false;
+            }
+
+            if (TeamHasShipwrightHull[teamId])
+            {
+                return FloodShipwrightMath.TryGetShipwrightHullDisplayName(TeamShipClasses[teamId], out hullName);
+            }
+
+            if (state != null && state.ShipClass != FloodShipClass.Raft)
+            {
+                return FloodShipwrightMath.TryGetShipwrightHullDisplayName(state.ShipClass, out hullName);
+            }
+
+            return false;
+        }
+
+        private static bool IsCustomSailingRaft(Ship ship, int teamId)
+        {
+            if (ship == null || !IsValidTeam(teamId))
+            {
+                return false;
+            }
+
+            if (HasTeamShipwrightHull(teamId) || GetTeamShipClass(teamId) != FloodShipClass.Raft)
+            {
+                return false;
+            }
+
+            return ship.name != null && ship.name.StartsWith("Raft", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static FloodShipClass GetTeamShipClass(int teamId)
         {
             if (IsValidTeam(teamId) && (TeamShips[teamId] != null || TeamShipStates[teamId] != null || TeamHasShipwrightHull[teamId]))
@@ -434,7 +476,7 @@ namespace ValheimFlood.Combat
             switch (shipClass)
             {
                 case FloodShipClass.Raft:
-                    return new Vector3(0f, 0.85f, -0.4f);
+                    return new Vector3(0f, 1.10f, -0.4f);
                 case FloodShipClass.Karve:
                     return new Vector3(0f, 1.85f, -1.0f);
                 case FloodShipClass.Longship:
@@ -584,12 +626,16 @@ namespace ValheimFlood.Combat
                 return false;
             }
 
-            Vector3 toHarbor = new Vector3(harborCenter.x - bayCenter.x, 0f, harborCenter.z - bayCenter.z);
+            Vector3 resolvedBay = FloodBasinManager.IsCoastalOceanMode
+                ? FloodBasinManager.ResolveDeepOffshoreWaterPosition(bayCenter, CoastalHarborMath.MinRivalBoatWaterDepthMeters)
+                : bayCenter;
+
+            Vector3 toHarbor = new Vector3(harborCenter.x - resolvedBay.x, 0f, harborCenter.z - resolvedBay.z);
             Quaternion facingRot = toHarbor.sqrMagnitude > 0.01f
                 ? Quaternion.LookRotation(toHarbor.normalized, Vector3.up)
                 : Quaternion.identity;
 
-            Vector3 spawnPos = new Vector3(bayCenter.x, OceanSeaLevelY + 0.25f, bayCenter.z);
+            Vector3 spawnPos = new Vector3(resolvedBay.x, OceanSeaLevelY + 0.25f, resolvedBay.z);
 
             // Drop this team's Y=32.2m dry-dock scaffold, seabed pilings, and bay banners AND clear any
             // loose vf_raft_piece blocks BEFORE spawning the Shipwright hull at Y=30.25m so nothing skewers the hull.
@@ -607,6 +653,11 @@ namespace ValheimFlood.Combat
             if (newShip == null)
             {
                 return false;
+            }
+
+            if (shipClass == FloodShipClass.Raft && !GUIManager.IsHeadless())
+            {
+                FloodCustomModelBuilder.EnsureDragonProwMountedOnShip(newShip);
             }
 
             if (!IsDrakkarMatchActive)
@@ -940,11 +991,17 @@ namespace ValheimFlood.Combat
             float centroidZ = sumZ / pieceZdos.Count;
             Vector3 centroidWorld = new Vector3(centroidX, 0f, centroidZ);
 
-            Vector3 toHarbor = new Vector3(harborCenter.x - centroidX, 0f, harborCenter.z - centroidZ);
+            Vector3 deepChassisAnchor = FloodBasinManager.IsCoastalOceanMode
+                ? FloodBasinManager.ResolveDeepOffshoreWaterPosition(
+                    new Vector3(centroidX, OceanSeaLevelY + 0.15f, centroidZ),
+                    CoastalHarborMath.MinRivalBoatWaterDepthMeters)
+                : new Vector3(centroidX, OceanSeaLevelY + 0.15f, centroidZ);
+
+            Vector3 toHarbor = new Vector3(harborCenter.x - deepChassisAnchor.x, 0f, harborCenter.z - deepChassisAnchor.z);
             Quaternion chassisRot = toHarbor.sqrMagnitude > 0.01f
                 ? Quaternion.LookRotation(toHarbor.normalized, Vector3.up)
                 : Quaternion.identity;
-            Vector3 chassisPos = new Vector3(centroidX, OceanSeaLevelY + 0.15f, centroidZ);
+            Vector3 chassisPos = new Vector3(deepChassisAnchor.x, OceanSeaLevelY + 0.15f, deepChassisAnchor.z);
 
             Ship teamShip = ResolveLiveShipForTeam(teamId);
             if (teamShip == null)
@@ -987,6 +1044,11 @@ namespace ValheimFlood.Combat
                         shipZdo.SetRotation(chassisRot);
                     }
                 }
+            }
+
+            if (!GUIManager.IsHeadless())
+            {
+                FloodCustomModelBuilder.EnsureDragonProwMountedOnShip(teamShip);
             }
 
             if (!IsDrakkarMatchActive)
@@ -1868,9 +1930,16 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            bool isCoastalFlood = FloodDamageFirewall.IsMatchActive &&
-                                  FloodDamageFirewall.ActiveMode != FloodGameMode.DrakkarWars &&
-                                  FloodDamageFirewall.ActiveMode != FloodGameMode.RagnarokArmada;
+            bool isDrakkarOrArmada =
+                FloodDamageFirewall.IsMatchActive &&
+                (FloodDamageFirewall.ActiveMode == FloodGameMode.DrakkarWars ||
+                 FloodDamageFirewall.ActiveMode == FloodGameMode.RagnarokArmada);
+            bool isCoastalFlood = !isDrakkarOrArmada &&
+                                  (FloodDamageFirewall.IsMatchActive ||
+                                   FloodBasinManager.IsCoastalOceanMode ||
+                                   state.ShipClass == FloodShipClass.Raft ||
+                                   state.ShipClass == FloodShipClass.Longship ||
+                                   state.TeamId > BlueTeamId);
 
             if (!isCoastalFlood)
             {
@@ -1907,7 +1976,7 @@ namespace ValheimFlood.Combat
                 TeamShipClasses[state.TeamId] = state.ShipClass;
                 if (isCoastalFlood)
                 {
-                    TeamHasShipwrightHull[state.TeamId] = state.ShipClass != FloodShipClass.Raft;
+                    TeamHasShipwrightHull[state.TeamId] = !state.IsSunk && state.ShipClass != FloodShipClass.Raft;
                     IsCoastalSailingActive = true;
                     FloodBasinManager.ClearTeamBuildBayCornerLanterns(state.TeamId);
                 }
@@ -2118,6 +2187,13 @@ namespace ValheimFlood.Combat
             if (TeamShips[shipTeam] == null)
             {
                 SetShipForTeam(shipTeam, __instance);
+            }
+
+            // Ensure every custom sailing Raft carries the zero-ZDO custom 3D dragonhead prow figurehead
+            // on both host and remote clients (parented directly to Ship.transform).
+            if (!GUIManager.IsHeadless() && IsCustomSailingRaft(__instance, shipTeam))
+            {
+                FloodCustomModelBuilder.EnsureDragonProwMountedOnShip(__instance);
             }
 
             bool isServer = ZNet.instance != null && ZNet.instance.IsServer();

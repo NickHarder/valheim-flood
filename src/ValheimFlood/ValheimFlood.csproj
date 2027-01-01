@@ -81,6 +81,10 @@
     <EmbeddedResource Include="Arena/DefaultArenas/DeepNorthIceFjord.blueprint" />
     <EmbeddedResource Include="Arena/DefaultArenas/SunkenSwampCrypts.blueprint" />
     <EmbeddedResource Include="Arena/DefaultArenas/PlainsFulingLagoon.blueprint" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_dragon_prow.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_dragon_prow_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_dragon_prow_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_dragon_prow_emission.png" />
   </ItemGroup>
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />

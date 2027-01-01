@@ -412,7 +412,12 @@ namespace ValheimFlood.Match
 
                 int tier = ResolveAndPurchaseNextBotTier(peerId, econState, currentRound);
                 RaftTemplatePiece[] template = GetRaftTemplateForTier(tier);
-                Vector3 bayCenter = FloodBasinManager.GetBuildBayCenter(baySlot);
+                Vector3 rawBayCenter = FloodBasinManager.GetBuildBayCenter(baySlot);
+                Vector3 bayCenter = FloodBasinManager.IsCoastalOceanMode
+                    ? FloodBasinManager.ResolveDeepOffshoreWaterPosition(
+                        rawBayCenter,
+                        CoastalHarborMath.MinRivalBoatWaterDepthMeters)
+                    : rawBayCenter;
 
                 var agent = new BotAgent
                 {

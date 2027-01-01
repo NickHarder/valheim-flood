@@ -6,6 +6,7 @@ using BepInEx;
 using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimFlood.Combat;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
 using ValheimFlood.Match;
@@ -204,6 +205,66 @@ namespace ValheimFlood.Arena
             Vector2 offset = BuildBayOffsetsXZ[slot];
             Vector3 origin = BasinOrigin;
             return new Vector3(origin.x + offset.x, BuildDeckWorldY, origin.z + offset.y);
+        }
+
+        /// <summary>
+        /// Ensures coastal rival/player boat spawns sit in deep offshore bay water (&gt;= 3.0m water depth
+        /// across a 6.0m vessel hull clearance ring) so vessels float level and upright rather than
+        /// half-beaching near shallow shoreline sand. Preserves <paramref name="candidatePos"/>.y.
+        /// </summary>
+        public static Vector3 ResolveDeepOffshoreWaterPosition(
+            Vector3 candidatePos,
+            float minWaterDepthMeters = CoastalHarborMath.MinRivalBoatWaterDepthMeters)
+        {
+            if (!IsCoastalOceanMode)
+            {
+                return candidatePos;
+            }
+
+            WorldGenerator wg = WorldGenerator.instance;
+            ZoneSystem zs = ZoneSystem.instance;
+            if (wg == null && zs == null)
+            {
+                return candidatePos;
+            }
+
+            Vector3 origin = ActiveBasinOrigin;
+            float SampleMaxGroundY(float x, float z)
+            {
+                float worst = float.NegativeInfinity;
+                if (wg != null)
+                {
+                    float wgh = wg.GetHeight(x, z);
+                    if (!float.IsNaN(wgh) && !float.IsInfinity(wgh) && wgh > worst)
+                    {
+                        worst = wgh;
+                    }
+                }
+
+                if (zs != null &&
+                    zs.GetGroundHeight(new Vector3(x, FloodConstants.SeaLevelY, z), out float zsh) &&
+                    !float.IsNaN(zsh) && !float.IsInfinity(zsh) && zsh > worst)
+                {
+                    worst = zsh;
+                }
+
+                return float.IsNegativeInfinity(worst) ? (FloodConstants.SeaLevelY - minWaterDepthMeters) : worst;
+            }
+
+            if (CoastalHarborMath.ResolveDeepOffshorePosition(
+                    candidatePos.x,
+                    candidatePos.z,
+                    origin.x,
+                    origin.z,
+                    SampleMaxGroundY,
+                    minWaterDepthMeters,
+                    out float resolvedX,
+                    out float resolvedZ))
+            {
+                return new Vector3(resolvedX, candidatePos.y, resolvedZ);
+            }
+
+            return candidatePos;
         }
 
         public static bool IsInsideBuildBay(int teamId, Vector3 worldPos)
@@ -761,6 +822,17 @@ namespace ValheimFlood.Arena
                         banner.transform.SetParent(_coastalHarborDressingRoot.transform, true);
                         banner.SetActive(true);
                     }
+
+                    // Crown the two front Shipwright harbor entrance mooring posts with custom 3D dragonhead prows
+                    if (i == 0 || i == 1)
+                    {
+                        Vector3 prowPos = new Vector3(postX, mooringTopY + 2.02f, postZ);
+                        FloodCustomModelBuilder.CreateHarborPierDragonProw(
+                            prowPos,
+                            faceHarbor,
+                            _coastalHarborDressingRoot.transform,
+                            $"ValheimFlood_HarborPierDragonProw_{i + 1}");
+                    }
                 }
 
                 // 2. Shoreline Spectator Overlook: Cozy Viking Beach Campfire & Mead Bench Overlook
@@ -1074,6 +1146,11 @@ namespace ValheimFlood.Arena
                     continue;
                 }
 
+                if (coastalMode && ShouldSkipCoastalBlueprintPiece(entry))
+                {
+                    continue;
+                }
+
                 GameObject prefab = ResolveStaticPrefab(entry.PrefabName);
                 if (prefab == null)
                 {
@@ -1213,6 +1290,23 @@ namespace ValheimFlood.Arena
 
             coastalMode = false;
             return ConfiguredSkyBasinOrigin;
+        }
+
+        internal static bool ShouldSkipCoastalBlueprintPiece(BlueprintPieceEntry entry)
+        {
+            if (entry == null || string.IsNullOrWhiteSpace(entry.PrefabName))
+            {
+                return true;
+            }
+
+            string lower = entry.PrefabName.ToLowerInvariant();
+            // Never leave stray isolated wooden gates/doors sticking out of open cove water in CoastalOcean mode.
+            if (lower.Contains("gate") || lower.Contains("door"))
+            {
+                return true;
+            }
+
+            return false;
         }
 
         private static bool ShouldSupportWithCoastalPiling(BlueprintPieceEntry entry)

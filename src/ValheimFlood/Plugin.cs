@@ -117,6 +117,7 @@ namespace ValheimFlood
                 FloodAtmosphereController.Reset();
                 FloodSpatialAudioVfx.Cleanup();
                 FloodTacticalRadar.Dispose();
+                FloodCustomModelBuilder.Dispose();
                 VikingVisualCloneFactory.DisposeAll();
                 FloodHudOverlay.Dispose();
             }

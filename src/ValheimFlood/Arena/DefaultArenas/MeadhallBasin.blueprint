@@ -45,7 +45,7 @@ stone_wall_4x2;Building;36;2;-12;0;0.7071068;0;0.7071068
 stone_wall_4x2;Building;36;2;0;0;0.7071068;0;0.7071068
 stone_wall_4x2;Building;36;2;12;0;0.7071068;0;0.7071068
 stone_wall_4x2;Building;36;2;24;0;0.7071068;0;0.7071068
-// Elevated South Spectator Walkway at z=-36, y=10.5 (13 pieces)
+// Elevated South Spectator Walkway at z=-36, y=10.5 (12 pieces)
 wood_floor;Building;-6;10.5;-36;0;0;0;1
 wood_floor;Building;-4;10.5;-36;0;0;0;1
 wood_floor;Building;-2;10.5;-36;0;0;0;1
@@ -58,7 +58,6 @@ wood_pillar;Building;6;6;-36;0;0;0;1
 wood_beam;Building;-4;11.5;-34.5;0;0;0;1
 wood_beam;Building;4;11.5;-34.5;0;0;0;1
 darkwood_gate;Building;0;11.5;-37.5;0;0;0;1
-darkwood_gate;Building;0;4;36;0;0;0;1
 // Central Timber Mooring Pier at origin (17 pieces)
 wood_floor;Building;-2;0;-2;0;0;0;1
 wood_floor;Building;0;0;-2;0;0;0;1

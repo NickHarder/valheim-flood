@@ -939,6 +939,8 @@ namespace ValheimFlood.Core
         public const float OpenWorldCoastMaxRadius = 160f;
         public const float BuildBayCenterOffsetXZ = 22.0f;
         public const float BuildBayClutterHalfExtentMeters = 5.0f;
+        public const float MinRivalBoatWaterDepthMeters = 3.0f;
+        public const float DeepBayHullCheckRadiusMeters = 6.0f;
 
         // Shoreline Viking Campfire Spectator Overlook geometry
         public const int ShorelineOverlookAzimuthCount = 24;
@@ -1502,6 +1504,151 @@ namespace ValheimFlood.Core
                 safePlacement);
         }
 
+        /// <summary>
+        /// Ensures a coastal boat/raft spawn coordinate sits in deep offshore bay water
+        /// (<c>terrainHeight &lt;= SeaLevelY - minWaterDepthMeters</c>, default &gt;= 3.0m depth)
+        /// across both its center and a 6.0m vessel hull clearance ring, sliding smoothly toward
+        /// deeper offshore bay water whenever a candidate bay overlaps shallow beach sand.
+        /// </summary>
+        public static bool ResolveDeepOffshorePosition(
+            float candidateX,
+            float candidateZ,
+            float harborCenterX,
+            float harborCenterZ,
+            Func<float, float, float> sampleTerrainHeight,
+            float minWaterDepthMeters,
+            out float resolvedX,
+            out float resolvedZ)
+        {
+            resolvedX = candidateX;
+            resolvedZ = candidateZ;
+
+            if (sampleTerrainHeight == null ||
+                !IsFinite(candidateX) || !IsFinite(candidateZ) ||
+                !IsFinite(harborCenterX) || !IsFinite(harborCenterZ))
+            {
+                return false;
+            }
+
+            float safeMinDepth = IsFinite(minWaterDepthMeters) && minWaterDepthMeters > 0.25f
+                ? minWaterDepthMeters
+                : MinRivalBoatWaterDepthMeters;
+            float maxAllowedTerrainY = FloodConstants.SeaLevelY - safeMinDepth; // 27.0m for 3.0m depth
+
+            float initialWorstY = SampleHullFootprintMaxTerrainY(candidateX, candidateZ, sampleTerrainHeight);
+            if (initialWorstY <= maxAllowedTerrainY)
+            {
+                return false;
+            }
+
+            float bestDeepX = candidateX;
+            float bestDeepZ = candidateZ;
+            float bestDeepDistSq = float.PositiveInfinity;
+            bool foundDeep = false;
+
+            float deepestFallbackX = candidateX;
+            float deepestFallbackZ = candidateZ;
+            float deepestFallbackWorstY = initialWorstY;
+
+            // 1. Sample along the vector from the shallow bay inward toward the verified deep harbor center.
+            float toCenterX = harborCenterX - candidateX;
+            float toCenterZ = harborCenterZ - candidateZ;
+            for (int step = 1; step <= 8; step++)
+            {
+                float t = step * 0.125f;
+                float px = candidateX + (toCenterX * t);
+                float pz = candidateZ + (toCenterZ * t);
+                float worstY = SampleHullFootprintMaxTerrainY(px, pz, sampleTerrainHeight);
+                float distSq = ((px - candidateX) * (px - candidateX)) + ((pz - candidateZ) * (pz - candidateZ));
+
+                if (worstY < deepestFallbackWorstY)
+                {
+                    deepestFallbackWorstY = worstY;
+                    deepestFallbackX = px;
+                    deepestFallbackZ = pz;
+                }
+
+                if (worstY <= maxAllowedTerrainY && distSq < bestDeepDistSq)
+                {
+                    foundDeep = true;
+                    bestDeepDistSq = distSq;
+                    bestDeepX = px;
+                    bestDeepZ = pz;
+                }
+            }
+
+            // 2. Also scan concentric 8-direction offshore rings (6m, 12m, 18m, 24m) around the bay.
+            const int dirCount = 8;
+            float[] radii = { 6f, 12f, 18f, 24f };
+            for (int rIdx = 0; rIdx < radii.Length; rIdx++)
+            {
+                float radius = radii[rIdx];
+                for (int d = 0; d < dirCount; d++)
+                {
+                    double angle = (d * Math.PI * 2.0) / dirCount;
+                    float px = candidateX + ((float)Math.Cos(angle) * radius);
+                    float pz = candidateZ + ((float)Math.Sin(angle) * radius);
+                    float worstY = SampleHullFootprintMaxTerrainY(px, pz, sampleTerrainHeight);
+                    float distSq = radius * radius;
+
+                    if (worstY < deepestFallbackWorstY)
+                    {
+                        deepestFallbackWorstY = worstY;
+                        deepestFallbackX = px;
+                        deepestFallbackZ = pz;
+                    }
+
+                    if (worstY <= maxAllowedTerrainY && distSq < bestDeepDistSq)
+                    {
+                        foundDeep = true;
+                        bestDeepDistSq = distSq;
+                        bestDeepX = px;
+                        bestDeepZ = pz;
+                    }
+                }
+            }
+
+            if (foundDeep)
+            {
+                resolvedX = bestDeepX;
+                resolvedZ = bestDeepZ;
+                return true;
+            }
+
+            if (deepestFallbackWorstY < initialWorstY)
+            {
+                resolvedX = deepestFallbackX;
+                resolvedZ = deepestFallbackZ;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static float SampleHullFootprintMaxTerrainY(
+            float x,
+            float z,
+            Func<float, float, float> sampleTerrainHeight)
+        {
+            float worst = SafeTerrainSample(sampleTerrainHeight, x, z);
+            const float r = DeepBayHullCheckRadiusMeters;
+            float n = SafeTerrainSample(sampleTerrainHeight, x, z + r);
+            if (n > worst) worst = n;
+            float s = SafeTerrainSample(sampleTerrainHeight, x, z - r);
+            if (s > worst) worst = s;
+            float e = SafeTerrainSample(sampleTerrainHeight, x + r, z);
+            if (e > worst) worst = e;
+            float w = SafeTerrainSample(sampleTerrainHeight, x - r, z);
+            if (w > worst) worst = w;
+            return worst;
+        }
+
+        private static float SafeTerrainSample(Func<float, float, float> sampleTerrainHeight, float x, float z)
+        {
+            float h = sampleTerrainHeight(x, z);
+            return IsFinite(h) ? h : FloodConstants.SeaLevelY;
+        }
+
         private static bool IsFinite(float value)
         {
             return !float.IsNaN(value) && !float.IsInfinity(value);
@@ -1515,10 +1662,31 @@ namespace ValheimFlood.Core
     /// </summary>
     public static class FloodShipwrightMath
     {
-        public const float CustomRaftBaseLiftY = 0.35f;
+        // Raised +0.34m from 0.35f -> 0.69f so custom wood_floor planks sit cleanly above
+        // the underlying vanilla Raft log pontoons with zero Z-fighting.
+        public const float CustomRaftBaseLiftY = 0.69f;
 
         public const string HullPrefix = "shipwright_hull:";
         public const string MountPrefix = "shipwright_mount:";
+
+        public static bool TryGetShipwrightHullDisplayName(FloodShipClass shipClass, out string displayName)
+        {
+            switch (shipClass)
+            {
+                case FloodShipClass.Karve:
+                    displayName = "Karve";
+                    return true;
+                case FloodShipClass.Longship:
+                    displayName = "War Longship";
+                    return true;
+                case FloodShipClass.Drakkar:
+                    displayName = "Ashlands Drakkar";
+                    return true;
+                default:
+                    displayName = string.Empty;
+                    return false;
+            }
+        }
 
         public static int GetShipwrightHullCost(FloodShipClass shipClass)
         {
@@ -1650,6 +1818,28 @@ namespace ValheimFlood.Core
     public static class FloodHudObjectiveHelper
     {
         public static float ComputeUtilityBarY(float viewportHeight) => viewportHeight - 92f;
+
+        public static string FormatFloodBuoyancyStatus(
+            int pieceCount,
+            int netBuoyancyDeci,
+            bool isAfloat,
+            string shipwrightHullDisplayName)
+        {
+            if (pieceCount <= 0)
+            {
+                if (!string.IsNullOrWhiteSpace(shipwrightHullDisplayName))
+                {
+                    return $"{shipwrightHullDisplayName.Trim()} (Seaworthy)";
+                }
+
+                return "No Raft Yet";
+            }
+
+            float netVal = netBuoyancyDeci * 0.1f;
+            return isAfloat
+                ? string.Format(CultureInfo.InvariantCulture, "Seaworthy ({0:+0.0;-0.0;0.0})", netVal)
+                : string.Format(CultureInfo.InvariantCulture, "Sinking ({0:+0.0;-0.0;0.0})", netVal);
+        }
 
         public static string FormatPhaseObjectiveCue(FloodGameMode mode, FloodPhase phase)
         {

@@ -201,6 +201,8 @@ namespace ValheimFlood.Tests
         [Fact]
         public void ComputeCustomRaftLocalAnchorOffset_CentersXzAndAppliesBaseLiftAboveMinY()
         {
+            Assert.Equal(0.69f, FloodShipwrightMath.CustomRaftBaseLiftY, precision: 4);
+
             FloodShipwrightMath.ComputeCustomRaftLocalAnchorOffset(
                 pieceX: 12f,
                 pieceY: 34.2f,
@@ -213,10 +215,10 @@ namespace ValheimFlood.Tests
                 out float lz);
 
             Assert.Equal(2.0f, lx, precision: 4);
-            Assert.Equal(2.35f, ly, precision: 4);
+            Assert.Equal(2.69f, ly, precision: 4);
             Assert.Equal(2.0f, lz, precision: 4);
 
-            // Lowest piece sitting directly at minPieceY lifts cleanly by CustomRaftBaseLiftY (0.35m)
+            // Lowest piece sitting directly at minPieceY lifts cleanly by CustomRaftBaseLiftY (0.69m = 0.35m + 0.34m)
             FloodShipwrightMath.ComputeCustomRaftLocalAnchorOffset(
                 pieceX: 10f,
                 pieceY: 32.2f,
@@ -229,8 +231,86 @@ namespace ValheimFlood.Tests
                 out float baseLz);
 
             Assert.Equal(0.0f, baseLx, precision: 4);
-            Assert.Equal(0.35f, baseLy, precision: 4);
+            Assert.Equal(0.69f, baseLy, precision: 4);
             Assert.Equal(0.0f, baseLz, precision: 4);
+        }
+
+        [Fact]
+        public void ShipwrightHullDisplayNameAndHudBuoyancyStatus_FormatsOwnedHullInsteadOfNoRaftYet()
+        {
+            Assert.True(FloodShipwrightMath.TryGetShipwrightHullDisplayName(FloodShipClass.Karve, out string karve));
+            Assert.Equal("Karve", karve);
+
+            Assert.True(FloodShipwrightMath.TryGetShipwrightHullDisplayName(FloodShipClass.Longship, out string longship));
+            Assert.Equal("War Longship", longship);
+
+            Assert.True(FloodShipwrightMath.TryGetShipwrightHullDisplayName(FloodShipClass.Drakkar, out string drakkar));
+            Assert.Equal("Ashlands Drakkar", drakkar);
+
+            Assert.False(FloodShipwrightMath.TryGetShipwrightHullDisplayName(FloodShipClass.Raft, out string raftName));
+            Assert.Equal(string.Empty, raftName);
+
+            Assert.Equal(
+                "War Longship (Seaworthy)",
+                FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(0, 0, false, "War Longship"));
+            Assert.Equal(
+                "Karve (Seaworthy)",
+                FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(0, 0, false, "Karve"));
+            Assert.Equal(
+                "Ashlands Drakkar (Seaworthy)",
+                FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(0, 0, false, "Ashlands Drakkar"));
+            Assert.Equal(
+                "No Raft Yet",
+                FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(0, 0, false, string.Empty));
+            Assert.Equal(
+                "Seaworthy (+12.5)",
+                FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(6, 125, true, string.Empty));
+            Assert.Equal(
+                "Sinking (-3.0)",
+                FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(4, -30, false, string.Empty));
+        }
+
+        [Fact]
+        public void ResolveDeepOffshorePosition_MovesShallowBeachRivalSpawnIntoDeepWater()
+        {
+            // Harbor center at (0, 0) is deep water (22.0m -> 8.0m depth), sloping up to shallow beach (29.2m) for x >= 14
+            float SampleSlopingBeach(float x, float z)
+            {
+                if (x >= 14f) return 29.2f; // shallow 0.8m beach sand
+                if (x >= 8f) return 27.6f;  // 2.4m too shallow (< 3.0m)
+                return 23.5f;               // 6.5m deep offshore water
+            }
+
+            // Shallow rival bay at (22, 22) must shift into >= 3.0m deep water (terrainY <= 27.0m across 6m hull ring)
+            bool shifted = CoastalHarborMath.ResolveDeepOffshorePosition(
+                candidateX: 22f,
+                candidateZ: 22f,
+                harborCenterX: 0f,
+                harborCenterZ: 0f,
+                sampleTerrainHeight: SampleSlopingBeach,
+                minWaterDepthMeters: CoastalHarborMath.MinRivalBoatWaterDepthMeters,
+                out float rx,
+                out float rz);
+
+            Assert.True(shifted);
+            Assert.True(SampleSlopingBeach(rx, rz) <= 27.0f, $"Resolved center ({rx}, {rz}) must have >= 3.0m water depth.");
+            Assert.True(SampleSlopingBeach(rx + 6f, rz) <= 27.0f, $"Resolved +X hull edge ({rx + 6f}, {rz}) must have >= 3.0m water depth.");
+            Assert.True(SampleSlopingBeach(rx - 6f, rz) <= 27.0f, $"Resolved -X hull edge ({rx - 6f}, {rz}) must have >= 3.0m water depth.");
+
+            // Already-deep bay at (-22, -22) stays untouched
+            bool deepShifted = CoastalHarborMath.ResolveDeepOffshorePosition(
+                candidateX: -22f,
+                candidateZ: -22f,
+                harborCenterX: 0f,
+                harborCenterZ: 0f,
+                sampleTerrainHeight: SampleSlopingBeach,
+                minWaterDepthMeters: CoastalHarborMath.MinRivalBoatWaterDepthMeters,
+                out float ux,
+                out float uz);
+
+            Assert.False(deepShifted);
+            Assert.Equal(-22f, ux, precision: 3);
+            Assert.Equal(-22f, uz, precision: 3);
         }
 
         // =================================================================
@@ -382,7 +462,7 @@ namespace ValheimFlood.Tests
                 onGuiDraw.Body.Instructions,
                 i => i.Operand is MethodReference mr && mr.DeclaringType.Name == "GUIStyle" && mr.Name == "CalcHeight");
 
-            // 5. FloodTacticalRadar suppresses and restores Minimap.m_biomeNameSmall
+            // 5. FloodTacticalRadar suppresses and restores Minimap.m_biomeNameSmall, m_pinRootSmall, and m_pinNameRootSmall
             var radarFields = radarType!.Methods
                 .Where(m => m.HasBody)
                 .SelectMany(m => m.Body.Instructions)
@@ -391,6 +471,117 @@ namespace ValheimFlood.Tests
                 .Select(fr => fr.Name)
                 .ToHashSet(StringComparer.Ordinal);
             Assert.Contains("m_biomeNameSmall", radarFields);
+            Assert.Contains("m_pinRootSmall", radarFields);
+            Assert.Contains("m_pinNameRootSmall", radarFields);
+        }
+
+        [Fact]
+        public void CompiledModAssembly_WiresOverhaulFloodDragonProwHudSyncAndHarborCleanup()
+        {
+            string repoRoot = HookCheckTests.FindRepoRoot();
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            // 1. All 4 flood_dragon_prow assets embedded verbatim in ValheimFlood.dll
+            var embeddedResources = modAssembly.MainModule.Resources
+                .OfType<EmbeddedResource>()
+                .ToList();
+
+            string[] requiredAssets =
+            {
+                "flood_dragon_prow.obj",
+                "flood_dragon_prow_albedo.png",
+                "flood_dragon_prow_normal.png",
+                "flood_dragon_prow_emission.png"
+            };
+
+            foreach (string fileName in requiredAssets)
+            {
+                string suffix = $".Assets.CustomModels.{fileName}";
+                EmbeddedResource? res = embeddedResources.FirstOrDefault(r =>
+                    r.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+                Assert.True(
+                    res != null,
+                    $"ValheimFlood.dll missing EmbeddedResource ending with '{suffix}'.");
+
+                byte[] embeddedBytes = res!.GetResourceData();
+                string diskPath = Path.Combine(repoRoot, "src", "ValheimFlood", "Assets", "CustomModels", fileName);
+                Assert.True(File.Exists(diskPath), $"Missing asset on disk: {diskPath}");
+                Assert.Equal(File.ReadAllBytes(diskPath), embeddedBytes);
+
+                if (fileName.EndsWith(".obj", StringComparison.OrdinalIgnoreCase))
+                {
+                    string objText = System.Text.Encoding.UTF8.GetString(embeddedBytes);
+                    int vCount = objText.Split('\n').Count(l => l.StartsWith("v ", StringComparison.Ordinal));
+                    int fCount = objText.Split('\n').Count(l => l.StartsWith("f ", StringComparison.Ordinal));
+                    Assert.Equal(714, vCount);
+                    Assert.Equal(1300, fCount);
+                }
+            }
+
+            // 2. FloodCustomModelBuilder exists, gates on GUIManager.IsHeadless, uses HideFlags, RecalculateBounds/Tangents, wood_pole_log_4
+            TypeDefinition? prowBuilder = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodCustomModelBuilder");
+            Assert.NotNull(prowBuilder);
+
+            var builderMethodCalls = prowBuilder!.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand)
+                .OfType<MethodReference>()
+                .Select(mr => mr.Name)
+                .ToHashSet(StringComparer.Ordinal);
+
+            var builderStringLiterals = prowBuilder.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Where(i => i.Operand is string)
+                .Select(i => (string)i.Operand)
+                .ToHashSet(StringComparer.Ordinal);
+
+            Assert.Contains("IsHeadless", builderMethodCalls);
+            Assert.Contains("set_hideFlags", builderMethodCalls);
+            Assert.Contains("RecalculateBounds", builderMethodCalls);
+            Assert.Contains("RecalculateTangents", builderMethodCalls);
+            Assert.Contains("LoadImage", builderMethodCalls);
+            Assert.Contains("wood_pole_log_4", builderStringLiterals);
+            Assert.Contains("_BumpMap", builderStringLiterals);
+            Assert.Contains("_EmissionMap", builderStringLiterals);
+            Assert.Contains("_EMISSION", builderStringLiterals);
+
+            // 3. DrakkarShipEngine exposes TryGetTeamShipwrightHullDisplayName and mounts dragon prow figureheads
+            TypeDefinition? drakkarType = modAssembly.MainModule.GetType("ValheimFlood.Combat.DrakkarShipEngine");
+            Assert.NotNull(drakkarType);
+            Assert.Contains(drakkarType!.Methods, m => m.Name == "TryGetTeamShipwrightHullDisplayName" && m.Parameters.Count == 2);
+            Assert.Contains(
+                drakkarType.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions),
+                i => i.Operand is MethodReference mr && mr.Name == "EnsureDragonProwMountedOnShip");
+
+            // 4. FloodHudOverlay queries DrakkarShipEngine.TryGetTeamShipwrightHullDisplayName
+            TypeDefinition? hudType = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodHudOverlay");
+            Assert.NotNull(hudType);
+            Assert.Contains(
+                hudType!.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions),
+                i => i.Operand is MethodReference mr && mr.Name == "TryGetTeamShipwrightHullDisplayName");
+
+            // 5. FloodBasinManager exposes ResolveDeepOffshoreWaterPosition, ShouldSkipCoastalBlueprintPiece, and mounts harbor pier dragon prow
+            TypeDefinition? basinType = modAssembly.MainModule.GetType("ValheimFlood.Arena.FloodBasinManager");
+            Assert.NotNull(basinType);
+            Assert.Contains(basinType!.Methods, m => m.Name == "ResolveDeepOffshoreWaterPosition");
+            Assert.Contains(basinType.Methods, m => m.Name == "ShouldSkipCoastalBlueprintPiece");
+            Assert.Contains(
+                basinType.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions),
+                i => i.Operand is MethodReference mr && mr.Name == "CreateHarborPierDragonProw");
+
+            // 6. MeadhallBasin.blueprint no longer has stray open-water north darkwood_gate at (0, 4, 36)
+            string meadhallPath = Path.Combine(repoRoot, "src", "ValheimFlood", "Arena", "DefaultArenas", "MeadhallBasin.blueprint");
+            string meadhallRaw = File.ReadAllText(meadhallPath);
+            Assert.DoesNotContain("darkwood_gate;Building;0;4;36;", meadhallRaw, StringComparison.Ordinal);
         }
 
         private static IEnumerable<TypeDefinition> EnumerateAllTypes(IEnumerable<TypeDefinition> types)

@@ -86,6 +86,7 @@ namespace ValheimFlood.UI
         private static bool _lastStatusBuoyAfloat;
         private static int _lastStatusReady = -1;
         private static int _lastStatusLiving = -1;
+        private static string _lastStatusShipwrightHull = string.Empty;
         private static int _lastStatusRedHp = int.MinValue;
         private static int _lastStatusRedMax = int.MinValue;
         private static int _lastStatusBlueHp = int.MinValue;
@@ -589,6 +590,11 @@ namespace ValheimFlood.UI
             bool afloat = buoy != null && buoy.IsAfloat;
             int ready = Math.Max(0, FloodStateMachine.LocalReadyCount);
             int living = Math.Max(0, FloodStateMachine.LocalLivingHumanCount);
+            int localTeam = FloodStateMachine.LocalTeamId > 0
+                ? FloodStateMachine.LocalTeamId
+                : (FloodBuildAndShopService.LocalTeamId > 0 ? FloodBuildAndShopService.LocalTeamId : 1);
+            bool hasShipwrightHull = DrakkarShipEngine.TryGetTeamShipwrightHullDisplayName(localTeam, out string shipwrightHullName);
+            string hullCacheKey = hasShipwrightHull ? shipwrightHullName : string.Empty;
 
             if (!_statusCacheValid ||
                 mode != _lastStatusMode ||
@@ -599,7 +605,8 @@ namespace ValheimFlood.UI
                 netDeci != _lastStatusBuoyNetDeci ||
                 afloat != _lastStatusBuoyAfloat ||
                 ready != _lastStatusReady ||
-                living != _lastStatusLiving)
+                living != _lastStatusLiving ||
+                !string.Equals(hullCacheKey, _lastStatusShipwrightHull, StringComparison.Ordinal))
             {
                 _statusCacheValid = true;
                 _lastStatusMode = mode;
@@ -611,19 +618,13 @@ namespace ValheimFlood.UI
                 _lastStatusBuoyAfloat = afloat;
                 _lastStatusReady = ready;
                 _lastStatusLiving = living;
+                _lastStatusShipwrightHull = hullCacheKey;
 
-                string buoyPart;
-                if (pieces == 0)
-                {
-                    buoyPart = "No Raft Yet";
-                }
-                else
-                {
-                    float netVal = netDeci * 0.1f;
-                    buoyPart = afloat
-                        ? $"Seaworthy ({netVal:+0.0;-0.0;0.0})"
-                        : $"Sinking ({netVal:+0.0;-0.0;0.0})";
-                }
+                string buoyPart = FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(
+                    pieces,
+                    netDeci,
+                    afloat,
+                    hullCacheKey);
 
                 string goldPart = mode == FloodGameMode.TeamFlood
                     ? $"{personalGold}g (Team {teamGold}g)"
@@ -1011,6 +1012,7 @@ namespace ValheimFlood.UI
             _lastStatusBuoyAfloat = false;
             _lastStatusReady = -1;
             _lastStatusLiving = -1;
+            _lastStatusShipwrightHull = string.Empty;
             _lastStatusRedHp = int.MinValue;
             _lastStatusRedMax = int.MinValue;
             _lastStatusBlueHp = int.MinValue;
