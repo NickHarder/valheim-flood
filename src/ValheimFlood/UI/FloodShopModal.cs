@@ -358,6 +358,16 @@ namespace ValheimFlood.UI
                 return "Auto-fires bolts at rival rafts";
             }
 
+            if (string.Equals(prefabName, "fermenter", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Barrel Float (35g) — High-buoyancy 3-barrel pontoon cluster for makeshift barrel rafts (+5.0 Buoyancy)";
+            }
+
+            if (string.Equals(prefabName, "piece_chest_wood", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Crate Bulwark (25g) — Lightweight buoyant supply crate cover (+1.5 Buoyancy)";
+            }
+
             return string.Empty;
         }
 
@@ -378,6 +388,25 @@ namespace ValheimFlood.UI
                 ? FloodStateMachine.LocalTeamGold + FloodStateMachine.LocalPersonalGold
                 : FloodStateMachine.LocalPersonalGold;
             int currentRound = Math.Max(1, FloodStateMachine.CurrentRound);
+            int tradeInGold = Math.Max(0, FloodStateMachine.LocalSurvivingRaftTradeInGold);
+
+            // Multi-Round GMod Barrel-Raft -> Real Shipwright Escalation Callout
+            GUILayout.BeginVertical(_cardStyle, OptNone);
+            GUILayout.Label(
+                "<color=#FFE082><b>GMod Barrel-Raft Sandbox -&gt; Shipwright Escalation:</b></color> " +
+                "<color=#EADBC0>Place <b>Barrel Float (35g)</b> (+5.0 Buoyancy) &amp; <b>Crate Bulwark (25g)</b> with your Hammer in Round 1. " +
+                "Surviving rafts carry over between rounds &amp; trade in at <b>100% Gold</b> toward Real Ship Hulls!</color>",
+                _subStyle,
+                OptNone);
+            if (tradeInGold > 0)
+            {
+                GUILayout.Label(
+                    $"<color=#94E89B><b>Active Raft Salvage Trade-In Credit:</b> +{tradeInGold}g automatically applied to Ship Hull Upgrades below!</color>",
+                    _subStyle,
+                    OptNone);
+            }
+            GUILayout.EndVertical();
+            GUILayout.Space(4f);
 
             // Subsection 1: 1-Click Sail-Raft Blueprints
             GUILayout.Label(
@@ -457,7 +486,7 @@ namespace ValheimFlood.UI
             // Subsection 2: Real Ship Hull Upgrades
             GUILayout.Space(6f);
             GUILayout.Label(
-                "<color=#FFE082><b>2. Real Ship Hull Upgrades</b></color>  <color=#EADBC0>(Replaces your bay with an authentic drivable Valheim hull)</color>",
+                "<color=#FFE082><b>2. Real Ship Hull Upgrades</b></color>  <color=#EADBC0>(100% surviving raft trade-in credit applied automatically!)</color>",
                 _subStyle,
                 OptNone);
             GUILayout.Space(3f);
@@ -466,6 +495,8 @@ namespace ValheimFlood.UI
                 "Karve Hull",
                 "shipwright_hull:karve",
                 FloodShipwrightMath.GetShipwrightHullCost(FloodShipClass.Karve),
+                FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(FloodShipClass.Karve, tradeInGold),
+                tradeInGold,
                 "Agile Viking coastal hull with working sail & rudder (1250 HP).",
                 FloodIconAtlas.KeyHudDrakkarHull,
                 spendableGold);
@@ -474,7 +505,9 @@ namespace ValheimFlood.UI
                 "Longship Hull",
                 "shipwright_hull:longship",
                 FloodShipwrightMath.GetShipwrightHullCost(FloodShipClass.Longship),
-                "Fast Viking longship with high gunwales & broadside deck (2000 HP).",
+                FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(FloodShipClass.Longship, tradeInGold),
+                tradeInGold,
+                "Fast Viking longship with exterior painted shields & broadside deck (2000 HP).",
                 FloodIconAtlas.KeyHudDrakkarMast,
                 spendableGold);
 
@@ -482,6 +515,8 @@ namespace ValheimFlood.UI
                 "Drakkar Warship",
                 "shipwright_hull:drakkar",
                 FloodShipwrightMath.GetShipwrightHullCost(FloodShipClass.Drakkar),
+                FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(FloodShipClass.Drakkar, tradeInGold),
+                tradeInGold,
                 "Heavy Ashlands flagship hull with commanding deck space (2850 HP).",
                 FloodIconAtlas.KeyModeDrakkarWars,
                 spendableGold);
@@ -530,12 +565,17 @@ namespace ValheimFlood.UI
         private static void DrawShipwrightHullRow(
             string displayName,
             string requestId,
-            int costGold,
+            int baseCostGold,
+            int effectiveCostGold,
+            int tradeInGold,
             string description,
             string iconKey,
             int spendableGold)
         {
-            bool canAfford = spendableGold >= costGold;
+            bool canAfford = spendableGold >= effectiveCostGold;
+            string priceLabel = tradeInGold > 0
+                ? $"<color=#94E89B>{effectiveCostGold}g</color> <size=11><color=#EADBC0>(Base {baseCostGold}g - {Math.Min(baseCostGold, tradeInGold)}g Trade-In)</color></size>"
+                : $"<color=#FFE082>{baseCostGold}g</color>";
 
             GUILayout.BeginHorizontal(_blueprintCardStyle, OptNone);
             Rect iconRect = GUILayoutUtility.GetRect(36f, 36f, OptIcon36);
@@ -543,7 +583,7 @@ namespace ValheimFlood.UI
             GUILayout.Space(8f);
 
             GUILayout.BeginVertical(OptNone);
-            GUILayout.Label($"<b>{displayName}</b>  <color=#FFE082>{costGold}g</color>  <size=11><color=#FFE082>[Ship Hull]</color></size>", _bodyStyle, OptNone);
+            GUILayout.Label($"<b>{displayName}</b>  {priceLabel}  <size=11><color=#FFE082>[Ship Hull]</color></size>", _bodyStyle, OptNone);
             GUILayout.Label($"<color=#EADBC0>{description}</color>", _subStyle, OptNone);
             GUILayout.EndVertical();
 
@@ -551,15 +591,16 @@ namespace ValheimFlood.UI
 
             if (!canAfford)
             {
-                if (GUILayout.Button($"NEED {costGold}g", _disabledButtonStyle, OptBuyButton))
+                if (GUILayout.Button($"NEED {effectiveCostGold}g", _disabledButtonStyle, OptBuyButton))
                 {
                     FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
-                    SetFeedback($"Need {costGold}g to upgrade to '{displayName}' (have {spendableGold}g).", false);
+                    SetFeedback($"Need {effectiveCostGold}g to upgrade to '{displayName}' (have {spendableGold}g).", false);
                 }
             }
             else
             {
-                if (GUILayout.Button($"UPGRADE ({costGold}g)", _buyButtonStyle, OptBuyButton))
+                string btnLabel = effectiveCostGold <= 0 ? "TRADE-IN (FREE)" : $"UPGRADE ({effectiveCostGold}g)";
+                if (GUILayout.Button(btnLabel, _buyButtonStyle, OptBuyButton))
                 {
                     FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
                     FloodStateMachine.RequestStarterRaftClient(requestId, clearExisting: true);

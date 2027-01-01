@@ -480,7 +480,7 @@ namespace ValheimFlood.Core
     }
 
     /// <summary>
-    /// Static lookup catalog for all 9 buildable raft pieces and all 9 Haldor Shop items.
+    /// Static lookup catalog for all 11 buildable raft pieces and all 9 Haldor Shop items.
     /// </summary>
     public static class FloodCatalog
     {
@@ -593,6 +593,30 @@ namespace ValheimFlood.Core
                 IsHullFoundation = false,
                 TouchRadius = 1.35f,
                 TeamCap = 1
+            },
+            new RaftPieceSpec
+            {
+                PrefabName = "fermenter",
+                DisplayName = "Mead-Barrel Float Pontoon",
+                CostGold = 35,
+                MaxHp = 320f,
+                BuoyancyScore = 5.0f,
+                WeightScore = 0.8f,
+                IsHullFoundation = true,
+                TouchRadius = 1.45f,
+                TeamCap = 0
+            },
+            new RaftPieceSpec
+            {
+                PrefabName = "piece_chest_wood",
+                DisplayName = "Cargo Supply Crate Bulwark",
+                CostGold = 25,
+                MaxHp = 240f,
+                BuoyancyScore = 1.5f,
+                WeightScore = 0.7f,
+                IsHullFoundation = false,
+                TouchRadius = 1.20f,
+                TeamCap = 0
             }
         };
 
@@ -924,13 +948,14 @@ namespace ValheimFlood.Core
         public const float CoastalFloodTargetWorldY = FloodConstants.SeaLevelY + 0.78f; // 30.78f
         public const float CoastalOvertimeMaxSurgeMeters = 3.2f;
         public const float CoastalHarborSeabedY = 20.0f;
-        public const float CoastalSubmergedStoneMaxY = 33.5f;
+        public const float CoastalSubmergedStoneMaxY = 35.5f;
 
         /// <summary>
         /// Pure-C# CoastalOcean blueprint piece filter:
-        /// skips stray open-water gates/doors and submerged sky-basin stone ruins
-        /// (<c>stone_floor*</c>, <c>stone_pillar*</c>, <c>stone_wall*</c>, <c>stone_arch*</c> below 33.5m)
-        /// so the natural fjord cove seabed remains clean Valheim water and shoreline.
+        /// skips stray open-water gates/doors, tents, and submerged sky-basin ruins
+        /// (<c>stone_floor*</c>, <c>stone_pillar*</c>, <c>stone_wall*</c>, <c>stone_arch*</c>,
+        /// <c>grausten_*</c>, <c>blackmarble_*</c> below 35.5m, plus underwater wood floors/beams below 30.5m)
+        /// so the natural fjord cove water and seabed remain completely clean.
         /// </summary>
         public static bool ShouldSkipCoastalBlueprintPiece(string prefabName, float worldY)
         {
@@ -940,7 +965,7 @@ namespace ValheimFlood.Core
             }
 
             string lower = prefabName.Trim().ToLowerInvariant();
-            if (lower.Contains("gate") || lower.Contains("door"))
+            if (lower.Contains("gate") || lower.Contains("door") || lower.Contains("tent"))
             {
                 return true;
             }
@@ -949,7 +974,19 @@ namespace ValheimFlood.Core
                 (lower.StartsWith("stone_floor", StringComparison.Ordinal) ||
                  lower.StartsWith("stone_pillar", StringComparison.Ordinal) ||
                  lower.StartsWith("stone_wall", StringComparison.Ordinal) ||
-                 lower.StartsWith("stone_arch", StringComparison.Ordinal)))
+                 lower.StartsWith("stone_arch", StringComparison.Ordinal) ||
+                 lower.StartsWith("grausten_", StringComparison.Ordinal) ||
+                 lower.StartsWith("blackmarble_", StringComparison.Ordinal) ||
+                 lower.StartsWith("iron_grate", StringComparison.Ordinal) ||
+                 lower.StartsWith("piece_icecube", StringComparison.Ordinal)))
+            {
+                return true;
+            }
+
+            if (worldY < FloodConstants.SeaLevelY + 0.5f &&
+                (lower.StartsWith("wood_floor", StringComparison.Ordinal) ||
+                 lower.StartsWith("wood_pillar", StringComparison.Ordinal) ||
+                 lower.StartsWith("wood_beam", StringComparison.Ordinal)))
             {
                 return true;
             }
@@ -1840,6 +1877,222 @@ namespace ValheimFlood.Core
             localX = pieceX - centroidX;
             localY = (pieceY - minPieceY) + CustomRaftBaseLiftY;
             localZ = pieceZ - centroidZ;
+        }
+
+        /// <summary>
+        /// Computes the effective gold cost to commission a Shipwright hull after applying
+        /// 100% trade-in salvage credit for a team's surviving custom raft pieces.
+        /// Clamps to 0 when surviving trade-in value meets or exceeds the hull price.
+        /// </summary>
+        public static int ComputeEffectiveHullUpgradeCost(FloodShipClass shipClass, int survivingRaftTradeInGold)
+        {
+            int baseCost = GetShipwrightHullCost(shipClass);
+            if (baseCost <= 0)
+            {
+                return 0;
+            }
+
+            int safeTradeIn = survivingRaftTradeInGold > 0 ? survivingRaftTradeInGold : 0;
+            int effective = baseCost - safeTradeIn;
+            return effective > 0 ? effective : 0;
+        }
+
+        /// <summary>
+        /// Sums the 100% gold trade-in value of all surviving custom raft pieces (<c>CurrentHp &gt; 0</c>).
+        /// </summary>
+        public static int ComputeTeamRaftTradeInGold(IReadOnlyList<RaftNode> teamNodes)
+        {
+            if (teamNodes == null || teamNodes.Count == 0)
+            {
+                return 0;
+            }
+
+            int total = 0;
+            for (int i = 0; i < teamNodes.Count; i++)
+            {
+                RaftNode node = teamNodes[i];
+                if (node == null || node.CurrentHp <= 0f)
+                {
+                    continue;
+                }
+
+                if (FloodCatalog.TryGetRaftPiece(node.PrefabName, out RaftPieceSpec spec) && spec != null && spec.CostGold > 0)
+                {
+                    total += spec.CostGold;
+                }
+            }
+
+            return total;
+        }
+
+        private static readonly float[] LongshipShieldZ = { -4.00f, -2.48f, -0.96f, 0.56f, 2.08f, 3.60f };
+        private static readonly float[] LongshipShieldXMag = { 1.48f, 1.82f, 1.96f, 1.96f, 1.82f, 1.50f };
+        private static readonly float[] KarveShieldZ = { -1.95f, -0.65f, 0.65f, 1.95f };
+        private static readonly float[] KarveShieldXMag = { 1.22f, 1.46f, 1.46f, 1.22f };
+
+        /// <summary>
+        /// Returns canonical exterior gunwale shield placement coordinates for <see cref="FloodShipClass.Longship"/>
+        /// (12 shields: 6 starboard + 6 port tracing the outer sheer strake with <c>|localX| &gt;= 1.48m</c>)
+        /// and <see cref="FloodShipClass.Karve"/> (8 shields: 4 starboard + 4 port).
+        /// </summary>
+        public static ExteriorGunwaleShieldPlacement[] GetExteriorGunwaleShieldPlacements(FloodShipClass shipClass)
+        {
+            if (shipClass == FloodShipClass.Longship)
+            {
+                return BuildSymmetricGunwaleShieldPlacements(LongshipShieldZ, LongshipShieldXMag, 1.02f);
+            }
+
+            if (shipClass == FloodShipClass.Karve)
+            {
+                return BuildSymmetricGunwaleShieldPlacements(KarveShieldZ, KarveShieldXMag, 0.86f);
+            }
+
+            return Array.Empty<ExteriorGunwaleShieldPlacement>();
+        }
+
+        private static ExteriorGunwaleShieldPlacement[] BuildSymmetricGunwaleShieldPlacements(
+            float[] zPositions,
+            float[] xMagnitudes,
+            float localY)
+        {
+            int perSide = Math.Min(zPositions.Length, xMagnitudes.Length);
+            var result = new ExteriorGunwaleShieldPlacement[perSide * 2];
+            int idx = 0;
+
+            for (int side = 0; side < 2; side++)
+            {
+                bool starboard = side == 0;
+                float sign = starboard ? 1f : -1f;
+                for (int i = 0; i < perSide; i++)
+                {
+                    float rollDeg = (((i + side) % 4) * 90f);
+                    result[idx++] = new ExteriorGunwaleShieldPlacement(
+                        xMagnitudes[i] * sign,
+                        localY,
+                        zPositions[i],
+                        starboard,
+                        rollDeg);
+                }
+            }
+
+            return result;
+        }
+    }
+
+    public readonly struct ExteriorGunwaleShieldPlacement
+    {
+        public float LocalX { get; }
+        public float LocalY { get; }
+        public float LocalZ { get; }
+        public bool IsStarboard { get; }
+        public float RollDeg { get; }
+
+        public ExteriorGunwaleShieldPlacement(
+            float localX,
+            float localY,
+            float localZ,
+            bool isStarboard,
+            float rollDeg)
+        {
+            LocalX = localX;
+            LocalY = localY;
+            LocalZ = localZ;
+            IsStarboard = isStarboard;
+            RollDeg = rollDeg;
+        }
+    }
+
+    public sealed class RaftCarryoverPieceEntry
+    {
+        public string PrefabName { get; set; } = string.Empty;
+        public float LocalOffsetX { get; set; }
+        public float LocalOffsetY { get; set; }
+        public float LocalOffsetZ { get; set; }
+        public float RotX { get; set; }
+        public float RotY { get; set; }
+        public float RotZ { get; set; }
+        public float RotW { get; set; } = 1f;
+        public int CostGold { get; set; }
+    }
+
+    /// <summary>
+    /// Pure-C# multi-round carryover snapshot storing a team's surviving custom raft pieces
+    /// (local offsets relative to bay center + 100% salvage trade-in gold) and any commissioned
+    /// Shipwright hull class (Karve / Longship / Drakkar) for automatic restoration on Round N+1.
+    /// </summary>
+    public sealed class RaftCarryoverSnapshot
+    {
+        public int TeamId { get; set; }
+        public bool HasShipwrightHull { get; set; }
+        public FloodShipClass SurvivingHullClass { get; set; } = FloodShipClass.Raft;
+        public List<RaftCarryoverPieceEntry> SurvivingPieces { get; set; } = new List<RaftCarryoverPieceEntry>();
+        public int SurvivingRaftTradeInGold { get; set; }
+
+        public int ComputeTotalTradeInGold()
+        {
+            int sum = 0;
+            if (SurvivingPieces != null)
+            {
+                for (int i = 0; i < SurvivingPieces.Count; i++)
+                {
+                    RaftCarryoverPieceEntry entry = SurvivingPieces[i];
+                    if (entry != null && entry.CostGold > 0)
+                    {
+                        sum += entry.CostGold;
+                    }
+                }
+            }
+
+            return sum;
+        }
+
+        public static RaftCarryoverSnapshot Capture(
+            int teamId,
+            IReadOnlyList<RaftNode> survivingNodes,
+            float anchorX,
+            float anchorY,
+            float anchorZ,
+            bool hasShipwrightHull,
+            FloodShipClass survivingHullClass)
+        {
+            var snapshot = new RaftCarryoverSnapshot
+            {
+                TeamId = teamId,
+                HasShipwrightHull = hasShipwrightHull && survivingHullClass != FloodShipClass.Raft,
+                SurvivingHullClass = hasShipwrightHull ? survivingHullClass : FloodShipClass.Raft
+            };
+
+            if (!snapshot.HasShipwrightHull && survivingNodes != null && survivingNodes.Count > 0)
+            {
+                int totalGold = 0;
+                for (int i = 0; i < survivingNodes.Count; i++)
+                {
+                    RaftNode node = survivingNodes[i];
+                    if (node == null || node.CurrentHp <= 0f || string.IsNullOrWhiteSpace(node.PrefabName))
+                    {
+                        continue;
+                    }
+
+                    int pieceCost = FloodCatalog.TryGetRaftPiece(node.PrefabName, out RaftPieceSpec spec) && spec != null
+                        ? spec.CostGold
+                        : 0;
+                    totalGold += pieceCost;
+
+                    snapshot.SurvivingPieces.Add(new RaftCarryoverPieceEntry
+                    {
+                        PrefabName = node.PrefabName,
+                        LocalOffsetX = node.PosX - anchorX,
+                        LocalOffsetY = Math.Max(0f, node.PosY - anchorY),
+                        LocalOffsetZ = node.PosZ - anchorZ,
+                        RotW = 1f,
+                        CostGold = pieceCost
+                    });
+                }
+
+                snapshot.SurvivingRaftTradeInGold = totalGold;
+            }
+
+            return snapshot;
         }
     }
 

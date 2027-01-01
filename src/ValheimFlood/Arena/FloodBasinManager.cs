@@ -1153,6 +1153,17 @@ namespace ValheimFlood.Arena
                     continue;
                 }
 
+                // In CoastalOcean harbor mode, skip non-harbor blueprint pieces hovering/sinking over water below 35.5m
+                // so the natural cove water remains spotless with zero submerged rubble or sunken tents.
+                if (coastalMode && worldPos.y < CoastalHarborMath.CoastalSubmergedStoneMaxY && wg != null)
+                {
+                    float seabedY = wg.GetHeight(worldPos.x, worldPos.z);
+                    if (seabedY < FloodConstants.SeaLevelY)
+                    {
+                        continue;
+                    }
+                }
+
                 GameObject prefab = ResolveStaticPrefab(entry.PrefabName);
                 if (prefab == null)
                 {

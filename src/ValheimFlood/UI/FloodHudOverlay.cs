@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
+using ValheimFlood.Arena;
 using ValheimFlood.Combat;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
@@ -351,8 +352,8 @@ namespace ValheimFlood.UI
             Matrix4x4 prevMatrix = BeginGuiScale(out float vw, out float vh);
             try
             {
-                // 1. Icy water hazard vignette & warning when submerged
-                if (FloodStateMachine.IsLocalSubmerged)
+                // 1. Icy water hazard vignette & warning when submerged (never while standing dry on a ship/raft)
+                if (ShouldShowSubmergedHazardOverlay(Player.m_localPlayer))
                 {
                     DrawSubmergedVignette(vw, vh);
                 }
@@ -889,6 +890,26 @@ namespace ValheimFlood.UI
             }
 
             GUILayout.EndArea();
+        }
+
+        internal static bool ShouldShowSubmergedHazardOverlay(Player player)
+        {
+            if (!FloodStateMachine.IsLocalSubmerged || player == null || !DynamicWaterController.IsFloodActive)
+            {
+                return false;
+            }
+
+            if (player.GetStandingOnShip() != null)
+            {
+                return false;
+            }
+
+            if (player.transform.position.y >= DynamicWaterController.CurrentWaterY + 0.25f)
+            {
+                return false;
+            }
+
+            return true;
         }
 
         private static void DrawSubmergedVignette(float vw, float vh)

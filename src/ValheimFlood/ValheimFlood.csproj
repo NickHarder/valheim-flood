@@ -101,6 +101,14 @@
     <EmbeddedResource Include="Assets/CustomModels/flood_runic_ward_pylon_albedo.png" />
     <EmbeddedResource Include="Assets/CustomModels/flood_runic_ward_pylon_normal.png" />
     <EmbeddedResource Include="Assets/CustomModels/flood_runic_ward_pylon_emission.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_barrel_pontoon_cluster.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_barrel_pontoon_cluster_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_barrel_pontoon_cluster_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_barrel_pontoon_cluster_emission.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_painted_gunwale_shield.obj" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_painted_gunwale_shield_albedo.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_painted_gunwale_shield_normal.png" />
+    <EmbeddedResource Include="Assets/CustomModels/flood_painted_gunwale_shield_emission.png" />
   </ItemGroup>
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />

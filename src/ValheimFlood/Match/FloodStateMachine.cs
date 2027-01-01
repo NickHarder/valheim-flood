@@ -90,6 +90,7 @@ namespace ValheimFlood.Match
         public static int LocalBasaltCharges { get; internal set; } = 1;
         public static bool IsLocalSubmerged { get; internal set; }
         public static int ActiveTeamCount { get; internal set; }
+        public static int LocalSurvivingRaftTradeInGold { get; internal set; }
 
         // Pinned v1.1.0 Public UI Properties (VF2-5b contract)
         public static int LocalReadyCount { get; private set; }
@@ -119,6 +120,8 @@ namespace ValheimFlood.Match
             new Dictionary<string, FloodPlayerMatchTelemetry>(StringComparer.OrdinalIgnoreCase);
         private static readonly HashSet<string> SubmergedPeersLastTick =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<int, RaftCarryoverSnapshot> RoundCarryoverSnapshots =
+            new Dictionary<int, RaftCarryoverSnapshot>(8);
 
         // Pre-allocated zero-GC client scratch buffers
         private static readonly List<RadarBlip> RadarBlipScratch = new List<RadarBlip>(32);
@@ -531,6 +534,8 @@ namespace ValheimFlood.Match
                 ReadyPeers.Clear();
                 MatchTelemetry.Clear();
                 SubmergedPeersLastTick.Clear();
+                RoundCarryoverSnapshots.Clear();
+                LocalSurvivingRaftTradeInGold = 0;
                 ArmadaDirector.Reset();
                 ArmadaRespawnTimers.Clear();
                 LatestArmadaWaveSync = null;
@@ -607,6 +612,8 @@ namespace ValheimFlood.Match
             PeerTeams.Clear();
             ReadyPeers.Clear();
             SubmergedPeersLastTick.Clear();
+            RoundCarryoverSnapshots.Clear();
+            LocalSurvivingRaftTradeInGold = 0;
             ArmadaDirector.Reset();
             ArmadaRespawnTimers.Clear();
             LatestArmadaWaveSync = null;
@@ -1007,8 +1014,12 @@ namespace ValheimFlood.Match
             }
 
             // Track local water submersion for HUD vignette & dunked "stagger" flail
+            // Suppress whenever standing dry on a ship/raft or clearly above water surface.
+            bool standingDryOnShip = local.GetStandingOnShip() != null ||
+                                     local.transform.position.y >= DynamicWaterController.CurrentWaterY + 0.25f;
             IsLocalSubmerged = IsMatchActive &&
                                !IsOceanShipMode(CurrentMode) &&
+                               !standingDryOnShip &&
                                DynamicWaterController.IsPointSubmerged(local.transform.position);
 
             if (IsLocalSubmerged && (CurrentPhase == FloodPhase.FloodRise || CurrentPhase == FloodPhase.Fight))
@@ -1583,8 +1594,19 @@ namespace ValheimFlood.Match
                 zdo.Set(FloodZdoKeys.PieceId, pieceId);
 
                 ConfigureSpecialRaftPieceZdoServer(pieceId, teamId, spec.PrefabName, worldPos, zdo);
+                if (!GUIManager.IsHeadless() &&
+                    string.Equals(spec.PrefabName, "fermenter", StringComparison.OrdinalIgnoreCase) &&
+                    ZNetScene.instance != null)
+                {
+                    ZNetView inst = ZNetScene.instance.FindInstance(zdo);
+                    if (inst != null)
+                    {
+                        FloodCustomModelBuilder.EnsureBarrelPontoonVisualOnPiece(inst.gameObject);
+                    }
+                }
             }
 
+            RefreshLocalSurvivingRaftTradeInGoldServer();
             BroadcastSingleEconomyServer(peerId);
             FloodRpcBus.BroadcastBuoyancy(Graph.GetTeamSummary(teamId));
         }
@@ -1647,6 +1669,7 @@ namespace ValheimFlood.Match
             int refund = spec != null ? spec.CostGold : FloodBuildAndShopService.GetPieceCostGold(node.PrefabName);
             Economy.RefundBuildPiece(peerId, node.TeamId, refund);
 
+            RefreshLocalSurvivingRaftTradeInGoldServer();
             BroadcastSingleEconomyServer(peerId);
             FloodRpcBus.BroadcastBuoyancy(Graph.GetTeamSummary(node.TeamId));
         }
@@ -1734,6 +1757,7 @@ namespace ValheimFlood.Match
             }
 
             SpawnStarterTemplatePiecesServer(teamId, template);
+            RefreshLocalSurvivingRaftTradeInGoldServer();
             BroadcastSingleEconomyServer(peerId);
             FloodRpcBus.BroadcastBuoyancy(Graph.GetTeamSummary(teamId));
 
@@ -1766,13 +1790,13 @@ namespace ValheimFlood.Match
 
             if (isHullUpgrade)
             {
-                if (clearExisting)
-                {
-                    ClearAndRefundTeamRaftServer(peerId, teamId);
-                }
+                // Credit 100% of surviving custom raft piece salvage trade-in gold toward the Shipwright hull upgrade.
+                int tradeInGold = FloodShipwrightMath.ComputeTeamRaftTradeInGold(Graph.GetTeamNodes(teamId));
+                int baseCost = DrakkarShipEngine.GetShipwrightHullCost(hullClass);
+                int effectiveCost = FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(hullClass, tradeInGold);
+                int surplusRefund = tradeInGold > baseCost ? (tradeInGold - baseCost) : 0;
 
-                int cost = DrakkarShipEngine.GetShipwrightHullCost(hullClass);
-                if (cost > 0 && !Economy.TrySpendForBuildPiece(peerId, teamId, cost, out string spendErr))
+                if (effectiveCost > 0 && !Economy.TrySpendForBuildPiece(peerId, teamId, effectiveCost, out string spendErr))
                 {
                     BroadcastSingleEconomyServer(peerId);
                     if (isLocalPeer)
@@ -1793,9 +1817,9 @@ namespace ValheimFlood.Match
 
                 if (!spawned)
                 {
-                    if (cost > 0)
+                    if (effectiveCost > 0)
                     {
-                        Economy.RefundBuildPiece(peerId, teamId, cost);
+                        Economy.RefundBuildPiece(peerId, teamId, effectiveCost);
                     }
 
                     BroadcastSingleEconomyServer(peerId);
@@ -1808,9 +1832,15 @@ namespace ValheimFlood.Match
                     return;
                 }
 
+                if (surplusRefund > 0)
+                {
+                    Economy.RefundBuildPiece(peerId, teamId, surplusRefund);
+                }
+
                 // Clear any remaining custom raft graph nodes for this team since loose vf_raft_piece
                 // blocks and dry-dock scaffolds were removed when the Shipwright hull spawned.
                 ClearTeamRaftGraphOnlyServer(teamId);
+                RefreshLocalSurvivingRaftTradeInGoldServer();
 
                 BroadcastSingleEconomyServer(peerId);
                 FloodRpcBus.BroadcastBuoyancy(Graph.GetTeamSummary(teamId));
@@ -1827,11 +1857,28 @@ namespace ValheimFlood.Match
                         }
                     }
 
-                    string msg = cost > 0
-                        ? $"Shipwright hull upgraded to {hullClass} (-{cost}g)!"
-                        : $"Launched Shipwright {hullClass}!";
+                    string msg;
+                    if (tradeInGold > 0 && effectiveCost > 0)
+                    {
+                        msg = $"Shipwright hull upgraded to {hullClass} (-{effectiveCost}g after {tradeInGold}g raft trade-in)!";
+                    }
+                    else if (tradeInGold > 0 && surplusRefund > 0)
+                    {
+                        msg = $"Shipwright hull upgraded to {hullClass} (FREE + {surplusRefund}g salvage surplus)!";
+                    }
+                    else if (tradeInGold > 0)
+                    {
+                        msg = $"Shipwright hull upgraded to {hullClass} (100% covered by {tradeInGold}g raft trade-in)!";
+                    }
+                    else
+                    {
+                        msg = effectiveCost > 0
+                            ? $"Shipwright hull upgraded to {hullClass} (-{effectiveCost}g)!"
+                            : $"Launched Shipwright {hullClass}!";
+                    }
+
                     FloodShopModal.SetFeedback(msg, true);
-                    FloodHudOverlay.ShowToast(msg, 3.2f);
+                    FloodHudOverlay.ShowToast(msg, 3.5f);
                     FloodSpatialAudioVfx.PlayUiSound("sfx_coins_placed");
                     FloodSpatialAudioVfx.SpawnLocalEffect("sfx_build_hammer_wood", bayCenter, Quaternion.identity, 3.0f);
                 }
@@ -2724,6 +2771,13 @@ namespace ValheimFlood.Match
 
             // Multi-mode slot-filling AI Jarls in ClassicFlood, TeamFlood, AND PracticeDockyard
             var occupiedHumanBays = CollectOccupiedHumanBays();
+
+            // Multi-round raft carryover & surviving Shipwright hull restoration (Round 2+)
+            if (CurrentRound > 1)
+            {
+                RestoreCarriedOverTeamVesselsServer(balance, occupiedHumanBays);
+            }
+
             int effectiveBots = CurrentMode == FloodGameMode.PracticeDockyard
                 ? Mathf.Clamp(_configuredBotCount > 0 ? _configuredBotCount : 2, 1, 3)
                 : _configuredBotCount;
@@ -2740,10 +2794,15 @@ namespace ValheimFlood.Match
                     occupiedHumanBays);
             }
 
+            RefreshLocalSurvivingRaftTradeInGoldServer();
+
             if (localPlayer != null)
             {
                 CharacterSnapshotService.ClearSurvivalWeatherDebuffs(localPlayer);
-                TeleportLocalPlayer(localPlayer, FloodBasinManager.GetBuildBayCenter(localTeam) + Vector3.up * 0.6f);
+                Vector3 spawnTarget = DrakkarShipEngine.HasTeamShipwrightHull(localTeam)
+                    ? DrakkarShipEngine.GetTeamDeckSpawn(localTeam) + Vector3.up * 0.25f
+                    : FloodBasinManager.GetBuildBayCenter(localTeam) + Vector3.up * 0.6f;
+                TeleportLocalPlayer(localPlayer, spawnTarget);
                 FloodBuildAndShopService.GrantBuildStarterKit(localPlayer);
             }
 
@@ -2985,7 +3044,7 @@ namespace ValheimFlood.Match
                         localState.IsAlive = false;
                         SubmergedPeersLastTick.Remove(localPeerId);
                     }
-                    else if (DynamicWaterController.IsPointSubmerged(local.transform.position))
+                    else if (local.GetStandingOnShip() == null && DynamicWaterController.IsPointSubmerged(local.transform.position))
                     {
                         if (SubmergedPeersLastTick.Add(localPeerId))
                         {
@@ -4052,6 +4111,11 @@ namespace ValheimFlood.Match
 
         private static void EndRoundServer(int winningTeamId, string winningPeerId, string banner, FloodBalanceData balance)
         {
+            if (!IsOceanShipMode(CurrentMode))
+            {
+                SnapshotSurvivingRaftsForNextRoundServer();
+            }
+
             Economy.AwardRoundEndPayouts(winningTeamId, winningPeerId);
 
             if (winningTeamId > 0 || !string.IsNullOrWhiteSpace(winningPeerId))
@@ -4869,7 +4933,284 @@ namespace ValheimFlood.Match
                         ConfigureSpecialRaftPieceZdoServer(pieceId, teamId, p.PrefabName, worldPos, zdo);
                     }
                 }
+
+                if (!GUIManager.IsHeadless() &&
+                    string.Equals(p.PrefabName, "fermenter", StringComparison.OrdinalIgnoreCase))
+                {
+                    FloodCustomModelBuilder.EnsureBarrelPontoonVisualOnPiece(go);
+                }
             }
+        }
+
+        private static void RefreshLocalSurvivingRaftTradeInGoldServer()
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            int localTeam = LocalTeamId > 0 ? LocalTeamId : 1;
+            LocalSurvivingRaftTradeInGold = FloodShipwrightMath.ComputeTeamRaftTradeInGold(Graph.GetTeamNodes(localTeam));
+        }
+
+        private static void SnapshotSurvivingRaftsForNextRoundServer()
+        {
+            RoundCarryoverSnapshots.Clear();
+            if (ZNet.instance == null || !ZNet.instance.IsServer())
+            {
+                return;
+            }
+
+            for (int teamId = 1; teamId <= 4; teamId++)
+            {
+                bool hasShipwrightHull = DrakkarShipEngine.HasTeamShipwrightHull(teamId);
+                ShipZoneState shipState = DrakkarShipEngine.GetTeamShipState(teamId);
+                if (hasShipwrightHull && (shipState == null || !shipState.IsSunk))
+                {
+                    FloodShipClass survivingClass = DrakkarShipEngine.GetTeamShipClass(teamId);
+                    RoundCarryoverSnapshots[teamId] = RaftCarryoverSnapshot.Capture(
+                        teamId,
+                        survivingNodes: null,
+                        anchorX: 0f,
+                        anchorY: 0f,
+                        anchorZ: 0f,
+                        hasShipwrightHull: true,
+                        survivingHullClass: survivingClass);
+                    continue;
+                }
+
+                List<RaftNode> teamNodes = Graph.GetTeamNodes(teamId);
+                if (teamNodes == null || teamNodes.Count == 0)
+                {
+                    continue;
+                }
+
+                float sumX = 0f;
+                float sumZ = 0f;
+                float minY = float.MaxValue;
+                int aliveCount = 0;
+
+                for (int i = 0; i < teamNodes.Count; i++)
+                {
+                    RaftNode n = teamNodes[i];
+                    if (n == null || n.CurrentHp <= 0f)
+                    {
+                        continue;
+                    }
+
+                    sumX += n.PosX;
+                    sumZ += n.PosZ;
+                    if (n.PosY < minY)
+                    {
+                        minY = n.PosY;
+                    }
+
+                    aliveCount++;
+                }
+
+                if (aliveCount <= 0)
+                {
+                    continue;
+                }
+
+                float anchorX = sumX / aliveCount;
+                float anchorZ = sumZ / aliveCount;
+                float anchorY = minY;
+
+                RaftCarryoverSnapshot snapshot = RaftCarryoverSnapshot.Capture(
+                    teamId,
+                    teamNodes,
+                    anchorX,
+                    anchorY,
+                    anchorZ,
+                    hasShipwrightHull: false,
+                    survivingHullClass: FloodShipClass.Raft);
+
+                // Preserve piece rotations relative to the ship/bay heading when live ZDOs exist.
+                if (ZDOMan.instance != null && snapshot.SurvivingPieces.Count > 0)
+                {
+                    int entryIdx = 0;
+                    for (int i = 0; i < teamNodes.Count && entryIdx < snapshot.SurvivingPieces.Count; i++)
+                    {
+                        RaftNode n = teamNodes[i];
+                        if (n == null || n.CurrentHp <= 0f || string.IsNullOrWhiteSpace(n.PrefabName))
+                        {
+                            continue;
+                        }
+
+                        if (RaftPieceZdosById.TryGetValue(n.PieceId, out ZDOID zdoId))
+                        {
+                            ZDO zdo = ZDOMan.instance.GetZDO(zdoId);
+                            if (zdo != null && zdo.IsValid())
+                            {
+                                Quaternion q = zdo.GetRotation();
+                                RaftCarryoverPieceEntry entry = snapshot.SurvivingPieces[entryIdx];
+                                entry.RotX = q.x;
+                                entry.RotY = q.y;
+                                entry.RotZ = q.z;
+                                entry.RotW = q.w;
+                            }
+                        }
+
+                        entryIdx++;
+                    }
+                }
+
+                if (snapshot.SurvivingPieces.Count > 0)
+                {
+                    RoundCarryoverSnapshots[teamId] = snapshot;
+                }
+            }
+        }
+
+        private static void RestoreCarriedOverTeamVesselsServer(
+            FloodBalanceData balance,
+            HashSet<int> occupiedHumanBays)
+        {
+            if (RoundCarryoverSnapshots.Count == 0 || occupiedHumanBays == null || occupiedHumanBays.Count == 0)
+            {
+                return;
+            }
+
+            Vector3 harborOrigin = FloodBasinManager.BasinOrigin;
+            foreach (int teamId in occupiedHumanBays)
+            {
+                if (!RoundCarryoverSnapshots.TryGetValue(teamId, out RaftCarryoverSnapshot snapshot) || snapshot == null)
+                {
+                    continue;
+                }
+
+                Vector3 bayCenter = FloodBasinManager.GetBuildBayCenter(teamId);
+                if (snapshot.HasShipwrightHull && snapshot.SurvivingHullClass != FloodShipClass.Raft)
+                {
+                    if (DrakkarShipEngine.SpawnOrUpgradeCoastalShipwrightHullServer(
+                            teamId,
+                            snapshot.SurvivingHullClass,
+                            bayCenter,
+                            harborOrigin,
+                            balance))
+                    {
+                        Jotunn.Logger.LogInfo(
+                            $"[ValheimFlood] Carried over Team {teamId}'s surviving Shipwright {snapshot.SurvivingHullClass} into Round {CurrentRound}.");
+                        if (!GUIManager.IsHeadless() && teamId == LocalTeamId)
+                        {
+                            FloodHudOverlay.ShowToast(
+                                $"Carried over your surviving {snapshot.SurvivingHullClass} into Round {CurrentRound}!",
+                                3.8f);
+                        }
+                    }
+                }
+                else if (snapshot.SurvivingPieces != null && snapshot.SurvivingPieces.Count > 0)
+                {
+                    int restored = RestoreCarriedOverRaftPiecesServer(teamId, snapshot);
+                    if (restored > 0)
+                    {
+                        Jotunn.Logger.LogInfo(
+                            $"[ValheimFlood] Restored {restored} surviving raft pieces ({snapshot.SurvivingRaftTradeInGold}g trade-in value) for Team {teamId} in Round {CurrentRound}.");
+                        if (!GUIManager.IsHeadless() && teamId == LocalTeamId)
+                        {
+                            FloodHudOverlay.ShowToast(
+                                $"Restored {restored} surviving raft pieces ({snapshot.SurvivingRaftTradeInGold}g Shipwright trade-in value)!",
+                                3.8f);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static int RestoreCarriedOverRaftPiecesServer(int teamId, RaftCarryoverSnapshot snapshot)
+        {
+            if (snapshot == null || snapshot.SurvivingPieces == null || ZNetScene.instance == null)
+            {
+                return 0;
+            }
+
+            Vector3 bayCenter = FloodBasinManager.GetBuildBayCenter(teamId);
+            float maxHalf = Mathf.Max(2.5f, FloodBasinManager.BuildBayHalfExtent - 1.0f);
+            int restored = 0;
+
+            for (int i = 0; i < snapshot.SurvivingPieces.Count; i++)
+            {
+                RaftCarryoverPieceEntry entry = snapshot.SurvivingPieces[i];
+                if (entry == null || string.IsNullOrWhiteSpace(entry.PrefabName))
+                {
+                    continue;
+                }
+
+                if (!FloodCatalog.TryGetRaftPiece(entry.PrefabName, out RaftPieceSpec spec) || spec == null)
+                {
+                    continue;
+                }
+
+                GameObject prefab = ZNetScene.instance.GetPrefab(spec.PrefabName);
+                if (prefab == null)
+                {
+                    continue;
+                }
+
+                float clampedX = Mathf.Clamp(entry.LocalOffsetX, -maxHalf, maxHalf);
+                float clampedY = Mathf.Clamp(entry.LocalOffsetY, 0f, 10f);
+                float clampedZ = Mathf.Clamp(entry.LocalOffsetZ, -maxHalf, maxHalf);
+                Vector3 worldPos = bayCenter + new Vector3(clampedX, clampedY, clampedZ);
+
+                float qMagSq = (entry.RotX * entry.RotX) + (entry.RotY * entry.RotY) + (entry.RotZ * entry.RotZ) + (entry.RotW * entry.RotW);
+                Quaternion worldRot;
+                if (qMagSq > 0.0001f && !float.IsNaN(qMagSq) && !float.IsInfinity(qMagSq))
+                {
+                    float inv = 1f / Mathf.Sqrt(qMagSq);
+                    worldRot = new Quaternion(entry.RotX * inv, entry.RotY * inv, entry.RotZ * inv, entry.RotW * inv);
+                }
+                else
+                {
+                    worldRot = Quaternion.identity;
+                }
+
+                int pieceId = Graph.AddPiece(teamId, spec.PrefabName, worldPos.x, worldPos.y, worldPos.z, spec);
+                GameObject go = UnityEngine.Object.Instantiate(prefab, worldPos, worldRot);
+                if (go == null)
+                {
+                    Graph.RemovePiece(pieceId);
+                    continue;
+                }
+
+                WearNTear wnt = go.GetComponent<WearNTear>();
+                if (wnt != null)
+                {
+                    wnt.m_noSupportWear = true;
+                    wnt.m_noRoofWear = true;
+                    wnt.m_support = 100f;
+                    if (spec.MaxHp > 0f)
+                    {
+                        wnt.m_health = spec.MaxHp;
+                    }
+                }
+
+                ZNetView znv = go.GetComponent<ZNetView>();
+                if (znv != null && znv.IsValid())
+                {
+                    ZDO zdo = znv.GetZDO();
+                    if (zdo != null)
+                    {
+                        zdo.Persistent = false;
+                        zdo.Set(FloodZdoKeys.RoundPiece, true);
+                        zdo.Set(FloodZdoKeys.RaftPiece, true);
+                        zdo.Set(FloodZdoKeys.OwnerTeam, teamId);
+                        zdo.Set(FloodZdoKeys.PieceId, pieceId);
+                        RaftPieceZdosById[pieceId] = zdo.m_uid;
+                        ConfigureSpecialRaftPieceZdoServer(pieceId, teamId, spec.PrefabName, worldPos, zdo);
+                    }
+                }
+
+                if (!GUIManager.IsHeadless() &&
+                    string.Equals(spec.PrefabName, "fermenter", StringComparison.OrdinalIgnoreCase))
+                {
+                    FloodCustomModelBuilder.EnsureBarrelPontoonVisualOnPiece(go);
+                }
+
+                restored++;
+            }
+
+            return restored;
         }
 
         private static int DeployEmergencyLifeRaftsForEmptyTeamsServer()

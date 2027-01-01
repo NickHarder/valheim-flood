@@ -488,18 +488,20 @@ namespace ValheimFlood.Tests
                 modPath,
                 new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
 
-            // 1. All 20 custom 3D model assets (5 models x 4 files) embedded verbatim in ValheimFlood.dll
+            // 1. All 28 custom 3D model assets (7 models x 4 files) embedded verbatim in ValheimFlood.dll
             var embeddedResources = modAssembly.MainModule.Resources
                 .OfType<EmbeddedResource>()
                 .ToList();
 
             var expectedObjCounts = new Dictionary<string, (int Verts, int Faces)>(StringComparer.OrdinalIgnoreCase)
             {
-                ["flood_dragon_prow.obj"] = (714, 1300),
-                ["flood_viking_barge_hull.obj"] = (1150, 2048),
-                ["flood_viking_square_sail.obj"] = (390, 752),
-                ["flood_deck_ballista.obj"] = (552, 948),
-                ["flood_runic_ward_pylon.obj"] = (450, 848)
+                ["flood_dragon_prow.obj"] = (544, 988),
+                ["flood_viking_barge_hull.obj"] = (1134, 1872),
+                ["flood_viking_square_sail.obj"] = (388, 744),
+                ["flood_deck_ballista.obj"] = (648, 1156),
+                ["flood_runic_ward_pylon.obj"] = (450, 848),
+                ["flood_barrel_pontoon_cluster.obj"] = (1042, 1760),
+                ["flood_painted_gunwale_shield.obj"] = (342, 632)
             };
 
             string[] modelBases =
@@ -508,10 +510,12 @@ namespace ValheimFlood.Tests
                 "flood_viking_barge_hull",
                 "flood_viking_square_sail",
                 "flood_deck_ballista",
-                "flood_runic_ward_pylon"
+                "flood_runic_ward_pylon",
+                "flood_barrel_pontoon_cluster",
+                "flood_painted_gunwale_shield"
             };
 
-            var requiredAssets = new List<string>(20);
+            var requiredAssets = new List<string>(28);
             foreach (string modelBase in modelBases)
             {
                 requiredAssets.Add($"{modelBase}.obj");
@@ -520,7 +524,7 @@ namespace ValheimFlood.Tests
                 requiredAssets.Add($"{modelBase}_emission.png");
             }
 
-            Assert.Equal(20, requiredAssets.Count);
+            Assert.Equal(28, requiredAssets.Count);
 
             foreach (string fileName in requiredAssets)
             {
@@ -547,7 +551,7 @@ namespace ValheimFlood.Tests
             }
 
             // 2. FloodCustomModelBuilder exists, gates on GUIManager.IsHeadless, uses HideFlags,
-            //    RecalculateBounds/Tangents, wood_pole_log_4 / stone_wall_2x1, and exposes all 5 model builders
+            //    RecalculateBounds/Tangents, wood_pole_log_4 / stone_wall_2x1, and exposes all 7 model builders + chassis masking
             TypeDefinition? prowBuilder = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodCustomModelBuilder");
             Assert.NotNull(prowBuilder);
 
@@ -556,6 +560,9 @@ namespace ValheimFlood.Tests
             Assert.Contains(prowBuilder.Methods, m => m.Name == "CreateVikingSquareSailInstance");
             Assert.Contains(prowBuilder.Methods, m => m.Name == "CreateDeckBallistaInstance");
             Assert.Contains(prowBuilder.Methods, m => m.Name == "CreateRunicWardPylonInstance");
+            Assert.Contains(prowBuilder.Methods, m => m.Name == "CreateBarrelPontoonClusterInstance");
+            Assert.Contains(prowBuilder.Methods, m => m.Name == "CreatePaintedGunwaleShieldInstance");
+            Assert.Contains(prowBuilder.Methods, m => m.Name == "HideVanillaRaftChassisRenderers");
             Assert.Contains(prowBuilder.Methods, m => m.Name == "Dispose");
 
             var builderMethodCalls = prowBuilder.Methods
@@ -610,15 +617,20 @@ namespace ValheimFlood.Tests
             Assert.Contains("EnsureDeckBallistaMountedOnShip", drakkarCalls);
             Assert.Contains("EnsureRunicWardPylonMountedOnShip", drakkarCalls);
             Assert.Contains("EnsureGunwaleShieldsMountedOnShip", drakkarCalls);
-            Assert.Contains("ShieldWood", drakkarStrings);
-            Assert.Contains("ShieldBanded", drakkarStrings);
+            Assert.Contains("CreatePaintedGunwaleShieldInstance", drakkarCalls);
+            Assert.Contains("HideVanillaRaftChassisRenderers", drakkarCalls);
+            Assert.Contains("HideVanillaShieldGeneratorVisualsForWard", drakkarCalls);
+            Assert.Contains("EnsureBarrelPontoonVisualOnPiece", drakkarCalls);
 
-            // 4. FloodHudOverlay queries DrakkarShipEngine.TryGetTeamShipwrightHullDisplayName
+            // 4. FloodHudOverlay queries DrakkarShipEngine.TryGetTeamShipwrightHullDisplayName and guards dry-deck ship standing
             TypeDefinition? hudType = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodHudOverlay");
             Assert.NotNull(hudType);
             Assert.Contains(
                 hudType!.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions),
                 i => i.Operand is MethodReference mr && mr.Name == "TryGetTeamShipwrightHullDisplayName");
+            Assert.Contains(
+                hudType.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions),
+                i => i.Operand is MethodReference mr && mr.Name == "GetStandingOnShip");
 
             // 5. FloodBasinManager exposes ResolveDeepOffshoreWaterPosition, ShouldSkipCoastalBlueprintPiece(string, float), and mounts harbor pier dragon prow
             TypeDefinition? basinType = modAssembly.MainModule.GetType("ValheimFlood.Arena.FloodBasinManager");
@@ -668,14 +680,15 @@ namespace ValheimFlood.Tests
         [InlineData("stone_pillar", 26.5f, true)]
         [InlineData("stone_pillar", 30.5f, true)]
         [InlineData("stone_wall_4x2", 27.5f, true)]
-        [InlineData("stone_wall_2x1", 33.4f, true)]
+        [InlineData("stone_wall_2x1", 35.4f, true)]
         [InlineData("stone_arch", 31.0f, true)]
-        [InlineData("stone_pillar", 33.5f, false)]
+        [InlineData("stone_pillar", 35.5f, false)]
         [InlineData("stone_wall_4x2", 36.0f, false)]
-        [InlineData("stone_floor", 34.0f, false)]
+        [InlineData("stone_floor", 36.0f, false)]
         [InlineData("darkwood_gate", 37.0f, true)]
         [InlineData("wood_door", 35.0f, true)]
         [InlineData("wood_floor", 32.2f, false)]
+        [InlineData("wood_floor", 25.5f, true)]
         [InlineData("wood_pole_log_4", 26.0f, false)]
         [InlineData("piece_walltorch", 32.5f, false)]
         public void ShouldSkipCoastalBlueprintPiece_SkipsSubmergedStoneRuinsAndGatesOnly(
@@ -683,8 +696,190 @@ namespace ValheimFlood.Tests
             float worldY,
             bool expectedSkip)
         {
-            Assert.Equal(33.5f, CoastalHarborMath.CoastalSubmergedStoneMaxY, precision: 3);
+            Assert.Equal(35.5f, CoastalHarborMath.CoastalSubmergedStoneMaxY, precision: 3);
             Assert.Equal(expectedSkip, CoastalHarborMath.ShouldSkipCoastalBlueprintPiece(prefabName, worldY));
+        }
+
+        // =================================================================
+        // 7. GMod Barrel-Raft Catalog, Multi-Round Trade-In, New OBJ Parse & Exterior Shields
+        // =================================================================
+
+        [Fact]
+        public void FloodCatalog_IncludesBarrelPontoonAndCargoCrateWithoutBreakingOriginalEntries()
+        {
+            Assert.True(FloodCatalog.AllRaftPieces.Count >= 11);
+            Assert.Equal("wood_floor", FloodCatalog.AllRaftPieces[0].PrefabName);
+            Assert.Equal("piece_turret", FloodCatalog.AllRaftPieces[8].PrefabName);
+
+            Assert.True(FloodCatalog.TryGetRaftPiece("fermenter", out RaftPieceSpec barrel));
+            Assert.Equal("Mead-Barrel Float Pontoon", barrel.DisplayName);
+            Assert.Equal(35, barrel.CostGold);
+            Assert.Equal(320f, barrel.MaxHp, precision: 3);
+            Assert.Equal(5.0f, barrel.BuoyancyScore, precision: 3);
+            Assert.Equal(0.8f, barrel.WeightScore, precision: 3);
+            Assert.True(barrel.IsHullFoundation);
+            Assert.Equal(1.45f, barrel.TouchRadius, precision: 3);
+
+            Assert.True(FloodCatalog.TryGetRaftPiece("piece_chest_wood", out RaftPieceSpec crate));
+            Assert.Equal("Cargo Supply Crate Bulwark", crate.DisplayName);
+            Assert.Equal(25, crate.CostGold);
+            Assert.Equal(240f, crate.MaxHp, precision: 3);
+            Assert.Equal(1.5f, crate.BuoyancyScore, precision: 3);
+            Assert.Equal(0.7f, crate.WeightScore, precision: 3);
+            Assert.False(crate.IsHullFoundation);
+            Assert.Equal(1.20f, crate.TouchRadius, precision: 3);
+        }
+
+        [Fact]
+        public void MultiRoundCarryoverSnapshot_AndEffectiveHullUpgradeCost_Applies100PercentTradeInMath()
+        {
+            var survivingNodes = new List<RaftNode>
+            {
+                new RaftNode { PieceId = 1, TeamId = 1, PrefabName = "fermenter", PosX = 10f, PosY = 32.2f, PosZ = 10f, MaxHp = 320f, CurrentHp = 320f },
+                new RaftNode { PieceId = 2, TeamId = 1, PrefabName = "fermenter", PosX = 12f, PosY = 32.2f, PosZ = 10f, MaxHp = 320f, CurrentHp = 180f },
+                new RaftNode { PieceId = 3, TeamId = 1, PrefabName = "piece_chest_wood", PosX = 11f, PosY = 33.2f, PosZ = 11f, MaxHp = 240f, CurrentHp = 240f },
+                new RaftNode { PieceId = 4, TeamId = 1, PrefabName = "wood_floor", PosX = 11f, PosY = 32.2f, PosZ = 12f, MaxHp = 250f, CurrentHp = 0f } // destroyed
+            };
+
+            // 35 + 35 + 25 = 95g surviving trade-in (destroyed wood_floor excluded)
+            Assert.Equal(95, FloodShipwrightMath.ComputeTeamRaftTradeInGold(survivingNodes));
+
+            RaftCarryoverSnapshot snap = RaftCarryoverSnapshot.Capture(
+                teamId: 1,
+                survivingNodes: survivingNodes,
+                anchorX: 11f,
+                anchorY: 32.2f,
+                anchorZ: 10.5f,
+                hasShipwrightHull: false,
+                survivingHullClass: FloodShipClass.Raft);
+
+            Assert.Equal(1, snap.TeamId);
+            Assert.False(snap.HasShipwrightHull);
+            Assert.Equal(3, snap.SurvivingPieces.Count);
+            Assert.Equal(95, snap.SurvivingRaftTradeInGold);
+            Assert.Equal(95, snap.ComputeTotalTradeInGold());
+            Assert.Equal(-1f, snap.SurvivingPieces[0].LocalOffsetX, precision: 3);
+            Assert.Equal(0f, snap.SurvivingPieces[0].LocalOffsetY, precision: 3);
+            Assert.Equal(1.0f, snap.SurvivingPieces[2].LocalOffsetY, precision: 3);
+
+            // Effective Shipwright upgrade pricing with 100% trade-in credit (base GetShipwrightHullCost untouched)
+            Assert.Equal(180, FloodShipwrightMath.GetShipwrightHullCost(FloodShipClass.Karve));
+            Assert.Equal(85, FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(FloodShipClass.Karve, 95));
+            Assert.Equal(0, FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(FloodShipClass.Karve, 180));
+            Assert.Equal(0, FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(FloodShipClass.Karve, 300));
+            Assert.Equal(245, FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(FloodShipClass.Longship, 95));
+            Assert.Equal(425, FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(FloodShipClass.Drakkar, 95));
+            Assert.Equal(180, FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(FloodShipClass.Karve, -50));
+            Assert.Equal(0, FloodShipwrightMath.ComputeEffectiveHullUpgradeCost(FloodShipClass.Raft, 95));
+
+            // Surviving Shipwright hull carries over directly
+            RaftCarryoverSnapshot hullSnap = RaftCarryoverSnapshot.Capture(
+                teamId: 2,
+                survivingNodes: survivingNodes,
+                anchorX: 0f,
+                anchorY: 0f,
+                anchorZ: 0f,
+                hasShipwrightHull: true,
+                survivingHullClass: FloodShipClass.Longship);
+            Assert.True(hullSnap.HasShipwrightHull);
+            Assert.Equal(FloodShipClass.Longship, hullSnap.SurvivingHullClass);
+            Assert.Empty(hullSnap.SurvivingPieces);
+        }
+
+        [Fact]
+        public void ExteriorGunwaleShieldPlacements_Mount12ShieldsOutsideLongshipHullSheer()
+        {
+            ExteriorGunwaleShieldPlacement[] longshipShields =
+                FloodShipwrightMath.GetExteriorGunwaleShieldPlacements(FloodShipClass.Longship);
+
+            Assert.Equal(12, longshipShields.Length);
+            Assert.Equal(6, longshipShields.Count(s => s.IsStarboard && s.LocalX > 0f));
+            Assert.Equal(6, longshipShields.Count(s => !s.IsStarboard && s.LocalX < 0f));
+
+            foreach (ExteriorGunwaleShieldPlacement shield in longshipShields)
+            {
+                Assert.True(
+                    Math.Abs(shield.LocalX) >= 1.45f,
+                    $"Longship exterior shield |localX| must be >= 1.45f, got {shield.LocalX}.");
+                Assert.Equal(1.02f, shield.LocalY, precision: 3);
+                Assert.InRange(shield.LocalZ, -4.01f, 3.61f);
+                Assert.Contains(shield.RollDeg, new[] { 0f, 90f, 180f, 270f });
+            }
+
+            ExteriorGunwaleShieldPlacement[] karveShields =
+                FloodShipwrightMath.GetExteriorGunwaleShieldPlacements(FloodShipClass.Karve);
+            Assert.Equal(8, karveShields.Length);
+            Assert.Equal(4, karveShields.Count(s => s.IsStarboard));
+            Assert.Equal(4, karveShields.Count(s => !s.IsStarboard));
+        }
+
+        [Theory]
+        [InlineData("flood_barrel_pontoon_cluster.obj", 1042, 1760)]
+        [InlineData("flood_painted_gunwale_shield.obj", 342, 632)]
+        public void NewBlenderCustomModels_EmbeddedAndValidUnityLeftHandedObjGeometry(
+            string objFileName,
+            int expectedVerts,
+            int expectedFaces)
+        {
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            string suffix = $".Assets.CustomModels.{objFileName}";
+            EmbeddedResource? res = modAssembly.MainModule.Resources
+                .OfType<EmbeddedResource>()
+                .FirstOrDefault(r => r.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+            Assert.NotNull(res);
+
+            string objText = System.Text.Encoding.UTF8.GetString(res!.GetResourceData());
+            int vCount = 0;
+            int vtCount = 0;
+            int vnCount = 0;
+            int fCount = 0;
+
+            foreach (string rawLine in objText.Split('\n'))
+            {
+                string line = rawLine.Trim();
+                if (line.StartsWith("v ", StringComparison.Ordinal))
+                {
+                    string[] parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    Assert.True(parts.Length >= 4);
+                    Assert.True(float.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float x) && !float.IsNaN(x));
+                    Assert.True(float.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float y) && !float.IsNaN(y));
+                    Assert.True(float.TryParse(parts[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float z) && !float.IsNaN(z));
+                    vCount++;
+                }
+                else if (line.StartsWith("vt ", StringComparison.Ordinal))
+                {
+                    vtCount++;
+                }
+                else if (line.StartsWith("vn ", StringComparison.Ordinal))
+                {
+                    vnCount++;
+                }
+                else if (line.StartsWith("f ", StringComparison.Ordinal))
+                {
+                    string[] parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    Assert.True(parts.Length >= 4);
+                    for (int i = 1; i < parts.Length; i++)
+                    {
+                        string vToken = parts[i].Split('/')[0];
+                        Assert.True(int.TryParse(vToken, out int idx));
+                        Assert.InRange(idx, 1, vCount);
+                    }
+                    fCount++;
+                }
+            }
+
+            Assert.Equal(expectedVerts, vCount);
+            Assert.Equal(expectedFaces, fCount);
+            Assert.True(vtCount > 0, $"{objFileName} must include UV coordinates.");
+            Assert.True(vnCount > 0, $"{objFileName} must include vertex normals.");
         }
 
         private static IEnumerable<TypeDefinition> EnumerateAllTypes(IEnumerable<TypeDefinition> types)

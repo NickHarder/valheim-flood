@@ -12,13 +12,15 @@ using ValheimFlood.Core;
 namespace ValheimFlood.Combat
 {
     /// <summary>
-    /// Zero-ZDO custom 3D model builder for ValheimFlood (all 5 embedded Unity Left-Handed OBJ models):
+    /// Zero-ZDO custom 3D model builder for ValheimFlood (all 7 embedded Unity Left-Handed OBJ models):
     /// <list type="bullet">
     /// <item><c>flood_dragon_prow</c> — harbor pier mooring post figurehead (amber rune eyes)</item>
     /// <item><c>flood_viking_barge_hull</c> — custom sailing Raft Viking dragon-prow barge superstructure (amber rune eyes)</item>
-    /// <item><c>flood_viking_square_sail</c> — billowing red-and-white striped wool square sail (no emission)</item>
+    /// <item><c>flood_viking_square_sail</c> — billowing crimson-and-cream 5-stripe wool square sail (no emission)</item>
     /// <item><c>flood_deck_ballista</c> — Shipwright foredeck oak-and-iron Viking deck ballista</item>
-    /// <item><c>flood_runic_ward_pylon</c> — Shipwright mid-deck glowing azure runic ward pylon + point light</item>
+    /// <item><c>flood_runic_ward_pylon</c> — Shipwright mid-deck glowing azure runic ward pylon + point light + translucent UV-sphere dome</item>
+    /// <item><c>flood_barrel_pontoon_cluster</c> — 3 iron-hooped oak mead barrels lashed under pine planks for GMod-style barrel rafts</item>
+    /// <item><c>flood_painted_gunwale_shield</c> — painted Norse pinwheel round shield with forged iron boss/rim (+X outward)</item>
     /// </list>
     /// Strictly headless-gated via <see cref="GUIManager.IsHeadless"/>, tagged with
     /// <see cref="HideFlags.HideAndDontSave"/>, zero colliders on ship visuals, zero <c>Queue&lt;T&gt;</c>,
@@ -31,6 +33,9 @@ namespace ValheimFlood.Combat
         public const string VikingSquareSailObjectName = "ValheimFlood_VikingSquareSail";
         public const string DeckBallistaObjectName = "ValheimFlood_DeckBallista";
         public const string RunicWardPylonObjectName = "ValheimFlood_RunicWardPylon";
+        public const string RunicWardDomeObjectName = "ValheimFlood_RunicWardDome";
+        public const string BarrelPontoonClusterObjectName = "ValheimFlood_BarrelPontoonCluster";
+        public const string PaintedGunwaleShieldObjectName = "ValheimFlood_PaintedGunwaleShield";
 
         public const string DragonProwObjResource = "ValheimFlood.Assets.CustomModels.flood_dragon_prow.obj";
         public const string DragonProwAlbedoResource = "ValheimFlood.Assets.CustomModels.flood_dragon_prow_albedo.png";
@@ -57,9 +62,20 @@ namespace ValheimFlood.Combat
         public const string RunicWardPylonNormalResource = "ValheimFlood.Assets.CustomModels.flood_runic_ward_pylon_normal.png";
         public const string RunicWardPylonEmissionResource = "ValheimFlood.Assets.CustomModels.flood_runic_ward_pylon_emission.png";
 
+        public const string BarrelPontoonClusterObjResource = "ValheimFlood.Assets.CustomModels.flood_barrel_pontoon_cluster.obj";
+        public const string BarrelPontoonClusterAlbedoResource = "ValheimFlood.Assets.CustomModels.flood_barrel_pontoon_cluster_albedo.png";
+        public const string BarrelPontoonClusterNormalResource = "ValheimFlood.Assets.CustomModels.flood_barrel_pontoon_cluster_normal.png";
+        public const string BarrelPontoonClusterEmissionResource = "ValheimFlood.Assets.CustomModels.flood_barrel_pontoon_cluster_emission.png";
+
+        public const string PaintedGunwaleShieldObjResource = "ValheimFlood.Assets.CustomModels.flood_painted_gunwale_shield.obj";
+        public const string PaintedGunwaleShieldAlbedoResource = "ValheimFlood.Assets.CustomModels.flood_painted_gunwale_shield_albedo.png";
+        public const string PaintedGunwaleShieldNormalResource = "ValheimFlood.Assets.CustomModels.flood_painted_gunwale_shield_normal.png";
+        public const string PaintedGunwaleShieldEmissionResource = "ValheimFlood.Assets.CustomModels.flood_painted_gunwale_shield_emission.png";
+
         public static readonly Vector3 CustomRaftBowLocalOffset = new Vector3(0f, 0.45f, 2.35f);
         public static readonly Vector3 BargeHullLocalOffset = new Vector3(0f, 0.08f, 0f);
-        public static readonly Vector3 SquareSailLocalOffset = new Vector3(0f, 0.10f, 0.15f);
+        public static readonly Vector3 SquareSailLocalOffset = new Vector3(0f, 0.08f, 0.10f);
+        public const float RunicWardDomeRadius = 2.65f;
 
         private static readonly Color AmberRuneEmissionTint = new Color(1.0f, 0.72f, 0.20f, 1.0f) * 1.75f;
         private static readonly Color AzureRuneEmissionTint = new Color(0.26f, 0.86f, 1.0f, 1.0f) * 2.1f;
@@ -206,14 +222,43 @@ namespace ValheimFlood.Combat
             enableEmission: true,
             emissionTint: AzureRuneEmissionTint);
 
+        private static readonly CustomModelAsset BarrelPontoonClusterAsset = new CustomModelAsset(
+            "BarrelPontoonCluster",
+            BarrelPontoonClusterObjResource,
+            BarrelPontoonClusterAlbedoResource,
+            BarrelPontoonClusterNormalResource,
+            BarrelPontoonClusterEmissionResource,
+            "wood_pole_log_4",
+            "stone_wall_2x1",
+            bumpScale: 1.25f,
+            enableEmission: false,
+            emissionTint: Color.black);
+
+        private static readonly CustomModelAsset PaintedGunwaleShieldAsset = new CustomModelAsset(
+            "PaintedGunwaleShield",
+            PaintedGunwaleShieldObjResource,
+            PaintedGunwaleShieldAlbedoResource,
+            PaintedGunwaleShieldNormalResource,
+            PaintedGunwaleShieldEmissionResource,
+            "wood_pole_log_4",
+            "stone_wall_2x1",
+            bumpScale: 1.20f,
+            enableEmission: false,
+            emissionTint: Color.black);
+
         private static readonly CustomModelAsset[] AllAssets =
         {
             DragonProwAsset,
             VikingBargeHullAsset,
             VikingSquareSailAsset,
             DeckBallistaAsset,
-            RunicWardPylonAsset
+            RunicWardPylonAsset,
+            BarrelPontoonClusterAsset,
+            PaintedGunwaleShieldAsset
         };
+
+        private static Mesh _runicWardDomeMesh;
+        private static Material _runicWardDomeMaterial;
 
         private readonly struct ObjVertexKey : IEquatable<ObjVertexKey>
         {
@@ -345,6 +390,8 @@ namespace ValheimFlood.Combat
                 return null;
             }
 
+            HideVanillaRaftChassisRenderers(ship);
+
             // Replace any legacy standalone dragon prow so it never duplicates on top of the barge hull.
             Transform legacyProw = ship.transform.Find(DragonProwObjectName);
             if (legacyProw != null)
@@ -355,6 +402,9 @@ namespace ValheimFlood.Combat
             Transform existing = ship.transform.Find(VikingBargeHullObjectName);
             if (existing != null)
             {
+                existing.localPosition = BargeHullLocalOffset;
+                existing.localRotation = Quaternion.identity;
+                existing.localScale = Vector3.one;
                 return existing.gameObject;
             }
 
@@ -390,13 +440,16 @@ namespace ValheimFlood.Combat
                 return null;
             }
 
+            HideVanillaRaftChassisRenderers(ship);
+
             Transform existing = ship.transform.Find(VikingSquareSailObjectName);
             if (existing != null)
             {
+                existing.localPosition = SquareSailLocalOffset;
+                existing.localRotation = Quaternion.identity;
+                existing.localScale = Vector3.one;
                 return existing.gameObject;
             }
-
-            HideOverlappingVanillaRaftSailRenderers(ship);
 
             return CreateVikingSquareSailInstance(
                 ship.transform,
@@ -405,46 +458,100 @@ namespace ValheimFlood.Combat
                 VikingSquareSailObjectName);
         }
 
-        private static void HideOverlappingVanillaRaftSailRenderers(Ship ship)
+        /// <summary>
+        /// Disables visual rendering (<c>.enabled = false</c>) on all vanilla Valheim <c>Raft</c>
+        /// <see cref="MeshRenderer"/>, <see cref="SkinnedMeshRenderer"/>, and <c>Cloth</c> components
+        /// without ever calling <c>SetActive(false)</c> on physics/rudder/collider transforms and
+        /// without touching our own <c>ValheimFlood_*</c> children or anchored custom raft pieces.
+        /// </summary>
+        public static void HideVanillaRaftChassisRenderers(Ship ship)
         {
-            if (ship == null)
+            if (GUIManager.IsHeadless() || ship == null)
             {
                 return;
             }
 
-            Renderer[] renderers = ship.GetComponentsInChildren<Renderer>(true);
-            if (renderers == null)
+            if (string.IsNullOrEmpty(ship.name) ||
+                !ship.name.StartsWith("Raft", StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }
 
-            for (int i = 0; i < renderers.Length; i++)
+            Transform shipRoot = ship.transform;
+
+            MeshRenderer[] meshRenderers = ship.GetComponentsInChildren<MeshRenderer>(true);
+            if (meshRenderers != null)
             {
-                Renderer r = renderers[i];
-                if (r == null || r.gameObject == null)
+                for (int i = 0; i < meshRenderers.Length; i++)
                 {
-                    continue;
-                }
-
-                if (string.Equals(r.gameObject.name, VikingSquareSailObjectName, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                string lowerName = r.gameObject.name.ToLowerInvariant();
-                string parentLower = r.transform.parent != null
-                    ? r.transform.parent.name.ToLowerInvariant()
-                    : string.Empty;
-
-                if (lowerName.Contains("sail") ||
-                    parentLower.Contains("sail_full") ||
-                    parentLower.Contains("sail_half") ||
-                    parentLower.Contains("sail_off") ||
-                    string.Equals(parentLower, "sail", StringComparison.Ordinal))
-                {
-                    r.enabled = false;
+                    MeshRenderer mr = meshRenderers[i];
+                    if (mr != null && mr.enabled && !IsProtectedFloodOrAnchoredChild(mr.transform, shipRoot, ship.m_nview))
+                    {
+                        mr.enabled = false;
+                    }
                 }
             }
+
+            SkinnedMeshRenderer[] skinnedRenderers = ship.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+            if (skinnedRenderers != null)
+            {
+                for (int i = 0; i < skinnedRenderers.Length; i++)
+                {
+                    SkinnedMeshRenderer smr = skinnedRenderers[i];
+                    if (smr != null && smr.enabled && !IsProtectedFloodOrAnchoredChild(smr.transform, shipRoot, ship.m_nview))
+                    {
+                        smr.enabled = false;
+                    }
+                }
+            }
+
+            // Cloth derives from Behaviour in UnityEngine.ClothModule; check by type name so we avoid an extra DLL ref.
+            Behaviour[] behaviours = ship.GetComponentsInChildren<Behaviour>(true);
+            if (behaviours != null)
+            {
+                for (int i = 0; i < behaviours.Length; i++)
+                {
+                    Behaviour b = behaviours[i];
+                    if (b == null || !b.enabled)
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(b.GetType().Name, "Cloth", StringComparison.Ordinal) &&
+                        !IsProtectedFloodOrAnchoredChild(b.transform, shipRoot, ship.m_nview))
+                    {
+                        b.enabled = false;
+                    }
+                }
+            }
+        }
+
+        private static bool IsProtectedFloodOrAnchoredChild(Transform target, Transform shipRoot, ZNetView shipView)
+        {
+            Transform current = target;
+            while (current != null && current != shipRoot)
+            {
+                if (!string.IsNullOrEmpty(current.name) &&
+                    current.name.StartsWith("ValheimFlood_", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                ZNetView childView = current.GetComponent<ZNetView>();
+                if (childView != null && childView != shipView)
+                {
+                    return true;
+                }
+
+                if (current.GetComponent<Piece>() != null)
+                {
+                    return true;
+                }
+
+                current = current.parent;
+            }
+
+            return false;
         }
 
         // -----------------------------------------------------------------
@@ -474,7 +581,7 @@ namespace ValheimFlood.Combat
                 case FloodShipClass.Karve:
                     return new Vector3(0f, 0.85f, 1.6f);
                 case FloodShipClass.Longship:
-                    return new Vector3(0f, 1.05f, 3.2f);
+                    return new Vector3(0f, 1.15f, 4.10f);
                 default:
                     return new Vector3(0f, 1.92f, 4.2f);
             }
@@ -542,7 +649,253 @@ namespace ValheimFlood.Combat
             point.range = lightRange;
             point.intensity = lightIntensity;
 
+            CreateRunicWardDomeChild(go.transform, RunicWardDomeRadius);
+
             return go;
+        }
+
+        private static GameObject CreateRunicWardDomeChild(Transform pylonParent, float radius)
+        {
+            if (GUIManager.IsHeadless() || pylonParent == null)
+            {
+                return null;
+            }
+
+            Mesh domeMesh = GetOrBuildRunicWardDomeMesh(radius);
+            Material domeMat = GetOrBuildRunicWardDomeMaterial();
+            if (domeMesh == null || domeMat == null)
+            {
+                return null;
+            }
+
+            var domeGo = new GameObject(RunicWardDomeObjectName)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            domeGo.transform.SetParent(pylonParent, false);
+            domeGo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+            domeGo.transform.localRotation = Quaternion.identity;
+            domeGo.transform.localScale = Vector3.one;
+
+            MeshFilter mf = domeGo.AddComponent<MeshFilter>();
+            mf.sharedMesh = domeMesh;
+
+            MeshRenderer mr = domeGo.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = domeMat;
+            mr.shadowCastingMode = ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            return domeGo;
+        }
+
+        private static Mesh GetOrBuildRunicWardDomeMesh(float radius)
+        {
+            if (_runicWardDomeMesh != null)
+            {
+                return _runicWardDomeMesh;
+            }
+
+            const int lonSegments = 24;
+            const int latSegments = 14;
+            int vertCount = (latSegments + 1) * (lonSegments + 1);
+
+            var vertices = new Vector3[vertCount];
+            var normals = new Vector3[vertCount];
+            var uvs = new Vector2[vertCount];
+            var colors = new Color[vertCount];
+            var triangles = new int[latSegments * lonSegments * 6];
+
+            int vIdx = 0;
+            for (int lat = 0; lat <= latSegments; lat++)
+            {
+                float vFrac = (float)lat / latSegments;
+                float phi = vFrac * Mathf.PI; // 0 = north pole (+Y), PI = south pole (-Y)
+                float sinPhi = Mathf.Sin(phi);
+                float cosPhi = Mathf.Cos(phi);
+
+                // Subtle Fresnel-like rim & equator lift with clean ~0.16 translucent cyan tint.
+                float alpha = Mathf.Lerp(0.11f, 0.19f, sinPhi);
+                Color ringColor = new Color(0.28f, 0.84f, 1.0f, alpha);
+
+                for (int lon = 0; lon <= lonSegments; lon++)
+                {
+                    float uFrac = (float)lon / lonSegments;
+                    float theta = uFrac * Mathf.PI * 2f;
+                    float sinTheta = Mathf.Sin(theta);
+                    float cosTheta = Mathf.Cos(theta);
+
+                    Vector3 normal = new Vector3(sinPhi * cosTheta, cosPhi, sinPhi * sinTheta);
+                    vertices[vIdx] = normal * radius;
+                    normals[vIdx] = normal;
+                    uvs[vIdx] = new Vector2(uFrac, vFrac);
+                    colors[vIdx] = ringColor;
+                    vIdx++;
+                }
+            }
+
+            int tIdx = 0;
+            int stride = lonSegments + 1;
+            for (int lat = 0; lat < latSegments; lat++)
+            {
+                for (int lon = 0; lon < lonSegments; lon++)
+                {
+                    int i0 = (lat * stride) + lon;
+                    int i1 = i0 + 1;
+                    int i2 = i0 + stride;
+                    int i3 = i2 + 1;
+
+                    // Unity LH outward-facing CW triangles
+                    triangles[tIdx++] = i0;
+                    triangles[tIdx++] = i1;
+                    triangles[tIdx++] = i2;
+
+                    triangles[tIdx++] = i1;
+                    triangles[tIdx++] = i3;
+                    triangles[tIdx++] = i2;
+                }
+            }
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_RunicWardDomeMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.vertices = vertices;
+            mesh.normals = normals;
+            mesh.uv = uvs;
+            mesh.colors = colors;
+            mesh.triangles = triangles;
+            mesh.RecalculateBounds();
+            _runicWardDomeMesh = mesh;
+            return _runicWardDomeMesh;
+        }
+
+        private static Material GetOrBuildRunicWardDomeMaterial()
+        {
+            if (_runicWardDomeMaterial != null)
+            {
+                return _runicWardDomeMaterial;
+            }
+
+            Shader shader = Shader.Find("Sprites/Default")
+                ?? Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("UI/Default");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_RunicWardDomeMat",
+                hideFlags = HideFlags.HideAndDontSave,
+                renderQueue = 3000
+            };
+
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", Color.white);
+            }
+
+            _runicWardDomeMaterial = mat;
+            return _runicWardDomeMaterial;
+        }
+
+        // -----------------------------------------------------------------
+        // 6. Mead-Barrel Float Pontoon Cluster (GMod-Style Barrel Rafts)
+        // -----------------------------------------------------------------
+
+        public static GameObject CreateBarrelPontoonClusterInstance(
+            Transform parent = null,
+            Vector3? localPos = null,
+            Quaternion? localRot = null,
+            string objectName = BarrelPontoonClusterObjectName)
+        {
+            return CreateAssetInstance(
+                BarrelPontoonClusterAsset,
+                parent,
+                localPos ?? Vector3.zero,
+                localRot ?? Quaternion.identity,
+                string.IsNullOrWhiteSpace(objectName) ? BarrelPontoonClusterObjectName : objectName);
+        }
+
+        /// <summary>
+        /// Replaces a placed <c>fermenter</c> raft piece's visual with our Blender-sculpted
+        /// 3-barrel pontoon cluster and silences vanilla Fermenter interactable prompts.
+        /// </summary>
+        public static GameObject EnsureBarrelPontoonVisualOnPiece(GameObject pieceRoot)
+        {
+            if (GUIManager.IsHeadless() || pieceRoot == null)
+            {
+                return null;
+            }
+
+            Fermenter[] fermenters = pieceRoot.GetComponentsInChildren<Fermenter>(true);
+            if (fermenters != null)
+            {
+                for (int i = 0; i < fermenters.Length; i++)
+                {
+                    if (fermenters[i] != null)
+                    {
+                        fermenters[i].enabled = false;
+                    }
+                }
+            }
+
+            Switch[] switches = pieceRoot.GetComponentsInChildren<Switch>(true);
+            if (switches != null)
+            {
+                for (int i = 0; i < switches.Length; i++)
+                {
+                    if (switches[i] != null)
+                    {
+                        switches[i].enabled = false;
+                    }
+                }
+            }
+
+            Renderer[] renderers = pieceRoot.GetComponentsInChildren<Renderer>(true);
+            if (renderers != null)
+            {
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Renderer r = renderers[i];
+                    if (r != null && r.gameObject != null &&
+                        !r.gameObject.name.StartsWith("ValheimFlood_", StringComparison.Ordinal))
+                    {
+                        r.enabled = false;
+                    }
+                }
+            }
+
+            Transform existing = pieceRoot.transform.Find(BarrelPontoonClusterObjectName);
+            if (existing != null)
+            {
+                return existing.gameObject;
+            }
+
+            return CreateBarrelPontoonClusterInstance(
+                pieceRoot.transform,
+                Vector3.zero,
+                Quaternion.identity,
+                BarrelPontoonClusterObjectName);
+        }
+
+        // -----------------------------------------------------------------
+        // 7. Painted Viking Gunwale Shield (+X Outward, +Y Up)
+        // -----------------------------------------------------------------
+
+        public static GameObject CreatePaintedGunwaleShieldInstance(
+            Transform parent = null,
+            Vector3? localPos = null,
+            Quaternion? localRot = null,
+            string objectName = PaintedGunwaleShieldObjectName)
+        {
+            return CreateAssetInstance(
+                PaintedGunwaleShieldAsset,
+                parent,
+                localPos ?? Vector3.zero,
+                localRot ?? Quaternion.identity,
+                string.IsNullOrWhiteSpace(objectName) ? PaintedGunwaleShieldObjectName : objectName);
         }
 
         public static Vector3 GetRunicWardPylonLocalOffset(FloodShipClass shipClass)
@@ -596,6 +949,18 @@ namespace ValheimFlood.Combat
             for (int i = 0; i < AllAssets.Length; i++)
             {
                 AllAssets[i].Dispose();
+            }
+
+            if (_runicWardDomeMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardDomeMaterial);
+                _runicWardDomeMaterial = null;
+            }
+
+            if (_runicWardDomeMesh != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardDomeMesh);
+                _runicWardDomeMesh = null;
             }
         }
 
@@ -757,6 +1122,10 @@ namespace ValheimFlood.Combat
                 mat.SetTexture("_MainTex", asset.AlbedoTex);
                 mat.mainTextureScale = Vector2.one;
                 mat.mainTextureOffset = Vector2.zero;
+                if (mat.HasProperty("_MainTex_ST"))
+                {
+                    mat.SetVector("_MainTex_ST", new Vector4(1f, 1f, 0f, 0f));
+                }
             }
 
             if (mat.HasProperty("_MetalTex"))
