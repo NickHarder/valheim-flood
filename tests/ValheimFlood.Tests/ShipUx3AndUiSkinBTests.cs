@@ -956,6 +956,72 @@ namespace ValheimFlood.Tests
             Assert.True(vnCount > 0, $"{objFileName} must include vertex normals.");
         }
 
+        [Fact]
+        public void CompiledModAssembly_WiresRound9CompassRadarDeckRingDrakkarTorchesAndArmadaHullBar()
+        {
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            // 1. FloodTacticalRadar hides/restores m_windMarker + m_mapSmall square Images, samples WorldGenerator.GetHeight
+            TypeDefinition? radarType = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodTacticalRadar");
+            Assert.NotNull(radarType);
+
+            var radarFields = radarType!.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand)
+                .OfType<FieldReference>()
+                .Select(fr => fr.Name)
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.Contains("m_windMarker", radarFields);
+            Assert.Contains("m_mapSmall", radarFields);
+
+            var radarCalls = radarType.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand)
+                .OfType<MethodReference>()
+                .Select(mr => mr.Name)
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.Contains("GetHeight", radarCalls);
+            Assert.Contains("set_filterMode", radarCalls);
+            Assert.Contains("SuppressSmallMapSquareBackgroundImages", radarCalls);
+
+            // 2. FloodCustomModelBuilder builds & disposes ValheimFlood_RunicWardDeckRing
+            TypeDefinition? builderType = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodCustomModelBuilder");
+            Assert.NotNull(builderType);
+            FieldDefinition? deckRingConst = builderType!.Fields.FirstOrDefault(f => f.Name == "RunicWardDeckRingObjectName");
+            Assert.NotNull(deckRingConst);
+            Assert.Equal("ValheimFlood_RunicWardDeckRing", deckRingConst!.Constant as string);
+            Assert.Contains(builderType.Methods, m => m.Name == "GetOrBuildRunicWardDeckRingMesh");
+            Assert.Contains(builderType.Methods, m => m.Name == "GetOrBuildRunicWardDeckRingTexture");
+            Assert.Contains(builderType.Methods, m => m.Name == "GetOrBuildRunicWardDeckRingMaterial");
+
+            // 3. DrakkarShipEngine attaches & cleans up Fore/Aft Drakkar deck cresset torches
+            TypeDefinition? drakkarType = modAssembly.MainModule.GetType("ValheimFlood.Combat.DrakkarShipEngine");
+            Assert.NotNull(drakkarType);
+            FieldDefinition? foreConst = drakkarType!.Fields.FirstOrDefault(f => f.Name == "DrakkarDeckTorchForeObjectName");
+            FieldDefinition? aftConst = drakkarType.Fields.FirstOrDefault(f => f.Name == "DrakkarDeckTorchAftObjectName");
+            Assert.NotNull(foreConst);
+            Assert.NotNull(aftConst);
+            Assert.Equal("ValheimFlood_DrakkarDeckTorch_Fore", foreConst!.Constant as string);
+            Assert.Equal("ValheimFlood_DrakkarDeckTorch_Aft", aftConst!.Constant as string);
+            Assert.Contains(drakkarType.Methods, m => m.Name == "EnsureDrakkarDeckTorchesMountedOnShip");
+            Assert.Contains(drakkarType.Methods, m => m.Name == "DestroyDrakkarDeckTorchesOnShip");
+            Assert.Contains(drakkarType.Methods, m => m.Name == "DestroyAllDrakkarDeckTorches");
+
+            // 4. FloodHudOverlay renders inline Flagship Hull Integrity bar inside RagnarokArmada top pill
+            TypeDefinition? hudType = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodHudOverlay");
+            Assert.NotNull(hudType);
+            Assert.Contains(hudType!.Methods, m => m.Name == "DrawArmadaFlagshipHullBar");
+        }
+
         private static IEnumerable<TypeDefinition> EnumerateAllTypes(IEnumerable<TypeDefinition> types)
         {
             foreach (TypeDefinition type in types)

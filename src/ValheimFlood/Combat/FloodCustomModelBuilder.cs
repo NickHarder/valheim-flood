@@ -37,6 +37,7 @@ namespace ValheimFlood.Combat
         public const string RunicWardDomeObjectName = "ValheimFlood_RunicWardDome";
         public const string RunicWardFresnelRimObjectName = "ValheimFlood_RunicWardFresnelRim";
         public const string RunicWardRuneRingObjectName = "ValheimFlood_RunicWardRuneRing";
+        public const string RunicWardDeckRingObjectName = "ValheimFlood_RunicWardDeckRing";
         public const string BarrelPontoonClusterObjectName = "ValheimFlood_BarrelPontoonCluster";
         public const string PaintedGunwaleShieldObjectName = "ValheimFlood_PaintedGunwaleShield";
 
@@ -76,10 +77,10 @@ namespace ValheimFlood.Combat
         public const string PaintedGunwaleShieldEmissionResource = "ValheimFlood.Assets.CustomModels.flood_painted_gunwale_shield_emission.png";
 
         public static readonly Vector3 CustomRaftBowLocalOffset = new Vector3(0f, 0.45f, 2.35f);
-        // Raised +0.10m (from 0.08f -> 0.18f) so the upper half of the lashed timber log bundle
-        // rides proudly above coastal rolling waves while keeping the keel seated cleanly in the water.
-        public static readonly Vector3 BargeHullLocalOffset = new Vector3(0f, 0.18f, 0f);
-        public static readonly Vector3 SquareSailLocalOffset = new Vector3(0f, 0.18f, 0.10f);
+        // Raised +0.13m (from 0.18f -> 0.31f) so the upper half of the bound timber logs and 3D braided
+        // hemp rope lashings ride dry and proud above coastal waves while keeping the keel seated cleanly.
+        public static readonly Vector3 BargeHullLocalOffset = new Vector3(0f, 0.31f, 0f);
+        public static readonly Vector3 SquareSailLocalOffset = new Vector3(0f, 0.31f, 0.10f);
         public const float RunicWardDomeRadius = 2.35f;
 
         private static readonly Color AmberRuneEmissionTint = new Color(1.0f, 0.72f, 0.20f, 1.0f) * 1.75f;
@@ -109,6 +110,9 @@ namespace ValheimFlood.Combat
             public readonly bool EnableEmission;
             public readonly Color EmissionTint;
             public readonly bool UseAlbedoAsEmission;
+            public readonly float Metallic;
+            public readonly float Glossiness;
+            public readonly Color AlbedoTint;
 
             public Mesh Mesh;
             public Texture2D AlbedoTex;
@@ -128,7 +132,10 @@ namespace ValheimFlood.Combat
                 float bumpScale,
                 bool enableEmission,
                 Color emissionTint,
-                bool useAlbedoAsEmission = false)
+                bool useAlbedoAsEmission = false,
+                float metallic = 0.0f,
+                float glossiness = 0.18f,
+                Color? albedoTint = null)
             {
                 AssetKey = assetKey;
                 ObjResource = objResource;
@@ -141,6 +148,9 @@ namespace ValheimFlood.Combat
                 EnableEmission = enableEmission;
                 EmissionTint = emissionTint;
                 UseAlbedoAsEmission = useAlbedoAsEmission;
+                Metallic = metallic;
+                Glossiness = glossiness;
+                AlbedoTint = albedoTint ?? Color.white;
             }
 
             public void Dispose()
@@ -224,9 +234,13 @@ namespace ValheimFlood.Combat
             DeckBallistaEmissionResource,
             "wood_pole_log_4",
             "stone_wall_2x1",
-            bumpScale: 1.25f,
+            bumpScale: 1.48f,
             enableEmission: false,
-            emissionTint: Color.black);
+            emissionTint: Color.black,
+            useAlbedoAsEmission: false,
+            metallic: 0.28f,
+            glossiness: 0.44f,
+            albedoTint: new Color(1.06f, 0.98f, 0.87f, 1.0f));
 
         private static readonly CustomModelAsset RunicWardPylonAsset = new CustomModelAsset(
             "RunicWardPylon",
@@ -284,6 +298,9 @@ namespace ValheimFlood.Combat
         private static Mesh _runicWardRuneRingMesh;
         private static Texture2D _runicWardRuneRingTexture;
         private static Material _runicWardRuneRingMaterial;
+        private static Mesh _runicWardDeckRingMesh;
+        private static Texture2D _runicWardDeckRingTexture;
+        private static Material _runicWardDeckRingMaterial;
         private static Mesh _ballistaPedestalMesh;
         private static Material _ballistaPedestalMaterial;
         private static readonly HashSet<int> _hiddenVanillaRaftShipIds = new HashSet<int>();
@@ -923,7 +940,17 @@ namespace ValheimFlood.Combat
                 };
                 if (mat.HasProperty("_Color"))
                 {
-                    mat.SetColor("_Color", new Color(0.84f, 0.74f, 0.62f, 1.0f));
+                    mat.SetColor("_Color", new Color(0.90f, 0.78f, 0.62f, 1.0f));
+                }
+
+                if (mat.HasProperty("_Glossiness"))
+                {
+                    mat.SetFloat("_Glossiness", 0.28f);
+                }
+
+                if (mat.HasProperty("_Smoothness"))
+                {
+                    mat.SetFloat("_Smoothness", 0.28f);
                 }
 
                 _ballistaPedestalMaterial = mat;
@@ -1035,6 +1062,32 @@ namespace ValheimFlood.Combat
                 runeRingTransform = runeRingGo.transform;
             }
 
+            // Subtle glowing cyan deck contact rune ring resting flat at deck height (y = +0.05m above pylon base)
+            // so the translucent Fresnel Runic Ward visually grounds onto the War Longship's wooden deck planks.
+            Transform deckRingTransform = null;
+            Mesh deckRingMesh = GetOrBuildRunicWardDeckRingMesh(radius);
+            Material deckRingMat = GetOrBuildRunicWardDeckRingMaterial();
+            if (deckRingMesh != null && deckRingMat != null)
+            {
+                var deckRingGo = new GameObject(RunicWardDeckRingObjectName)
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                deckRingGo.transform.SetParent(domeGo.transform, false);
+                deckRingGo.transform.localPosition = new Vector3(0f, -1.30f, 0f);
+                deckRingGo.transform.localRotation = Quaternion.identity;
+                deckRingGo.transform.localScale = Vector3.one;
+
+                MeshFilter deckMf = deckRingGo.AddComponent<MeshFilter>();
+                deckMf.sharedMesh = deckRingMesh;
+
+                MeshRenderer deckMr = deckRingGo.AddComponent<MeshRenderer>();
+                deckMr.sharedMaterial = deckRingMat;
+                deckMr.shadowCastingMode = ShadowCastingMode.Off;
+                deckMr.receiveShadows = false;
+                deckRingTransform = deckRingGo.transform;
+            }
+
             // Dedicated view-aligned billboard Fresnel silhouette halo ring (#8CF6FF, peak alpha 0.42)
             // framing the crystal-clear 5%-opacity glass bubble — 100% immune to Unity 6 vertex-alpha quirks.
             Mesh rimMesh = GetOrBuildRunicWardRimMesh();
@@ -1059,12 +1112,12 @@ namespace ValheimFlood.Combat
                 rimMr.receiveShadows = false;
 
                 RunicWardFresnelDomeBehaviour fresnel = domeGo.AddComponent<RunicWardFresnelDomeBehaviour>();
-                fresnel.Initialize(rimGo.transform, rimMr, runeRingTransform, radius);
+                fresnel.Initialize(rimGo.transform, rimMr, runeRingTransform, deckRingTransform, radius);
             }
-            else if (runeRingTransform != null)
+            else if (runeRingTransform != null || deckRingTransform != null)
             {
                 RunicWardFresnelDomeBehaviour fresnel = domeGo.AddComponent<RunicWardFresnelDomeBehaviour>();
-                fresnel.Initialize(null, null, runeRingTransform, radius);
+                fresnel.Initialize(null, null, runeRingTransform, deckRingTransform, radius);
             }
 
             return domeGo;
@@ -1075,17 +1128,20 @@ namespace ValheimFlood.Combat
             private Transform _rimTransform;
             private MeshRenderer _rimRenderer;
             private Transform _runeRingTransform;
+            private Transform _deckRingTransform;
             private float _radius = RunicWardDomeRadius;
 
             public void Initialize(
                 Transform rimTransform,
                 MeshRenderer rimRenderer,
                 Transform runeRingTransform,
+                Transform deckRingTransform,
                 float radius)
             {
                 _rimTransform = rimTransform;
                 _rimRenderer = rimRenderer;
                 _runeRingTransform = runeRingTransform;
+                _deckRingTransform = deckRingTransform;
                 _radius = radius > 0.1f ? radius : RunicWardDomeRadius;
                 UpdateFresnelSilhouetteRim();
             }
@@ -1106,6 +1162,12 @@ namespace ValheimFlood.Combat
                 {
                     float runeYawDeg = (Time.unscaledTime * 8.5f) % 360f;
                     _runeRingTransform.localRotation = Quaternion.Euler(4.5f, runeYawDeg, -2.5f);
+                }
+
+                if (_deckRingTransform != null)
+                {
+                    float deckYawDeg = (-Time.unscaledTime * 4.5f) % 360f;
+                    _deckRingTransform.localRotation = Quaternion.Euler(0f, deckYawDeg, 0f);
                 }
 
                 if (_rimTransform == null || _rimRenderer == null)
@@ -1932,6 +1994,217 @@ namespace ValheimFlood.Combat
             return _runicWardRuneRingMaterial;
         }
 
+        private static Mesh GetOrBuildRunicWardDeckRingMesh(float radius)
+        {
+            if (_runicWardDeckRingMesh != null)
+            {
+                return _runicWardDeckRingMesh;
+            }
+
+            const int segments = 64;
+            float innerR = radius * 0.54f;
+            float outerR = radius * 0.78f;
+            int vertCount = (segments + 1) * 2;
+
+            var vertices = new Vector3[vertCount];
+            var normals = new Vector3[vertCount];
+            var uvs = new Vector2[vertCount];
+            var colors = new Color[vertCount];
+            var triangles = new int[segments * 6];
+
+            for (int i = 0; i <= segments; i++)
+            {
+                float u = (float)i / segments;
+                float angle = u * Mathf.PI * 2f;
+                float cosA = Mathf.Cos(angle);
+                float sinA = Mathf.Sin(angle);
+
+                int v0 = i * 2;
+                int v1 = v0 + 1;
+                vertices[v0] = new Vector3(cosA * innerR, 0f, sinA * innerR);
+                vertices[v1] = new Vector3(cosA * outerR, 0f, sinA * outerR);
+                normals[v0] = Vector3.up;
+                normals[v1] = Vector3.up;
+                uvs[v0] = new Vector2(u, 0f);
+                uvs[v1] = new Vector2(u, 1f);
+                colors[v0] = Color.white;
+                colors[v1] = Color.white;
+            }
+
+            int tIdx = 0;
+            for (int i = 0; i < segments; i++)
+            {
+                int in0 = i * 2;
+                int out0 = in0 + 1;
+                int in1 = in0 + 2;
+                int out1 = in0 + 3;
+
+                // Unity LH upward-facing CW triangles (Cross(+Z, +X) = +Y)
+                triangles[tIdx++] = in0;
+                triangles[tIdx++] = in1;
+                triangles[tIdx++] = out0;
+
+                triangles[tIdx++] = in1;
+                triangles[tIdx++] = out1;
+                triangles[tIdx++] = out0;
+            }
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_RunicWardDeckRingMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.vertices = vertices;
+            mesh.normals = normals;
+            mesh.uv = uvs;
+            mesh.colors = colors;
+            mesh.triangles = triangles;
+            mesh.RecalculateBounds();
+            _runicWardDeckRingMesh = mesh;
+            return _runicWardDeckRingMesh;
+        }
+
+        private static Texture2D GetOrBuildRunicWardDeckRingTexture()
+        {
+            if (_runicWardDeckRingTexture != null)
+            {
+                return _runicWardDeckRingTexture;
+            }
+
+            const int width = 256;
+            const int height = 64;
+            var tex = new Texture2D(width, height, TextureFormat.RGBA32, mipChain: false, linear: false)
+            {
+                name = "ValheimFlood_RunicWardDeckRingTex",
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapModeU = TextureWrapMode.Repeat,
+                wrapModeV = TextureWrapMode.Clamp
+            };
+
+            var pixels = new Color[width * height];
+            Color cyanSoft = new Color(0.32f, 0.88f, 1.0f, 1.0f);
+            Color cyanCore = new Color(0.76f, 0.98f, 1.0f, 1.0f);
+
+            for (int y = 0; y < height; y++)
+            {
+                float v = (float)y / (height - 1);
+                // Soft deck contact halo peaking around v = 0.56 with exact 0 alpha at inner/outer edges
+                float edgeFade = (y == 0 || y == height - 1)
+                    ? 0f
+                    : Mathf.Sin(v * Mathf.PI);
+                float contactBand = Mathf.Exp(-((v - 0.56f) * (v - 0.56f)) / 0.032f) * 0.20f * edgeFade;
+                float innerLine = Mathf.Exp(-((v - 0.22f) * (v - 0.22f)) / 0.0010f) * 0.34f * edgeFade;
+                float outerLine = Mathf.Exp(-((v - 0.82f) * (v - 0.82f)) / 0.0009f) * 0.42f * edgeFade;
+
+                for (int x = 0; x < width; x++)
+                {
+                    float u = (float)x / width;
+                    float shimmer = 0.86f + (0.14f * Mathf.Sin(u * Mathf.PI * 2f * 16f));
+                    float alpha = Mathf.Clamp01((contactBand + innerLine + outerLine) * shimmer);
+                    Color c = Color.Lerp(cyanSoft, cyanCore, Mathf.Clamp01((innerLine + outerLine) * 1.9f));
+                    c.a = alpha;
+                    pixels[(y * width) + x] = c;
+                }
+            }
+
+            // 16 etched cyan deck contact rune chevrons bridging inner & outer magic circle rings
+            const int runeSlots = 16;
+            const float cellW = (float)width / runeSlots;
+            for (int slot = 0; slot < runeSlots; slot++)
+            {
+                float cx = (slot + 0.5f) * cellW;
+                float xL = cx - 3.5f;
+                float xR = cx + 3.5f;
+                DrawRuneSegment(pixels, width, height, cx, 19f, cx, 46f, 1.0f, cyanCore, 0.42f);
+                if ((slot & 1) == 0)
+                {
+                    DrawRuneSegment(pixels, width, height, xL, 38f, cx, 46f, 0.9f, cyanCore, 0.38f);
+                    DrawRuneSegment(pixels, width, height, xR, 38f, cx, 46f, 0.9f, cyanCore, 0.38f);
+                }
+                else
+                {
+                    DrawRuneSegment(pixels, width, height, xL, 26f, xR, 39f, 0.9f, cyanCore, 0.36f);
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            _runicWardDeckRingTexture = tex;
+            return _runicWardDeckRingTexture;
+        }
+
+        private static Material GetOrBuildRunicWardDeckRingMaterial()
+        {
+            if (_runicWardDeckRingMaterial != null)
+            {
+                return _runicWardDeckRingMaterial;
+            }
+
+            Shader shader = Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Sprites/Default")
+                ?? Shader.Find("UI/Default");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_RunicWardDeckRingMat",
+                hideFlags = HideFlags.HideAndDontSave,
+                renderQueue = 3001
+            };
+
+            Texture2D deckTex = GetOrBuildRunicWardDeckRingTexture();
+            if (deckTex != null && mat.HasProperty("_MainTex"))
+            {
+                mat.SetTexture("_MainTex", deckTex);
+            }
+
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", Color.white);
+            }
+
+            if (mat.HasProperty("_ColorMode"))
+            {
+                mat.SetFloat("_ColorMode", 0f);
+            }
+
+            if (mat.HasProperty("_Mode"))
+            {
+                mat.SetFloat("_Mode", 2f);
+            }
+
+            if (mat.HasProperty("_SrcBlend"))
+            {
+                mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            }
+
+            if (mat.HasProperty("_DstBlend"))
+            {
+                mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+            }
+
+            if (mat.HasProperty("_ZWrite"))
+            {
+                mat.SetInt("_ZWrite", 0);
+            }
+
+            if (mat.HasProperty("_Cull"))
+            {
+                mat.SetInt("_Cull", (int)CullMode.Off);
+            }
+
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.EnableKeyword("_ALPHABLEND_ON");
+            mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+
+            _runicWardDeckRingMaterial = mat;
+            return _runicWardDeckRingMaterial;
+        }
+
         // -----------------------------------------------------------------
         // 6. Mead-Barrel Float Pontoon Cluster (GMod-Style Barrel Rafts)
         // -----------------------------------------------------------------
@@ -2140,6 +2413,24 @@ namespace ValheimFlood.Combat
                 _runicWardRuneRingMesh = null;
             }
 
+            if (_runicWardDeckRingMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardDeckRingMaterial);
+                _runicWardDeckRingMaterial = null;
+            }
+
+            if (_runicWardDeckRingTexture != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardDeckRingTexture);
+                _runicWardDeckRingTexture = null;
+            }
+
+            if (_runicWardDeckRingMesh != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardDeckRingMesh);
+                _runicWardDeckRingMesh = null;
+            }
+
             if (_ballistaPedestalMaterial != null)
             {
                 UnityEngine.Object.Destroy(_ballistaPedestalMaterial);
@@ -2335,22 +2626,22 @@ namespace ValheimFlood.Combat
 
             if (mat.HasProperty("_Metallic"))
             {
-                mat.SetFloat("_Metallic", 0.0f);
+                mat.SetFloat("_Metallic", asset.Metallic);
             }
 
             if (mat.HasProperty("_Glossiness"))
             {
-                mat.SetFloat("_Glossiness", 0.18f);
+                mat.SetFloat("_Glossiness", asset.Glossiness);
             }
 
             if (mat.HasProperty("_Smoothness"))
             {
-                mat.SetFloat("_Smoothness", 0.18f);
+                mat.SetFloat("_Smoothness", asset.Glossiness);
             }
 
             if (mat.HasProperty("_Color"))
             {
-                mat.SetColor("_Color", Color.white);
+                mat.SetColor("_Color", asset.AlbedoTint);
             }
 
             if (asset.NormalTex != null && mat.HasProperty("_BumpMap"))

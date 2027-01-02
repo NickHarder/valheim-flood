@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using HarmonyLib;
 using Jotunn.Managers;
 using UnityEngine;
+using UnityEngine.Rendering;
 using ValheimFlood.Arena;
 using ValheimFlood.Audio;
 using ValheimFlood.Config;
@@ -85,6 +86,13 @@ namespace ValheimFlood.Combat
         private const float CatapultMuzzleHopDegrees = 4.0f;
         private static readonly int WetStatusHash = "Wet".GetStableHashCode();
         public const string GunwaleShieldsObjectName = "ValheimFlood_GunwaleShields";
+        public const string DrakkarDeckTorchForeObjectName = "ValheimFlood_DrakkarDeckTorch_Fore";
+        public const string DrakkarDeckTorchAftObjectName = "ValheimFlood_DrakkarDeckTorch_Aft";
+
+        private static readonly Vector3 DrakkarDeckTorchForeLocalOffset = new Vector3(-2.25f, 2.42f, 2.85f);
+        private static readonly Vector3 DrakkarDeckTorchAftLocalOffset = new Vector3(2.25f, 2.42f, -1.65f);
+        private const float DrakkarTorchPointLightRange = 9.5f;
+        private const float DrakkarTorchPointLightIntensity = 1.9f;
 
         private static readonly Vector3 YardarmLocalOffset = new Vector3(0f, 6.8f, 0f);
         private static readonly string[] CatapultMuzzleVfxCandidates =
@@ -240,6 +248,15 @@ namespace ValheimFlood.Combat
         private static GameObject _maelstromVortexRoot;
         private static VortexParticles _maelstromVortexComponent;
         private static Material _maelstromParticleMaterial;
+
+        // Drakkar flagship zero-ZDO deck cresset braziers/torches shared assets
+        private static readonly List<GameObject> ActiveDrakkarDeckTorches = new List<GameObject>(4);
+        private static Mesh _drakkarTorchStandMesh;
+        private static Material _drakkarTorchBronzeMaterial;
+        private static Mesh _drakkarTorchEmberCapMesh;
+        private static Material _drakkarTorchEmberCapMaterial;
+        private static Texture2D _drakkarTorchParticleTexture;
+        private static Material _drakkarTorchParticleMaterial;
 
         // Client mount discovery & per-frame guard
         private static float _nextClientMountScanTime;
@@ -525,6 +542,7 @@ namespace ValheimFlood.Combat
         {
             DestroyWinchLineVisual();
             DestroyMaelstromVortexVisual();
+            DestroyAllDrakkarDeckTorches();
             _superstructureInitializedShipIds.Clear();
 
             if (_maelstromParticleMaterial != null)
@@ -537,6 +555,42 @@ namespace ValheimFlood.Combat
             {
                 UnityEngine.Object.Destroy(_winchLineMaterial);
                 _winchLineMaterial = null;
+            }
+
+            if (_drakkarTorchStandMesh != null)
+            {
+                UnityEngine.Object.Destroy(_drakkarTorchStandMesh);
+                _drakkarTorchStandMesh = null;
+            }
+
+            if (_drakkarTorchBronzeMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_drakkarTorchBronzeMaterial);
+                _drakkarTorchBronzeMaterial = null;
+            }
+
+            if (_drakkarTorchEmberCapMesh != null)
+            {
+                UnityEngine.Object.Destroy(_drakkarTorchEmberCapMesh);
+                _drakkarTorchEmberCapMesh = null;
+            }
+
+            if (_drakkarTorchEmberCapMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_drakkarTorchEmberCapMaterial);
+                _drakkarTorchEmberCapMaterial = null;
+            }
+
+            if (_drakkarTorchParticleMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_drakkarTorchParticleMaterial);
+                _drakkarTorchParticleMaterial = null;
+            }
+
+            if (_drakkarTorchParticleTexture != null)
+            {
+                UnityEngine.Object.Destroy(_drakkarTorchParticleTexture);
+                _drakkarTorchParticleTexture = null;
             }
         }
 
@@ -666,6 +720,10 @@ namespace ValheimFlood.Combat
             else if (shipClass == FloodShipClass.Karve || shipClass == FloodShipClass.Longship)
             {
                 EnsureGunwaleShieldsMountedOnShip(ship, shipClass);
+            }
+            else if (shipClass == FloodShipClass.Drakkar)
+            {
+                EnsureDrakkarDeckTorchesMountedOnShip(ship);
             }
 
             _superstructureInitializedShipIds.Add(shipId);
@@ -1003,6 +1061,537 @@ namespace ValheimFlood.Combat
             }
         }
 
+        private sealed class DrakkarDeckTorchFlickerBehaviour : MonoBehaviour
+        {
+            private Light _pointLight;
+            private float _baseIntensity = DrakkarTorchPointLightIntensity;
+            private float _baseRange = DrakkarTorchPointLightRange;
+            private float _phaseOffset;
+
+            public void Initialize(Light pointLight, float baseIntensity, float baseRange, float phaseOffset)
+            {
+                _pointLight = pointLight;
+                _baseIntensity = baseIntensity;
+                _baseRange = baseRange;
+                _phaseOffset = phaseOffset;
+            }
+
+            private void LateUpdate()
+            {
+                if (GUIManager.IsHeadless() || _pointLight == null)
+                {
+                    return;
+                }
+
+                float t = Time.unscaledTime;
+                float waveA = Mathf.Sin((t * 7.3f) + _phaseOffset);
+                float waveB = Mathf.Sin((t * 15.1f) + (_phaseOffset * 1.7f));
+                float flicker = 0.89f + (0.11f * ((0.62f * waveA) + (0.38f * waveB)));
+                _pointLight.intensity = _baseIntensity * flicker;
+                _pointLight.range = _baseRange * (0.965f + (0.035f * Mathf.Sin((t * 4.8f) + _phaseOffset)));
+            }
+        }
+
+        private static void EnsureDrakkarDeckTorchesMountedOnShip(Ship ship)
+        {
+            if (GUIManager.IsHeadless() || ship == null)
+            {
+                return;
+            }
+
+            EnsureSingleDrakkarDeckTorch(ship.transform, DrakkarDeckTorchForeObjectName, DrakkarDeckTorchForeLocalOffset, 0.0f);
+            EnsureSingleDrakkarDeckTorch(ship.transform, DrakkarDeckTorchAftObjectName, DrakkarDeckTorchAftLocalOffset, 2.35f);
+        }
+
+        private static void EnsureSingleDrakkarDeckTorch(
+            Transform shipTransform,
+            string torchName,
+            Vector3 localOffset,
+            float flickerPhase)
+        {
+            if (shipTransform == null)
+            {
+                return;
+            }
+
+            Transform existing = shipTransform.Find(torchName);
+            if (existing != null)
+            {
+                existing.localPosition = localOffset;
+                existing.localRotation = Quaternion.identity;
+                existing.localScale = Vector3.one;
+                return;
+            }
+
+            Mesh standMesh = GetOrBuildDrakkarTorchStandMesh();
+            Material bronzeMat = GetOrBuildDrakkarTorchBronzeMaterial();
+            Mesh capMesh = GetOrBuildDrakkarTorchEmberCapMesh();
+            Material capMat = GetOrBuildDrakkarTorchEmberCapMaterial();
+            if (standMesh == null || bronzeMat == null)
+            {
+                return;
+            }
+
+            var torchGo = new GameObject(torchName)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            torchGo.transform.SetParent(shipTransform, false);
+            torchGo.transform.localPosition = localOffset;
+            torchGo.transform.localRotation = Quaternion.identity;
+            torchGo.transform.localScale = Vector3.one;
+
+            MeshFilter standMf = torchGo.AddComponent<MeshFilter>();
+            standMf.sharedMesh = standMesh;
+
+            MeshRenderer standMr = torchGo.AddComponent<MeshRenderer>();
+            standMr.sharedMaterial = bronzeMat;
+            standMr.shadowCastingMode = ShadowCastingMode.On;
+            standMr.receiveShadows = true;
+
+            if (capMesh != null && capMat != null)
+            {
+                var capGo = new GameObject("EmberCap")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                capGo.transform.SetParent(torchGo.transform, false);
+                capGo.transform.localPosition = Vector3.zero;
+                capGo.transform.localRotation = Quaternion.identity;
+                capGo.transform.localScale = Vector3.one;
+
+                MeshFilter capMf = capGo.AddComponent<MeshFilter>();
+                capMf.sharedMesh = capMesh;
+
+                MeshRenderer capMr = capGo.AddComponent<MeshRenderer>();
+                capMr.sharedMaterial = capMat;
+                capMr.shadowCastingMode = ShadowCastingMode.Off;
+                capMr.receiveShadows = false;
+            }
+
+            var lightGo = new GameObject("CressetPointLight")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            lightGo.transform.SetParent(torchGo.transform, false);
+            lightGo.transform.localPosition = new Vector3(0f, 1.85f, 0f);
+            lightGo.transform.localRotation = Quaternion.identity;
+
+            Light pointLight = lightGo.AddComponent<Light>();
+            pointLight.type = LightType.Point;
+            pointLight.color = new Color(1.0f, 0.62f, 0.22f, 1.0f);
+            pointLight.range = DrakkarTorchPointLightRange;
+            pointLight.intensity = DrakkarTorchPointLightIntensity;
+            pointLight.shadows = LightShadows.None;
+
+            DrakkarDeckTorchFlickerBehaviour flicker = torchGo.AddComponent<DrakkarDeckTorchFlickerBehaviour>();
+            flicker.Initialize(pointLight, DrakkarTorchPointLightIntensity, DrakkarTorchPointLightRange, flickerPhase);
+
+            // Compact warm ember & flame ParticleSystem anchored inside the brazier basket
+            var emberGo = new GameObject("CressetEmbers")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            emberGo.transform.SetParent(torchGo.transform, false);
+            emberGo.transform.localPosition = new Vector3(0f, 1.54f, 0f);
+            emberGo.transform.localRotation = Quaternion.Euler(-90f, 0f, 0f);
+
+            ParticleSystem ps = emberGo.AddComponent<ParticleSystem>();
+            ParticleSystem.MainModule main = ps.main;
+            main.loop = true;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.55f, 1.05f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.65f, 1.35f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.12f, 0.28f);
+            main.gravityModifier = -0.18f;
+            main.maxParticles = 32;
+            main.simulationSpace = ParticleSystemSimulationSpace.Local;
+            main.startColor = new ParticleSystem.MinMaxGradient(
+                new Color(1.0f, 0.80f, 0.34f, 0.92f),
+                new Color(1.0f, 0.44f, 0.10f, 0.85f));
+
+            ParticleSystem.EmissionModule emission = ps.emission;
+            emission.enabled = true;
+            emission.rateOverTime = 20f;
+
+            ParticleSystem.ShapeModule shape = ps.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Cone;
+            shape.angle = 16f;
+            shape.radius = 0.14f;
+
+            ParticleSystem.ColorOverLifetimeModule col = ps.colorOverLifetime;
+            col.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[]
+                {
+                    new GradientColorKey(new Color(1.0f, 0.88f, 0.45f), 0.0f),
+                    new GradientColorKey(new Color(1.0f, 0.52f, 0.14f), 0.5f),
+                    new GradientColorKey(new Color(0.85f, 0.22f, 0.05f), 1.0f)
+                },
+                new[]
+                {
+                    new GradientAlphaKey(0.0f, 0.0f),
+                    new GradientAlphaKey(0.95f, 0.15f),
+                    new GradientAlphaKey(0.65f, 0.65f),
+                    new GradientAlphaKey(0.0f, 1.0f)
+                });
+            col.color = new ParticleSystem.MinMaxGradient(grad);
+
+            ParticleSystem.SizeOverLifetimeModule sol = ps.sizeOverLifetime;
+            sol.enabled = true;
+            sol.size = new ParticleSystem.MinMaxCurve(
+                1.0f,
+                new AnimationCurve(
+                    new Keyframe(0.0f, 0.65f),
+                    new Keyframe(0.25f, 1.0f),
+                    new Keyframe(1.0f, 0.12f)));
+
+            ParticleSystemRenderer psr = emberGo.GetComponent<ParticleSystemRenderer>();
+            if (psr != null)
+            {
+                Material particleMat = GetOrBuildDrakkarTorchParticleMaterial();
+                if (particleMat != null)
+                {
+                    psr.sharedMaterial = particleMat;
+                }
+
+                psr.shadowCastingMode = ShadowCastingMode.Off;
+                psr.receiveShadows = false;
+            }
+
+            ActiveDrakkarDeckTorches.Add(torchGo);
+        }
+
+        private static void DestroyDrakkarDeckTorchesOnShip(Ship ship)
+        {
+            if (ship == null)
+            {
+                return;
+            }
+
+            Transform fore = ship.transform.Find(DrakkarDeckTorchForeObjectName);
+            if (fore != null)
+            {
+                ActiveDrakkarDeckTorches.Remove(fore.gameObject);
+                UnityEngine.Object.Destroy(fore.gameObject);
+            }
+
+            Transform aft = ship.transform.Find(DrakkarDeckTorchAftObjectName);
+            if (aft != null)
+            {
+                ActiveDrakkarDeckTorches.Remove(aft.gameObject);
+                UnityEngine.Object.Destroy(aft.gameObject);
+            }
+        }
+
+        private static void DestroyAllDrakkarDeckTorches()
+        {
+            for (int i = ActiveDrakkarDeckTorches.Count - 1; i >= 0; i--)
+            {
+                GameObject go = ActiveDrakkarDeckTorches[i];
+                if (go != null)
+                {
+                    UnityEngine.Object.Destroy(go);
+                }
+            }
+
+            ActiveDrakkarDeckTorches.Clear();
+        }
+
+        private static Mesh GetOrBuildDrakkarTorchStandMesh()
+        {
+            if (_drakkarTorchStandMesh != null)
+            {
+                return _drakkarTorchStandMesh;
+            }
+
+            // Procedural octagonal Norse bronze/iron cresset brazier pedestal + shaft + flared fire basket
+            var verts = new List<Vector3>(160);
+            var norms = new List<Vector3>(160);
+            var uvs = new List<Vector2>(160);
+            var tris = new List<int>(288);
+
+            // (y, radius) profile rings from deck base to upper cresset rim
+            float[] ringY = { 0.00f, 0.14f, 0.18f, 0.66f, 0.72f, 0.78f, 1.16f, 1.24f, 1.48f, 1.54f, 1.46f };
+            float[] ringR = { 0.25f, 0.20f, 0.085f, 0.075f, 0.115f, 0.075f, 0.085f, 0.19f, 0.29f, 0.26f, 0.21f };
+            AddLatheMeshRings(verts, norms, uvs, tris, ringY, ringR, segments: 8);
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_DrakkarTorchStandMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.SetVertices(verts);
+            mesh.SetNormals(norms);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            _drakkarTorchStandMesh = mesh;
+            return _drakkarTorchStandMesh;
+        }
+
+        private static Mesh GetOrBuildDrakkarTorchEmberCapMesh()
+        {
+            if (_drakkarTorchEmberCapMesh != null)
+            {
+                return _drakkarTorchEmberCapMesh;
+            }
+
+            var verts = new List<Vector3>(64);
+            var norms = new List<Vector3>(64);
+            var uvs = new List<Vector2>(64);
+            var tris = new List<int>(96);
+
+            // Glowing mound of hot coals & flame core nestled cleanly inside the cresset fire bowl
+            float[] ringY = { 1.44f, 1.51f, 1.58f, 1.63f };
+            float[] ringR = { 0.22f, 0.19f, 0.11f, 0.015f };
+            AddLatheMeshRings(verts, norms, uvs, tris, ringY, ringR, segments: 8);
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_DrakkarTorchEmberCapMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.SetVertices(verts);
+            mesh.SetNormals(norms);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            _drakkarTorchEmberCapMesh = mesh;
+            return _drakkarTorchEmberCapMesh;
+        }
+
+        private static void AddLatheMeshRings(
+            List<Vector3> verts,
+            List<Vector3> norms,
+            List<Vector2> uvs,
+            List<int> tris,
+            float[] ringY,
+            float[] ringR,
+            int segments)
+        {
+            int ringCount = Math.Min(ringY.Length, ringR.Length);
+            int stride = segments + 1;
+            int baseVert = verts.Count;
+
+            for (int r = 0; r < ringCount; r++)
+            {
+                float v = ringCount > 1 ? ((float)r / (ringCount - 1)) : 0f;
+                float y = ringY[r];
+                float rad = ringR[r];
+                for (int s = 0; s <= segments; s++)
+                {
+                    float u = (float)s / segments;
+                    float angle = u * Mathf.PI * 2f;
+                    float cosA = Mathf.Cos(angle);
+                    float sinA = Mathf.Sin(angle);
+                    verts.Add(new Vector3(cosA * rad, y, sinA * rad));
+                    norms.Add(new Vector3(cosA, 0.2f, sinA).normalized);
+                    uvs.Add(new Vector2(u, v));
+                }
+            }
+
+            for (int r = 0; r < ringCount - 1; r++)
+            {
+                for (int s = 0; s < segments; s++)
+                {
+                    int i0 = baseVert + (r * stride) + s;
+                    int i1 = i0 + 1;
+                    int i2 = i0 + stride;
+                    int i3 = i2 + 1;
+
+                    // Unity LH outward CW winding
+                    tris.Add(i0);
+                    tris.Add(i2);
+                    tris.Add(i1);
+
+                    tris.Add(i1);
+                    tris.Add(i2);
+                    tris.Add(i3);
+                }
+            }
+        }
+
+        private static Material GetOrBuildDrakkarTorchBronzeMaterial()
+        {
+            if (_drakkarTorchBronzeMaterial != null)
+            {
+                return _drakkarTorchBronzeMaterial;
+            }
+
+            Shader shader = Shader.Find("Standard") ?? Shader.Find("Custom/Piece");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_DrakkarTorchBronzeMat",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", new Color(0.36f, 0.26f, 0.16f, 1.0f));
+            }
+
+            if (mat.HasProperty("_Metallic"))
+            {
+                mat.SetFloat("_Metallic", 0.65f);
+            }
+
+            if (mat.HasProperty("_Glossiness"))
+            {
+                mat.SetFloat("_Glossiness", 0.42f);
+            }
+
+            if (mat.HasProperty("_Smoothness"))
+            {
+                mat.SetFloat("_Smoothness", 0.42f);
+            }
+
+            _drakkarTorchBronzeMaterial = mat;
+            return _drakkarTorchBronzeMaterial;
+        }
+
+        private static Material GetOrBuildDrakkarTorchEmberCapMaterial()
+        {
+            if (_drakkarTorchEmberCapMaterial != null)
+            {
+                return _drakkarTorchEmberCapMaterial;
+            }
+
+            Shader shader = Shader.Find("Standard") ?? Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Sprites/Default");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_DrakkarTorchEmberCapMat",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", new Color(1.0f, 0.54f, 0.14f, 1.0f));
+            }
+
+            if (mat.HasProperty("_EmissionColor"))
+            {
+                mat.SetColor("_EmissionColor", new Color(1.0f, 0.58f, 0.16f, 1.0f) * 2.4f);
+                mat.EnableKeyword("_EMISSION");
+            }
+
+            _drakkarTorchEmberCapMaterial = mat;
+            return _drakkarTorchEmberCapMaterial;
+        }
+
+        private static Texture2D GetOrBuildDrakkarTorchParticleTexture()
+        {
+            if (_drakkarTorchParticleTexture != null)
+            {
+                return _drakkarTorchParticleTexture;
+            }
+
+            const int size = 32;
+            const float center = 15.5f;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false, linear: false)
+            {
+                name = "ValheimFlood_DrakkarTorchEmberTex",
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float dy = (y - center) / center;
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x - center) / center;
+                    float r = Mathf.Sqrt((dx * dx) + (dy * dy));
+                    float alpha = Mathf.Clamp01(1f - r);
+                    alpha = alpha * alpha;
+                    pixels[(y * size) + x] = new Color(1f, 0.95f, 0.82f, alpha);
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            _drakkarTorchParticleTexture = tex;
+            return _drakkarTorchParticleTexture;
+        }
+
+        private static Material GetOrBuildDrakkarTorchParticleMaterial()
+        {
+            if (_drakkarTorchParticleMaterial != null)
+            {
+                return _drakkarTorchParticleMaterial;
+            }
+
+            Shader shader = Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Sprites/Default");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_DrakkarTorchParticleMat",
+                hideFlags = HideFlags.HideAndDontSave,
+                renderQueue = 3000
+            };
+
+            Texture2D tex = GetOrBuildDrakkarTorchParticleTexture();
+            if (tex != null && mat.HasProperty("_MainTex"))
+            {
+                mat.SetTexture("_MainTex", tex);
+            }
+
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", Color.white);
+            }
+
+            if (mat.HasProperty("_Mode"))
+            {
+                mat.SetFloat("_Mode", 2f);
+            }
+
+            if (mat.HasProperty("_SrcBlend"))
+            {
+                mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            }
+
+            if (mat.HasProperty("_DstBlend"))
+            {
+                mat.SetInt("_DstBlend", (int)BlendMode.One);
+            }
+
+            if (mat.HasProperty("_ZWrite"))
+            {
+                mat.SetInt("_ZWrite", 0);
+            }
+
+            if (mat.HasProperty("_Cull"))
+            {
+                mat.SetInt("_Cull", (int)CullMode.Off);
+            }
+
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.EnableKeyword("_ALPHABLEND_ON");
+
+            _drakkarTorchParticleMaterial = mat;
+            return _drakkarTorchParticleMaterial;
+        }
+
         public static FloodShipClass GetTeamShipClass(int teamId)
         {
             if (IsValidTeam(teamId) && (TeamShips[teamId] != null || TeamShipStates[teamId] != null || TeamHasShipwrightHull[teamId]))
@@ -1322,6 +1911,7 @@ namespace ValheimFlood.Combat
             Ship existingShip = GetShipForTeam(teamId);
             if (existingShip != null)
             {
+                DestroyDrakkarDeckTorchesOnShip(existingShip);
                 InvalidateShipSuperstructureCache(existingShip);
                 FloodCustomModelBuilder.InvalidateHiddenRaftChassisCache(existingShip);
                 DestroyNetworkedObject(existingShip.gameObject, existingShip.m_nview);
@@ -2796,6 +3386,7 @@ namespace ValheimFlood.Combat
                 Ship s = TeamShips[t];
                 if (s != null)
                 {
+                    DestroyDrakkarDeckTorchesOnShip(s);
                     DestroyNetworkedObject(s.gameObject, s.m_nview);
                 }
 
@@ -2857,6 +3448,12 @@ namespace ValheimFlood.Combat
 
             for (int t = 1; t <= MaxTeams; t++)
             {
+                Ship s = TeamShips[t];
+                if (s != null)
+                {
+                    DestroyDrakkarDeckTorchesOnShip(s);
+                }
+
                 TeamShips[t] = null;
                 TeamShipStates[t] = null;
                 TeamAiControls[t] = default;
@@ -4876,6 +5473,7 @@ namespace ValheimFlood.Combat
             Ship ship = GetShipForTeam(shipTeamId);
             if (ship != null)
             {
+                DestroyDrakkarDeckTorchesOnShip(ship);
                 InvalidateShipSuperstructureCache(ship);
                 FloodCustomModelBuilder.InvalidateHiddenRaftChassisCache(ship);
                 DestroyNetworkedObject(ship.gameObject, ship.m_nview);

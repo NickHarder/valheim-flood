@@ -76,10 +76,16 @@ namespace ValheimFlood.UI
         private static Texture2D _panelBgTex;
         private static Texture2D _topPillBgTex;
         private static Texture2D _topPillBorderTex;
+        private static Texture2D _topPillHighlightTex;
+        private static Texture2D _topPillInnerShadeTex;
         private static Texture2D _bannerBgTex;
         private static Texture2D _podiumCardTex;
         private static Texture2D _barBgTex;
         private static Texture2D _barGoldTex;
+        private static Texture2D _hullBarBgTex;
+        private static Texture2D _hullBarEmeraldTex;
+        private static Texture2D _hullBarGoldTex;
+        private static Texture2D _hullBarCrimsonTex;
         private static Texture2D _goldTrimTex;
         private static Texture2D _vignetteTex;
 
@@ -275,10 +281,16 @@ namespace ValheimFlood.UI
             DestroyTex(ref _panelBgTex);
             DestroyTex(ref _topPillBgTex);
             DestroyTex(ref _topPillBorderTex);
+            DestroyTex(ref _topPillHighlightTex);
+            DestroyTex(ref _topPillInnerShadeTex);
             DestroyTex(ref _bannerBgTex);
             DestroyTex(ref _podiumCardTex);
             DestroyTex(ref _barBgTex);
             DestroyTex(ref _barGoldTex);
+            DestroyTex(ref _hullBarBgTex);
+            DestroyTex(ref _hullBarEmeraldTex);
+            DestroyTex(ref _hullBarGoldTex);
+            DestroyTex(ref _hullBarCrimsonTex);
             DestroyTex(ref _goldTrimTex);
             DestroyTex(ref _vignetteTex);
             _stylesReady = false;
@@ -516,9 +528,18 @@ namespace ValheimFlood.UI
 
             const float pillY = 6f;
             bool hasStatus = !string.IsNullOrEmpty(_cachedStatusLine);
+            bool showArmadaHullBar =
+                mode == FloodGameMode.RagnarokArmada &&
+                phase != FloodPhase.Idle &&
+                phase != FloodPhase.RoundEnd &&
+                phase != FloodPhase.MatchOver;
+
+            float basePillH = showArmadaHullBar
+                ? 59f
+                : (hasStatus ? 49f : 28f);
             float pillH = hasActiveToast
-                ? Mathf.Clamp(44f + toastLineH, 58f, 64f)
-                : (hasStatus ? 44f : 28f);
+                ? Mathf.Clamp(basePillH + toastLineH - (showArmadaHullBar ? 4f : 0f), 58f, 64f)
+                : basePillH;
 
             float contentW = _hudHeaderStyle.CalcSize(TopHeaderContent).x;
             if (hasStatus)
@@ -534,26 +555,41 @@ namespace ValheimFlood.UI
             float pillW = Mathf.Clamp(Mathf.Ceil(contentW) + 34f, 340f, maxPillW);
             float pillX = (vw - pillW) * 0.5f;
 
-            // Norse dark-oak translucent pill backdrop + crisp 1px hammered-bronze 4-sided frame
+            // Norse dark-oak translucent pill backdrop + crisp hammered-bronze frame + subtle top highlight
             DrawNorsePillFrame(new Rect(pillX, pillY, pillW, pillH));
 
             float innerX = pillX + 12f;
             float innerW = pillW - 24f;
 
             // 1. Clean Valheim Gold (#FFE294) drop-shadowed title
-            DrawShadowedText(new Rect(innerX, pillY + 4f, innerW, 19f), _cachedTopHeader, _hudHeaderStyle, _hudHeaderShadowStyle);
+            DrawShadowedText(new Rect(innerX, pillY + 4f, innerW, 18f), _cachedTopHeader, _hudHeaderStyle, _hudHeaderShadowStyle);
 
-            // 2. Single crisp warm parchment (#E8D8B8) drop-shadowed status line
+            // 2. Single crisp warm parchment (#E8D8B8) drop-shadowed status line (22f tall so g/p/y/) descenders never clip)
             if (hasStatus)
             {
-                DrawShadowedText(new Rect(innerX, pillY + 23f, innerW, 17f), _cachedStatusLine, _hudStatusStyle, _hudStatusShadowStyle);
+                DrawShadowedText(new Rect(innerX, pillY + 22f, innerW, 22f), _cachedStatusLine, _hudStatusStyle, _hudStatusShadowStyle);
             }
 
-            // 3. Integrated compact 1-line objective/toast strip (strictly inside <= 64px top pill)
+            // 3. Compact inline emerald/gold Flagship Hull Integrity bar cleanly inside RagnarokArmada top pill
+            if (showArmadaHullBar)
+            {
+                ShipZoneState flagship = DrakkarShipEngine.RedShipState;
+                float hullFrac = (flagship != null && flagship.HullMaxHp > 0.01f)
+                    ? Mathf.Clamp01(flagship.HullHp / flagship.HullMaxHp)
+                    : Mathf.Clamp01(ArmadaFlagshipHullPct);
+
+                float barW = Mathf.Min(innerW - 12f, 360f);
+                float barX = pillX + ((pillW - barW) * 0.5f);
+                float barY = hasActiveToast ? (pillY + 43f) : (pillY + 45f);
+                float barH = hasActiveToast ? 7f : 8f;
+                DrawArmadaFlagshipHullBar(new Rect(barX, barY, barW, barH), hullFrac);
+            }
+
+            // 4. Integrated compact 1-line objective/toast strip (strictly inside <= 64px top pill)
             if (hasActiveToast)
             {
-                float stripY = pillY + 40f;
-                float stripH = Mathf.Max(14f, pillH - 42f);
+                float stripY = showArmadaHullBar ? (pillY + 51f) : (pillY + 44f);
+                float stripH = Mathf.Max(12f, pillH - (stripY - pillY) - 2f);
                 GUI.Label(new Rect(innerX, stripY, innerW, stripH), ToastContent, _hudObjectiveStyle);
             }
 
@@ -838,6 +874,63 @@ namespace ValheimFlood.UI
                 GUI.DrawTexture(rect, _topPillBgTex);
             }
 
+            if (_topPillHighlightTex != null && rect.width > 4f && rect.height > 4f)
+            {
+                GUI.DrawTexture(new Rect(rect.x + 1f, rect.y + 1f, rect.width - 2f, 1f), _topPillHighlightTex);
+            }
+
+            if (_topPillInnerShadeTex != null && rect.width > 4f && rect.height > 4f)
+            {
+                GUI.DrawTexture(new Rect(rect.x + 1f, rect.y + rect.height - 2f, rect.width - 2f, 1f), _topPillInnerShadeTex);
+            }
+
+            if (_topPillBorderTex != null)
+            {
+                GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 1f), _topPillBorderTex);
+                GUI.DrawTexture(new Rect(rect.x, rect.y + rect.height - 1f, rect.width, 1f), _topPillBorderTex);
+                GUI.DrawTexture(new Rect(rect.x, rect.y, 1f, rect.height), _topPillBorderTex);
+                GUI.DrawTexture(new Rect(rect.x + rect.width - 1f, rect.y, 1f, rect.height), _topPillBorderTex);
+            }
+        }
+
+        private static void DrawArmadaFlagshipHullBar(Rect rect, float hullFrac)
+        {
+            if (_hullBarBgTex == null)
+            {
+                return;
+            }
+
+            // Recessed charred-oak hull slot
+            GUI.DrawTexture(rect, _hullBarBgTex);
+
+            float clamped = Mathf.Clamp01(hullFrac);
+            if (clamped > 0.001f)
+            {
+                float innerW = Mathf.Max(0f, (rect.width - 2f) * clamped);
+                Texture2D fillTex = clamped >= 0.50f
+                    ? _hullBarEmeraldTex
+                    : (clamped >= 0.25f ? _hullBarGoldTex : _hullBarCrimsonTex);
+
+                if (fillTex != null && innerW > 0.5f)
+                {
+                    Rect fillRect = new Rect(rect.x + 1f, rect.y + 1f, innerW, rect.height - 2f);
+                    GUI.DrawTexture(fillRect, fillTex);
+
+                    // Subtle golden-emerald top glint along the filled integrity bar
+                    if (_topPillHighlightTex != null)
+                    {
+                        GUI.DrawTexture(new Rect(fillRect.x, fillRect.y, fillRect.width, 1.5f), _topPillHighlightTex);
+                    }
+
+                    // Crisp gold cap pip at the leading edge of the integrity bar
+                    if (_goldTrimTex != null && innerW >= 3f)
+                    {
+                        GUI.DrawTexture(new Rect(fillRect.x + fillRect.width - 2f, fillRect.y, 2f, fillRect.height), _goldTrimTex);
+                    }
+                }
+            }
+
+            // Crisp 1px hammered-bronze border framing the hull bar
             if (_topPillBorderTex != null)
             {
                 GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 1f), _topPillBorderTex);
@@ -1448,8 +1541,8 @@ namespace ValheimFlood.UI
 
             EnsureNauticalRadarOverlays(smallMap);
 
-            // Soften flat pitch-black radar disc into translucent nautical fjord-slate over the warm backdrop
-            Color targetColor = new Color(1.0f, 0.98f, 0.94f, 0.80f);
+            // Keep the floating circular Norse nautical compass medallion vibrant & crisp
+            Color targetColor = new Color(1.0f, 1.0f, 1.0f, 0.96f);
             if (smallMap.color != targetColor)
             {
                 smallMap.color = targetColor;
@@ -1554,9 +1647,8 @@ namespace ValheimFlood.UI
             };
 
             var pixels = new Color32[size * size];
-            Color32 warmDarkOak = new Color32(36, 25, 17, 210);
-            Color32 fjordSlateCenter = new Color32(44, 74, 92, 224);
-            Color32 fjordSlateEdge = new Color32(28, 48, 62, 224);
+            Color32 transparent = new Color32(0, 0, 0, 0);
+            Color32 fjordBacking = new Color32(8, 20, 28, 180);
 
             for (int y = 0; y < size; y++)
             {
@@ -1565,14 +1657,18 @@ namespace ValheimFlood.UI
                 {
                     float dx = x - center;
                     float dist = Mathf.Sqrt((dx * dx) + (dy * dy));
-                    if (dist > 62.5f)
+                    if (dist > 63.6f)
                     {
-                        pixels[(y * size) + x] = warmDarkOak;
+                        pixels[(y * size) + x] = transparent;
+                    }
+                    else if (dist > 60.5f)
+                    {
+                        float shadowT = Mathf.Clamp01((63.6f - dist) / 3.1f);
+                        pixels[(y * size) + x] = new Color32(6, 10, 14, (byte)Mathf.RoundToInt(shadowT * shadowT * 165f));
                     }
                     else
                     {
-                        float t = Mathf.Clamp01(dist / 62.5f);
-                        pixels[(y * size) + x] = Color32.Lerp(fjordSlateCenter, fjordSlateEdge, t);
+                        pixels[(y * size) + x] = fjordBacking;
                     }
                 }
             }
@@ -1594,13 +1690,10 @@ namespace ValheimFlood.UI
                 wrapMode = TextureWrapMode.Clamp
             };
 
+            // Purely circular subtle curved-glass specular highlight with 100% transparent corners
+            // so ZERO square frame ever obscures FloodTacticalRadar's floating circular compass medallion.
             var pixels = new Color32[size * size];
-            Color32 fjordSlateGlassTint = new Color32(42, 74, 94, 44);
-            Color32 bronzeOuter = new Color32(174, 134, 70, 232);
-            Color32 bronzeInner = new Color32(126, 92, 44, 212);
-            Color32 compassTickGold = new Color32(238, 206, 128, 245);
-            Color32 oakCornerTint = new Color32(42, 30, 20, 148);
-            Color32 oakEdgeBronze = new Color32(142, 108, 56, 205);
+            Color32 transparent = new Color32(0, 0, 0, 0);
 
             for (int y = 0; y < size; y++)
             {
@@ -1611,47 +1704,16 @@ namespace ValheimFlood.UI
                     float dist = Mathf.Sqrt((dx * dx) + (dy * dy));
                     int idx = (y * size) + x;
 
-                    bool isOuterSquareBorder = x == 0 || y == 0 || x == size - 1 || y == size - 1;
-                    if (isOuterSquareBorder)
+                    if (dist > 57.5f)
                     {
-                        pixels[idx] = oakEdgeBronze;
-                    }
-                    else if (dist > 62.6f)
-                    {
-                        pixels[idx] = oakCornerTint;
-                    }
-                    else if (dist >= 60.4f)
-                    {
-                        pixels[idx] = bronzeOuter;
-                    }
-                    else if (dist >= 58.6f)
-                    {
-                        pixels[idx] = bronzeInner;
+                        pixels[idx] = transparent;
                     }
                     else
                     {
-                        pixels[idx] = fjordSlateGlassTint;
+                        float sheen = Mathf.Clamp01(((-dx * 0.55f) + (dy * 0.83f)) / 57.5f);
+                        byte alpha = (byte)Mathf.RoundToInt(sheen * sheen * 20f);
+                        pixels[idx] = new Color32(210, 232, 240, alpha);
                     }
-                }
-            }
-
-            // Crisp N / S / E / W bronze-gold compass ticks around the circular bezel
-            for (int i = 0; i < 6; i++)
-            {
-                int northY = 123 - i;
-                int southY = 4 + i;
-                int eastX = 123 - i;
-                int westX = 4 + i;
-                pixels[(northY * size) + 63] = compassTickGold;
-                pixels[(northY * size) + 64] = compassTickGold;
-                if (i < 4)
-                {
-                    pixels[(southY * size) + 63] = compassTickGold;
-                    pixels[(southY * size) + 64] = compassTickGold;
-                    pixels[(63 * size) + eastX] = compassTickGold;
-                    pixels[(64 * size) + eastX] = compassTickGold;
-                    pixels[(63 * size) + westX] = compassTickGold;
-                    pixels[(64 * size) + westX] = compassTickGold;
                 }
             }
 
@@ -1790,14 +1852,20 @@ namespace ValheimFlood.UI
                 return;
             }
 
-            // Norse Dark-Oak Translucent Fill & Hammered-Bronze Trim (Valheim Party Suite visual language)
-            _panelBgTex = MakeTex(new Color(13f / 255f, 9f / 255f, 6f / 255f, 0.97f));
-            _topPillBgTex = MakeTex(new Color(0.11f, 0.08f, 0.055f, 0.88f));
-            _topPillBorderTex = MakeTex(new Color(0.76f, 0.59f, 0.31f, 0.85f));
-            _bannerBgTex = MakeTex(new Color(13f / 255f, 9f / 255f, 6f / 255f, 0.98f));
-            _podiumCardTex = MakeTex(new Color(22f / 255f, 16f / 255f, 11f / 255f, 0.96f));
-            _barBgTex = MakeTex(new Color(13f / 255f, 9f / 255f, 6f / 255f, 0.94f));
-            _barGoldTex = MakeTex(new Color(201f / 255f, 131f / 255f, 26f / 255f, 0.98f));
+            // Linear-corrected Norse Dark Charred-Oak Fill & Hammered-Bronze Trim (Valheim Party Suite visual language)
+            _panelBgTex = MakeTex(new Color(0.026f, 0.018f, 0.012f, 0.96f));
+            _topPillBgTex = MakeTex(new Color(0.032f, 0.022f, 0.014f, 0.90f));
+            _topPillBorderTex = MakeTex(new Color(0.68f, 0.48f, 0.20f, 0.92f));
+            _topPillHighlightTex = MakeTex(new Color(0.95f, 0.78f, 0.44f, 0.28f));
+            _topPillInnerShadeTex = MakeTex(new Color(0.008f, 0.005f, 0.003f, 0.48f));
+            _bannerBgTex = MakeTex(new Color(0.026f, 0.018f, 0.012f, 0.96f));
+            _podiumCardTex = MakeTex(new Color(0.048f, 0.034f, 0.022f, 0.95f));
+            _barBgTex = MakeTex(new Color(0.018f, 0.012f, 0.008f, 0.94f));
+            _barGoldTex = MakeTex(new Color(0.76f, 0.46f, 0.10f, 0.98f));
+            _hullBarBgTex = MakeTex(new Color(0.014f, 0.010f, 0.008f, 0.92f));
+            _hullBarEmeraldTex = MakeTex(new Color(0.14f, 0.62f, 0.28f, 0.98f));
+            _hullBarGoldTex = MakeTex(new Color(0.84f, 0.56f, 0.14f, 0.98f));
+            _hullBarCrimsonTex = MakeTex(new Color(0.76f, 0.16f, 0.12f, 0.98f));
             _goldTrimTex = MakeTex(new Color(255f / 255f, 224f / 255f, 130f / 255f, 0.98f));
             _vignetteTex = MakeTex(Color.white);
 
@@ -1849,6 +1917,7 @@ namespace ValheimFlood.UI
                 fontStyle = FontStyle.Bold,
                 alignment = TextAnchor.MiddleCenter,
                 richText = false,
+                padding = new RectOffset(0, 0, 0, 3),
                 normal = { textColor = parchmentStatusColor }
             };
 
