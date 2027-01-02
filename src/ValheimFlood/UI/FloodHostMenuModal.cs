@@ -831,7 +831,7 @@ namespace ValheimFlood.UI
             {
                 GUILayout.BeginHorizontal(_mutexActiveStyle, OptNone);
                 GUILayout.Label(
-                    $"<color=#C8F5B0><b>ACTIVE MATCH:</b> {FloodStateMachine.CurrentMode}  |  Phase: {FloodStateMachine.CurrentPhase}  |  Round {FloodStateMachine.CurrentRound}/{Math.Max(1, FloodStateMachine.MaxRounds)}  |  Arena: {FloodStateMachine.ActiveArenaOrShipLabel}</color>",
+                    $"<color=#C8F5B0><b>ACTIVE MATCH:</b> {FloodHudOverlay.FormatModeDisplayName(FloodStateMachine.CurrentMode)}  |  Phase: {FloodHudOverlay.FormatShortPhaseName(FloodStateMachine.CurrentPhase)}  |  Round {FloodStateMachine.CurrentRound}/{Math.Max(1, FloodStateMachine.MaxRounds)}  |  Arena: {FloodStateMachine.ActiveArenaOrShipLabel}</color>",
                     _bodyStyle,
                     OptNone);
                 GUILayout.EndHorizontal();

@@ -208,7 +208,7 @@ namespace ValheimFlood.UI
             FloodIconAtlas.DrawIcon(modeIconRect, FloodIconAtlas.GetModeKey(FloodStateMachine.CurrentMode));
             GUILayout.Space(4f);
             GUILayout.Label(
-                $"<color=#EADBC0>Mode: <b>{FloodStateMachine.CurrentMode}</b>  |  Phase: <b>{FloodStateMachine.CurrentPhase}</b></color>",
+                $"<color=#EADBC0>Mode: <b>{FloodHudOverlay.FormatModeDisplayName(FloodStateMachine.CurrentMode)}</b>  |  Phase: <b>{FloodHudOverlay.FormatShortPhaseName(FloodStateMachine.CurrentPhase)}</b></color>",
                 _subStyle,
                 OptNone);
             GUILayout.EndHorizontal();

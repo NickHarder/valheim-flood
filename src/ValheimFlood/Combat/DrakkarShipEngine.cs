@@ -7,6 +7,8 @@ using ValheimFlood.Arena;
 using ValheimFlood.Audio;
 using ValheimFlood.Config;
 using ValheimFlood.Core;
+using ValheimFlood.Match;
+using ValheimFlood.UI;
 
 namespace ValheimFlood.Combat
 {
@@ -81,6 +83,7 @@ namespace ValheimFlood.Combat
         private const float CatapultRecoilDurationSec = 0.55f;
         private const float CatapultRecoilDistanceMeters = 0.55f;
         private const float CatapultMuzzleHopDegrees = 4.0f;
+        private static readonly int WetStatusHash = "Wet".GetStableHashCode();
         public const string GunwaleShieldsObjectName = "ValheimFlood_GunwaleShields";
 
         private static readonly Vector3 YardarmLocalOffset = new Vector3(0f, 6.8f, 0f);
@@ -164,6 +167,7 @@ namespace ValheimFlood.Combat
             public Quaternion LocalRotation;
             public RaftStructuralGraph Graph;
             public bool CollisionIgnored;
+            public Renderer[] CachedRenderers;
         }
 
         private sealed class ClientCachedMount
@@ -194,6 +198,8 @@ namespace ValheimFlood.Combat
         private static readonly List<MountedDeckPiece> MountedDeckPieces = new List<MountedDeckPiece>(24);
         private static readonly List<AnchoredCustomRaftPiece> AnchoredCustomRaftPieces = new List<AnchoredCustomRaftPiece>(128);
         private static readonly List<ClientCachedMount> ClientCachedMounts = new List<ClientCachedMount>(16);
+        private static readonly HashSet<int> SuppressedWardShieldIds = new HashSet<int>();
+        private static readonly HashSet<int> _superstructureInitializedShipIds = new HashSet<int>();
 
         private static readonly Ship[] TeamShips = new Ship[MaxTeams + 1];
         private static readonly ShipZoneState[] TeamShipStates = new ShipZoneState[MaxTeams + 1];
@@ -206,6 +212,8 @@ namespace ValheimFlood.Combat
         private static Ship _blueShip;
         private static GameObject _redYardarmAnchor;
         private static GameObject _blueYardarmAnchor;
+        private static GrapplingPoint _redYardarmGrapplePoint;
+        private static GrapplingPoint _blueYardarmGrapplePoint;
         private static Vector3 _oceanCenter;
         private static Vector3 _syncedRedDeckSpawn;
         private static Vector3 _syncedBlueDeckSpawn;
@@ -222,6 +230,7 @@ namespace ValheimFlood.Combat
         private static Vector3 _winchHitWorldPos;
         private static GameObject _winchLineObject;
         private static LineRenderer _winchLineRenderer;
+        private static Material _winchLineMaterial;
 
         // Track 4: Maelstrom Whirlpool state & client zero-ZDO VFX
         private static float _activeMaelstromRadius = 55f;
@@ -230,6 +239,7 @@ namespace ValheimFlood.Combat
         private static int _maelstromSplashIndex;
         private static GameObject _maelstromVortexRoot;
         private static VortexParticles _maelstromVortexComponent;
+        private static Material _maelstromParticleMaterial;
 
         // Client mount discovery & per-frame guard
         private static float _nextClientMountScanTime;
@@ -384,11 +394,45 @@ namespace ValheimFlood.Combat
                 return false;
             }
 
+            if (IsBarrelPontoonPiece(pieceGo))
+            {
+                return false;
+            }
+
             string clean = FloodCatalog.CleanPrefabName(pieceGo.name);
-            return string.Equals(clean, "wood_floor", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(clean, "wood_logwall", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(clean, "wood_beam", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(clean, "wood_wall", StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(clean))
+            {
+                return false;
+            }
+
+            return clean.StartsWith("wood_", StringComparison.OrdinalIgnoreCase) ||
+                   clean.StartsWith("piece_", StringComparison.OrdinalIgnoreCase) ||
+                   clean.StartsWith("darkwood_", StringComparison.OrdinalIgnoreCase) ||
+                   clean.StartsWith("stone_", StringComparison.OrdinalIgnoreCase) ||
+                   clean.StartsWith("blackmarble_", StringComparison.OrdinalIgnoreCase) ||
+                   clean.StartsWith("raft", StringComparison.OrdinalIgnoreCase) ||
+                   clean.IndexOf("floor", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   clean.IndexOf("beam", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   clean.IndexOf("wall", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   clean.IndexOf("pole", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   clean.IndexOf("stair", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsInsideFloodVisualHierarchy(Transform target, Transform stopRoot)
+        {
+            Transform current = target;
+            while (current != null && current != stopRoot)
+            {
+                if (!string.IsNullOrEmpty(current.name) &&
+                    current.name.StartsWith("ValheimFlood_", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                current = current.parent;
+            }
+
+            return false;
         }
 
         private static bool IsBarrelPontoonPiece(GameObject pieceGo)
@@ -416,41 +460,200 @@ namespace ValheimFlood.Combat
 
             if (IsBarrelPontoonPiece(pieceGo))
             {
-                if (IsValidTeam(teamId))
+                bool toggledBarrelRaft = false;
+                if (IsValidTeam(teamId) && !TeamHasBarrelRaft[teamId])
                 {
                     TeamHasBarrelRaft[teamId] = true;
+                    toggledBarrelRaft = true;
                 }
 
                 FloodCustomModelBuilder.EnsureBarrelPontoonVisualOnPiece(pieceGo);
-                EnsureCustomRaftBargeVisuals(ship, teamId);
+                if (toggledBarrelRaft || !_superstructureInitializedShipIds.Contains(ship.GetInstanceID()))
+                {
+                    InvalidateShipSuperstructureCache(ship);
+                    EnsureCustomRaftBargeVisuals(ship, teamId);
+                    _superstructureInitializedShipIds.Add(ship.GetInstanceID());
+                }
+
                 return;
             }
 
             // When corewood_barge / Dragon-Prow Log-Raft mounts flood_viking_barge_hull + flood_viking_square_sail,
-            // suppress raw starter wood plank renderers (keeping colliders/WearNTear intact!) so zero sideways
-            // diagonal floor tiles poke through the sculpted hull.
+            // suppress ALL renderers & particles on anchored custom raft pieces (wood_*, piece_*, stair, pole,
+            // raft marker, etc.) while keeping colliders/WearNTear intact so zero stray planks or quads poke out.
             bool hasBargeHull = ship.transform.Find(FloodCustomModelBuilder.VikingBargeHullObjectName) != null;
             if (hasBargeHull && IsStarterRawWoodPlankPiece(pieceGo))
             {
+                Transform pieceRoot = pieceGo.transform;
                 Renderer[] renderers = pieceGo.GetComponentsInChildren<Renderer>(true);
                 if (renderers != null)
                 {
                     for (int i = 0; i < renderers.Length; i++)
                     {
                         Renderer r = renderers[i];
-                        if (r != null && r.gameObject != null &&
-                            !r.gameObject.name.StartsWith("ValheimFlood_", StringComparison.Ordinal))
+                        if (r != null && r.enabled && !IsInsideFloodVisualHierarchy(r.transform, pieceRoot))
                         {
                             r.enabled = false;
+                        }
+                    }
+                }
+
+                ParticleSystem[] particles = pieceGo.GetComponentsInChildren<ParticleSystem>(true);
+                if (particles != null)
+                {
+                    for (int i = 0; i < particles.Length; i++)
+                    {
+                        ParticleSystem ps = particles[i];
+                        if (ps != null && !IsInsideFloodVisualHierarchy(ps.transform, pieceRoot))
+                        {
+                            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
                         }
                     }
                 }
             }
         }
 
+        internal static void InvalidateShipSuperstructureCache(Ship ship)
+        {
+            if (ship != null)
+            {
+                _superstructureInitializedShipIds.Remove(ship.GetInstanceID());
+            }
+        }
+
+        internal static void DisposeSharedAssets()
+        {
+            DestroyWinchLineVisual();
+            DestroyMaelstromVortexVisual();
+            _superstructureInitializedShipIds.Clear();
+
+            if (_maelstromParticleMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_maelstromParticleMaterial);
+                _maelstromParticleMaterial = null;
+            }
+
+            if (_winchLineMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_winchLineMaterial);
+                _winchLineMaterial = null;
+            }
+        }
+
+        /// <summary>
+        /// Returns true when the local Viking is safely standing on a seaworthy ship deck,
+        /// steering/attached to a ship helm, or inside a ship volume (and not swimming).
+        /// Prevents false-positive freezing-water vignette borders &amp; banners aboard seaworthy ships.
+        /// </summary>
+        public static bool IsPlayerAboardSeaworthyShip(Player player)
+        {
+            if (player == null)
+            {
+                return false;
+            }
+
+            if (player.GetStandingOnShip() != null ||
+                player.GetControlledShip() != null ||
+                player.IsAttachedToShip() ||
+                player.InNumShipVolumes > 0)
+            {
+                return true;
+            }
+
+            if ((IsCoastalSailingActive || IsDrakkarMatchActive) && !player.IsSwimming())
+            {
+                Vector3 playerPos = player.transform.position;
+                for (int t = 1; t <= MaxTeams; t++)
+                {
+                    Ship ship = TeamShips[t];
+                    ShipZoneState state = TeamShipStates[t];
+                    if (ship == null || (state != null && state.IsSunk))
+                    {
+                        continue;
+                    }
+
+                    Vector3 local = ship.transform.InverseTransformPoint(playerPos);
+                    if (local.y >= -0.35f && local.y <= 5.5f &&
+                        Mathf.Abs(local.x) <= 4.2f &&
+                        Mathf.Abs(local.z) <= 9.5f)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Returns true when the given Viking is cleanly aboard a seaworthy Drakkar/Warship deck
+        /// (and NOT swimming) during a RagnarokArmada or DrakkarWars Lobby / Wave 1 start window,
+        /// preventing transient waterline boot dips from triggering spurious "You are wet" HUD spam.
+        /// </summary>
+        public static bool ShouldKeepDryDrakkarDeck(Player player)
+        {
+            if (player == null || player.IsDead() || player.IsSwimming())
+            {
+                return false;
+            }
+
+            if (!FloodStateMachine.IsMatchActive && !IsDrakkarMatchActive)
+            {
+                return false;
+            }
+
+            FloodGameMode mode = FloodStateMachine.IsMatchActive
+                ? FloodStateMachine.CurrentMode
+                : FloodDamageFirewall.ActiveMode;
+            if (mode != FloodGameMode.RagnarokArmada && mode != FloodGameMode.DrakkarWars)
+            {
+                return false;
+            }
+
+            FloodPhase phase = FloodStateMachine.CurrentPhase;
+            bool isDryDeckWindow =
+                phase == FloodPhase.Lobby ||
+                (mode == FloodGameMode.RagnarokArmada &&
+                 phase == FloodPhase.Fight &&
+                 FloodHudOverlay.ArmadaWaveNumber <= 1);
+            if (!isDryDeckWindow)
+            {
+                return false;
+            }
+
+            return IsPlayerAboardSeaworthyShip(player);
+        }
+
+        /// <summary>
+        /// Quietly removes <c>SE_Wet</c> when the local player is cleanly aboard a seaworthy
+        /// Drakkar flagship deck (not swimming) during Lobby / Wave 1 start.
+        /// </summary>
+        public static bool TryClearSpuriousDeckWetStatus(Player player)
+        {
+            if (!ShouldKeepDryDrakkarDeck(player))
+            {
+                return false;
+            }
+
+            SEMan seman = player.GetSEMan();
+            if (seman == null || !seman.HaveStatusEffect(WetStatusHash))
+            {
+                return false;
+            }
+
+            seman.RemoveStatusEffect(WetStatusHash, quiet: true);
+            return true;
+        }
+
         private static void EnsureShipVisualSuperstructure(Ship ship, int teamId)
         {
             if (GUIManager.IsHeadless() || ship == null)
+            {
+                return;
+            }
+
+            int shipId = ship.GetInstanceID();
+            if (_superstructureInitializedShipIds.Contains(shipId))
             {
                 return;
             }
@@ -464,6 +667,8 @@ namespace ValheimFlood.Combat
             {
                 EnsureGunwaleShieldsMountedOnShip(ship, shipClass);
             }
+
+            _superstructureInitializedShipIds.Add(shipId);
         }
 
         private static void HideVanillaTurretVisualsForBallista(GameObject turretRoot)
@@ -500,10 +705,112 @@ namespace ValheimFlood.Combat
             }
         }
 
+        private static bool IsSuppressedFloodWardShield(ShieldGenerator shield)
+        {
+            if (shield == null)
+            {
+                return false;
+            }
+
+            if (SuppressedWardShieldIds.Contains(shield.GetInstanceID()))
+            {
+                return true;
+            }
+
+            if ((IsCoastalSailingActive || IsDrakkarMatchActive) &&
+                shield.m_nview != null &&
+                shield.m_nview.IsValid())
+            {
+                ZDO zdo = shield.m_nview.GetZDO();
+                if (zdo != null &&
+                    (zdo.GetInt(FloodZdoKeys.ShipTeam, 0) != 0 || zdo.GetBool(FloodZdoKeys.RoundPiece, false)))
+                {
+                    SuppressedWardShieldIds.Add(shield.GetInstanceID());
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void SuppressVanillaShieldGeneratorComponents(ShieldGenerator sg)
+        {
+            if (sg == null)
+            {
+                return;
+            }
+
+            SuppressedWardShieldIds.Add(sg.GetInstanceID());
+
+            if (ShieldGenerator.m_shieldDomeEffect != null)
+            {
+                ShieldGenerator.m_shieldDomeEffect.RemoveShield(sg);
+            }
+
+            if (sg.m_shieldDome != null && sg.m_shieldDome.activeSelf)
+            {
+                sg.m_shieldDome.SetActive(false);
+            }
+
+            if (sg.m_enabledObject != null && sg.m_enabledObject.activeSelf)
+            {
+                sg.m_enabledObject.SetActive(false);
+            }
+
+            if (sg.m_disabledObject != null && sg.m_disabledObject.activeSelf)
+            {
+                sg.m_disabledObject.SetActive(false);
+            }
+
+            if (sg.m_attackObject != null && sg.m_attackObject.activeSelf)
+            {
+                sg.m_attackObject.SetActive(false);
+            }
+
+            if (sg.m_energyParticles != null)
+            {
+                for (int i = 0; i < sg.m_energyParticles.Length; i++)
+                {
+                    if (sg.m_energyParticles[i] != null)
+                    {
+                        sg.m_energyParticles[i].Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                    }
+                }
+            }
+
+            if (sg.m_energyParticlesFlare != null)
+            {
+                sg.m_energyParticlesFlare.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            }
+
+            if (sg.m_coloredLights != null)
+            {
+                for (int i = 0; i < sg.m_coloredLights.Length; i++)
+                {
+                    if (sg.m_coloredLights[i] != null)
+                    {
+                        sg.m_coloredLights[i].enabled = false;
+                    }
+                }
+            }
+
+            if (sg.m_meshRenderers != null)
+            {
+                for (int i = 0; i < sg.m_meshRenderers.Length; i++)
+                {
+                    if (sg.m_meshRenderers[i] != null)
+                    {
+                        sg.m_meshRenderers[i].enabled = false;
+                    }
+                }
+            }
+        }
+
         /// <summary>
-        /// Banishes the 4m Ashlands bone-tendril <c>piece_shieldgenerator</c> tower visuals and its
-        /// <c>"[E] Add bones"</c> switch prompt while preserving the underlying <see cref="ShieldGenerator"/>
-        /// gameplay projectile barrier component intact.
+        /// Banishes the 4m Ashlands bone-tendril <c>piece_shieldgenerator</c> tower visuals, its
+        /// <c>m_shieldDome</c> / <c>ShieldDomeImageEffect</c> neon-cyan water-intersection ribbon,
+        /// and its <c>"[E] Add bones"</c> switch prompt while preserving the underlying
+        /// <see cref="ShieldGenerator"/> gameplay projectile barrier component intact.
         /// </summary>
         private static void HideVanillaShieldGeneratorVisualsForWard(GameObject wardRoot)
         {
@@ -512,14 +819,45 @@ namespace ValheimFlood.Combat
                 return;
             }
 
+            Transform rootTr = wardRoot.transform;
+
+            ShieldGenerator[] generators = wardRoot.GetComponentsInChildren<ShieldGenerator>(true);
+            if (generators != null)
+            {
+                for (int i = 0; i < generators.Length; i++)
+                {
+                    SuppressVanillaShieldGeneratorComponents(generators[i]);
+                }
+            }
+
+            // Explicitly deactivate any ShieldDome* child objects so their ground/water intersection rim never renders.
+            Transform[] allChildren = wardRoot.GetComponentsInChildren<Transform>(true);
+            if (allChildren != null)
+            {
+                for (int i = 0; i < allChildren.Length; i++)
+                {
+                    Transform child = allChildren[i];
+                    if (child == null || child == rootTr || IsInsideFloodVisualHierarchy(child, rootTr))
+                    {
+                        continue;
+                    }
+
+                    if (!string.IsNullOrEmpty(child.name) &&
+                        child.name.IndexOf("ShieldDome", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        child.gameObject.SetActive(false);
+                    }
+                }
+            }
+
+            // Disable EVERY Renderer subtype (MeshRenderer, SkinnedMeshRenderer, LineRenderer, TrailRenderer, ParticleSystemRenderer).
             Renderer[] renderers = wardRoot.GetComponentsInChildren<Renderer>(true);
             if (renderers != null)
             {
                 for (int i = 0; i < renderers.Length; i++)
                 {
                     Renderer r = renderers[i];
-                    if (r != null && r.gameObject != null &&
-                        !r.gameObject.name.StartsWith("ValheimFlood_", StringComparison.Ordinal))
+                    if (r != null && !IsInsideFloodVisualHierarchy(r.transform, rootTr))
                     {
                         r.enabled = false;
                     }
@@ -532,7 +870,7 @@ namespace ValheimFlood.Combat
                 for (int i = 0; i < particles.Length; i++)
                 {
                     ParticleSystem ps = particles[i];
-                    if (ps != null && !ps.gameObject.name.StartsWith("ValheimFlood_", StringComparison.Ordinal))
+                    if (ps != null && !IsInsideFloodVisualHierarchy(ps.transform, rootTr))
                     {
                         ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
                     }
@@ -545,7 +883,7 @@ namespace ValheimFlood.Combat
                 for (int i = 0; i < lights.Length; i++)
                 {
                     Light l = lights[i];
-                    if (l != null && !l.gameObject.name.StartsWith("ValheimFlood_", StringComparison.Ordinal))
+                    if (l != null && !IsInsideFloodVisualHierarchy(l.transform, rootTr))
                     {
                         l.enabled = false;
                     }
@@ -580,6 +918,10 @@ namespace ValheimFlood.Combat
             }
         }
 
+        private static readonly float[] LongshipGunwaleShieldZ = { -4.2f, -2.5f, -0.8f, 0.9f, 2.6f, 4.2f };
+        private static readonly float[] LongshipGunwaleShieldXMag = { 1.88f, 2.26f, 2.44f, 2.44f, 2.24f, 1.88f };
+        private static readonly float[] LongshipGunwaleShieldYawDeg = { 14f, 7f, 2f, -2f, -7f, -14f };
+
         private static void EnsureGunwaleShieldsMountedOnShip(Ship ship, FloodShipClass shipClass)
         {
             if (GUIManager.IsHeadless() || ship == null)
@@ -612,22 +954,52 @@ namespace ValheimFlood.Combat
             container.transform.localRotation = Quaternion.identity;
             container.transform.localScale = Vector3.one;
 
+            // Round 5: +15% larger War Longship shields (0.92 * 1.15 = 1.058), seated -0.08m lower (0.32 -> 0.24)
+            // flush against the outer strakes across 6 evenly spaced Z stations tracing the bow/stern hull taper.
+            const float LongshipExteriorOffsetY = 0.24f;
+            float shieldScale = shipClass == FloodShipClass.Longship ? (0.92f * 1.15f) : 0.85f;
+            int perSide = placements.Length / 2;
+
             for (int i = 0; i < placements.Length; i++)
             {
                 ExteriorGunwaleShieldPlacement p = placements[i];
 
+                float localX = p.LocalX;
+                float localY = p.LocalY;
+                float localZ = p.LocalZ;
+                float hullTaperYawDeg = 0f;
+                if (shipClass == FloodShipClass.Longship)
+                {
+                    int slot = perSide > 0 ? (i % perSide) : 0;
+                    if (slot < LongshipGunwaleShieldZ.Length)
+                    {
+                        localZ = LongshipGunwaleShieldZ[slot];
+                        localX = (p.IsStarboard ? 1f : -1f) * LongshipGunwaleShieldXMag[slot];
+                        hullTaperYawDeg = p.IsStarboard
+                            ? LongshipGunwaleShieldYawDeg[slot]
+                            : -LongshipGunwaleShieldYawDeg[slot];
+                    }
+
+                    localY += LongshipExteriorOffsetY;
+                }
+
                 // flood_painted_gunwale_shield faces strictly +X outward / +Y up.
-                // Compose subtle per-shield local-X roll (0/90/180/270 deg) so painted Norse pinwheel heraldry alternates.
+                // Compose hull-taper yaw and subtle per-shield local-X roll (0/90/180/270 deg) so painted Norse pinwheel heraldry alternates.
                 Quaternion baseFacing = p.IsStarboard
-                    ? Quaternion.Euler(0f, 0f, -10f)
-                    : Quaternion.Euler(0f, 180f, 10f);
+                    ? Quaternion.Euler(0f, hullTaperYawDeg, -8f)
+                    : Quaternion.Euler(0f, 180f + hullTaperYawDeg, 8f);
                 Quaternion shieldRot = baseFacing * Quaternion.Euler(p.RollDeg, 0f, 0f);
 
-                FloodCustomModelBuilder.CreatePaintedGunwaleShieldInstance(
+                GameObject shieldGo = FloodCustomModelBuilder.CreatePaintedGunwaleShieldInstance(
                     container.transform,
-                    new Vector3(p.LocalX, p.LocalY, p.LocalZ),
+                    new Vector3(localX, localY, localZ),
                     shieldRot,
                     $"GunwaleShield_{(p.IsStarboard ? "S" : "P")}_{i + 1}");
+
+                if (shieldGo != null)
+                {
+                    shieldGo.transform.localScale = Vector3.one * shieldScale;
+                }
             }
         }
 
@@ -787,7 +1159,7 @@ namespace ValheimFlood.Combat
                 case FloodShipClass.Longship:
                     return new Vector3(0f, 2.15f, -2.0f);
                 default:
-                    return new Vector3(0f, 3.15f, -3.2f);
+                    return new Vector3(0f, 3.35f, -3.2f);
             }
         }
 
@@ -950,6 +1322,8 @@ namespace ValheimFlood.Combat
             Ship existingShip = GetShipForTeam(teamId);
             if (existingShip != null)
             {
+                InvalidateShipSuperstructureCache(existingShip);
+                FloodCustomModelBuilder.InvalidateHiddenRaftChassisCache(existingShip);
                 DestroyNetworkedObject(existingShip.gameObject, existingShip.m_nview);
                 SetShipForTeam(teamId, null);
             }
@@ -973,6 +1347,7 @@ namespace ValheimFlood.Combat
 
             if (!GUIManager.IsHeadless())
             {
+                InvalidateShipSuperstructureCache(newShip);
                 EnsureShipVisualSuperstructure(newShip, teamId);
             }
 
@@ -1394,11 +1769,17 @@ namespace ValheimFlood.Combat
                 }
             }
 
+            bool barrelRaftChanged = TeamHasBarrelRaft[teamId] != hasBarrelPontoons;
             TeamHasBarrelRaft[teamId] = hasBarrelPontoons;
 
             if (!GUIManager.IsHeadless())
             {
-                EnsureCustomRaftBargeVisuals(teamShip, teamId);
+                if (barrelRaftChanged || !_superstructureInitializedShipIds.Contains(teamShip.GetInstanceID()))
+                {
+                    InvalidateShipSuperstructureCache(teamShip);
+                    EnsureCustomRaftBargeVisuals(teamShip, teamId);
+                    _superstructureInitializedShipIds.Add(teamShip.GetInstanceID());
+                }
             }
 
             if (!IsDrakkarMatchActive)
@@ -2124,6 +2505,8 @@ namespace ValheimFlood.Combat
 
             _lastClientVisualFrame = frame;
 
+            TryClearSpuriousDeckWetStatus(Player.m_localPlayer);
+
             bool isServer = ZNet.instance != null && ZNet.instance.IsServer();
             if (!isServer && _winchActive && dt > 0f)
             {
@@ -2390,18 +2773,23 @@ namespace ValheimFlood.Combat
             MountedDeckPieces.Clear();
             AnchoredCustomRaftPieces.Clear();
             ClientCachedMounts.Clear();
+            SuppressedWardShieldIds.Clear();
+            _superstructureInitializedShipIds.Clear();
+            FloodCustomModelBuilder.ClearHiddenRaftChassisCache();
 
             if (_redYardarmAnchor != null)
             {
                 UnityEngine.Object.Destroy(_redYardarmAnchor);
                 _redYardarmAnchor = null;
             }
+            _redYardarmGrapplePoint = null;
 
             if (_blueYardarmAnchor != null)
             {
                 UnityEngine.Object.Destroy(_blueYardarmAnchor);
                 _blueYardarmAnchor = null;
             }
+            _blueYardarmGrapplePoint = null;
 
             for (int t = 1; t <= MaxTeams; t++)
             {
@@ -2416,13 +2804,13 @@ namespace ValheimFlood.Combat
                 TeamAiControls[t] = default;
                 TeamShipClasses[t] = FloodShipClass.Drakkar;
                 TeamHasShipwrightHull[t] = false;
+                TeamHasBarrelRaft[t] = false;
             }
 
             _redShip = null;
             _blueShip = null;
 
-            DestroyWinchLineVisual();
-            DestroyMaelstromVortexVisual();
+            DisposeSharedAssets();
 
             _winchActive = false;
             _winchTeamA = 0;
@@ -2446,23 +2834,26 @@ namespace ValheimFlood.Combat
 
         public static void ResetClientState()
         {
-            DestroyWinchLineVisual();
-            DestroyMaelstromVortexVisual();
+            DisposeSharedAssets();
+            FloodCustomModelBuilder.ClearHiddenRaftChassisCache();
             ClientCachedMounts.Clear();
             MountedDeckPieces.Clear();
             AnchoredCustomRaftPieces.Clear();
+            SuppressedWardShieldIds.Clear();
 
             if (_redYardarmAnchor != null)
             {
                 UnityEngine.Object.Destroy(_redYardarmAnchor);
                 _redYardarmAnchor = null;
             }
+            _redYardarmGrapplePoint = null;
 
             if (_blueYardarmAnchor != null)
             {
                 UnityEngine.Object.Destroy(_blueYardarmAnchor);
                 _blueYardarmAnchor = null;
             }
+            _blueYardarmGrapplePoint = null;
 
             for (int t = 1; t <= MaxTeams; t++)
             {
@@ -2807,6 +3198,94 @@ namespace ValheimFlood.Combat
             }
         }
 
+        // -----------------------------------------------------------------
+        // Harmony Patch 5 & 6 — Suppress vanilla Ashlands ShieldDomeImageEffect
+        // neon-cyan water-intersection ribbon & m_shieldDome for ValheimFlood wards
+        // while keeping ShieldGenerator projectile blocking 100% intact.
+        // -----------------------------------------------------------------
+
+        [HarmonyPatch(
+            typeof(SEMan),
+            nameof(SEMan.AddStatusEffect),
+            new[] { typeof(int), typeof(bool), typeof(int), typeof(float), typeof(short) })]
+        [HarmonyPrefix]
+        private static bool SEMan_AddStatusEffect_Hash_Prefix(
+            SEMan __instance,
+            int nameHash,
+            ref StatusEffect __result)
+        {
+            if (nameHash == WetStatusHash &&
+                __instance != null &&
+                __instance.m_character is Player player &&
+                player == Player.m_localPlayer &&
+                ShouldKeepDryDrakkarDeck(player))
+            {
+                __result = null;
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(
+            typeof(SEMan),
+            nameof(SEMan.AddStatusEffect),
+            new[] { typeof(StatusEffect), typeof(bool), typeof(int), typeof(float), typeof(short) })]
+        [HarmonyPrefix]
+        private static bool SEMan_AddStatusEffect_Object_Prefix(
+            SEMan __instance,
+            StatusEffect statusEffect,
+            ref StatusEffect __result)
+        {
+            if (statusEffect != null &&
+                __instance != null &&
+                __instance.m_character is Player player &&
+                player == Player.m_localPlayer &&
+                (statusEffect.NameHash() == WetStatusHash ||
+                 string.Equals(statusEffect.name, "Wet", StringComparison.OrdinalIgnoreCase)) &&
+                ShouldKeepDryDrakkarDeck(player))
+            {
+                __result = null;
+                return false;
+            }
+
+            return true;
+        }
+
+        [HarmonyPatch(
+            typeof(ShieldDomeImageEffect),
+            nameof(ShieldDomeImageEffect.SetShieldData),
+            new[] { typeof(ShieldGenerator), typeof(Vector3), typeof(float), typeof(float), typeof(float) })]
+        [HarmonyPrefix]
+        private static bool ShieldDomeImageEffect_SetShieldData_Prefix(
+            ShieldDomeImageEffect __instance,
+            ShieldGenerator shield)
+        {
+            if (!IsSuppressedFloodWardShield(shield))
+            {
+                return true;
+            }
+
+            if (__instance != null && shield != null)
+            {
+                __instance.RemoveShield(shield);
+            }
+
+            return false;
+        }
+
+        [HarmonyPatch(typeof(ShieldGenerator), nameof(ShieldGenerator.UpdateShield), new Type[0])]
+        [HarmonyPostfix]
+        private static void ShieldGenerator_UpdateShield_Postfix(ShieldGenerator __instance)
+        {
+            if (GUIManager.IsHeadless() || !IsSuppressedFloodWardShield(__instance))
+            {
+                return;
+            }
+
+            SuppressVanillaShieldGeneratorComponents(__instance);
+        }
+
         private static void ComputeCatapultRecoilPose(
             Transform shipTr,
             Vector3 localPos,
@@ -2974,6 +3453,15 @@ namespace ValheimFlood.Combat
                 deckPiece.RootObject.transform.SetPositionAndRotation(worldPos, worldRot);
             }
 
+            if (AnchoredCustomRaftPieces.Count == 0)
+            {
+                return;
+            }
+
+            bool hasBargeHull = !GUIManager.IsHeadless() &&
+                                ship != null &&
+                                ship.transform.Find(FloodCustomModelBuilder.VikingBargeHullObjectName) != null;
+
             for (int i = 0; i < AnchoredCustomRaftPieces.Count; i++)
             {
                 AnchoredCustomRaftPiece raftPiece = AnchoredCustomRaftPieces[i];
@@ -2985,6 +3473,28 @@ namespace ValheimFlood.Combat
                 if (!raftPiece.CollisionIgnored)
                 {
                     raftPiece.CollisionIgnored = ApplyCollisionIgnoreIfReady(ship, raftPiece.RootObject);
+                }
+
+                if (hasBargeHull && IsStarterRawWoodPlankPiece(raftPiece.RootObject))
+                {
+                    if (raftPiece.CachedRenderers == null)
+                    {
+                        raftPiece.CachedRenderers = raftPiece.RootObject.GetComponentsInChildren<Renderer>(true);
+                    }
+
+                    Renderer[] cached = raftPiece.CachedRenderers;
+                    Transform pieceRoot = raftPiece.RootObject.transform;
+                    if (cached != null)
+                    {
+                        for (int rIdx = 0; rIdx < cached.Length; rIdx++)
+                        {
+                            Renderer r = cached[rIdx];
+                            if (r != null && r.enabled && !IsInsideFloodVisualHierarchy(r.transform, pieceRoot))
+                            {
+                                r.enabled = false;
+                            }
+                        }
+                    }
                 }
 
                 Vector3 worldPos = shipTr.TransformPoint(raftPiece.LocalPosition);
@@ -3313,8 +3823,16 @@ namespace ValheimFlood.Combat
                 if (existing != null)
                 {
                     UnityEngine.Object.Destroy(existing);
-                    if (teamId == RedTeamId) _redYardarmAnchor = null;
-                    else _blueYardarmAnchor = null;
+                    if (teamId == RedTeamId)
+                    {
+                        _redYardarmAnchor = null;
+                        _redYardarmGrapplePoint = null;
+                    }
+                    else
+                    {
+                        _blueYardarmAnchor = null;
+                        _blueYardarmGrapplePoint = null;
+                    }
                 }
 
                 return;
@@ -3326,7 +3844,10 @@ namespace ValheimFlood.Combat
 
             if (existing == null)
             {
-                existing = new GameObject(teamId == RedTeamId ? "ValheimFlood_RedYardarmGrapple" : "ValheimFlood_BlueYardarmGrapple");
+                existing = new GameObject(teamId == RedTeamId ? "ValheimFlood_RedYardarmGrapple" : "ValheimFlood_BlueYardarmGrapple")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
                 existing.transform.SetParent(ship.transform, false);
                 existing.transform.localPosition = YardarmLocalOffset;
                 existing.transform.localRotation = Quaternion.identity;
@@ -3342,18 +3863,31 @@ namespace ValheimFlood.Combat
                 if (teamId == RedTeamId)
                 {
                     _redYardarmAnchor = existing;
+                    _redYardarmGrapplePoint = gp;
                 }
                 else
                 {
                     _blueYardarmAnchor = existing;
+                    _blueYardarmGrapplePoint = gp;
                 }
             }
             else
             {
-                GrapplingPoint gp = existing.GetComponent<GrapplingPoint>();
+                GrapplingPoint gp = teamId == RedTeamId ? _redYardarmGrapplePoint : _blueYardarmGrapplePoint;
+                if (gp == null)
+                {
+                    gp = existing.GetComponent<GrapplingPoint>();
+                    if (teamId == RedTeamId) _redYardarmGrapplePoint = gp;
+                    else _blueYardarmGrapplePoint = gp;
+                }
+
                 if (gp != null)
                 {
-                    gp.m_maxLength = maxLength;
+                    if (!Mathf.Approximately(gp.m_maxLength, maxLength))
+                    {
+                        gp.m_maxLength = maxLength;
+                    }
+
                     gp.m_pullForce = 22f;
                     gp.m_stopOnPoint = false;
                 }
@@ -3500,7 +4034,10 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            _maelstromVortexRoot = new GameObject("ValheimFlood_MaelstromVortex");
+            _maelstromVortexRoot = new GameObject("ValheimFlood_MaelstromVortex")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
             _maelstromVortexRoot.transform.position = new Vector3(_oceanCenter.x, OceanSeaLevelY + 0.25f, _oceanCenter.z);
 
             ParticleSystem ps = _maelstromVortexRoot.AddComponent<ParticleSystem>();
@@ -3525,10 +4062,22 @@ namespace ValheimFlood.Combat
             ParticleSystemRenderer psr = _maelstromVortexRoot.GetComponent<ParticleSystemRenderer>();
             if (psr != null)
             {
-                Shader shader = Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Sprites/Default");
-                if (shader != null)
+                if (_maelstromParticleMaterial == null)
                 {
-                    psr.material = new Material(shader);
+                    Shader shader = Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Sprites/Default");
+                    if (shader != null)
+                    {
+                        _maelstromParticleMaterial = new Material(shader)
+                        {
+                            name = "ValheimFlood_MaelstromParticleMat",
+                            hideFlags = HideFlags.HideAndDontSave
+                        };
+                    }
+                }
+
+                if (_maelstromParticleMaterial != null)
+                {
+                    psr.sharedMaterial = _maelstromParticleMaterial;
                 }
             }
 
@@ -3574,19 +4123,33 @@ namespace ValheimFlood.Combat
         {
             if (_winchLineObject == null)
             {
-                _winchLineObject = new GameObject("ValheimFlood_HarpoonWinchTether");
+                _winchLineObject = new GameObject("ValheimFlood_HarpoonWinchTether")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
                 _winchLineRenderer = _winchLineObject.AddComponent<LineRenderer>();
                 _winchLineRenderer.positionCount = 2;
                 _winchLineRenderer.startWidth = 0.14f;
                 _winchLineRenderer.endWidth = 0.14f;
                 _winchLineRenderer.useWorldSpace = true;
 
-                Shader shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
-                if (shader != null)
+                if (_winchLineMaterial == null)
                 {
-                    Material mat = new Material(shader);
-                    mat.color = new Color(0.88f, 0.76f, 0.48f, 0.95f);
-                    _winchLineRenderer.material = mat;
+                    Shader shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+                    if (shader != null)
+                    {
+                        _winchLineMaterial = new Material(shader)
+                        {
+                            name = "ValheimFlood_WinchLineMat",
+                            hideFlags = HideFlags.HideAndDontSave,
+                            color = new Color(0.88f, 0.76f, 0.48f, 0.95f)
+                        };
+                    }
+                }
+
+                if (_winchLineMaterial != null)
+                {
+                    _winchLineRenderer.sharedMaterial = _winchLineMaterial;
                 }
 
                 _winchLineRenderer.startColor = new Color(0.95f, 0.82f, 0.45f, 1f);
@@ -4313,6 +4876,8 @@ namespace ValheimFlood.Combat
             Ship ship = GetShipForTeam(shipTeamId);
             if (ship != null)
             {
+                InvalidateShipSuperstructureCache(ship);
+                FloodCustomModelBuilder.InvalidateHiddenRaftChassisCache(ship);
                 DestroyNetworkedObject(ship.gameObject, ship.m_nview);
                 SetShipForTeam(shipTeamId, null);
             }

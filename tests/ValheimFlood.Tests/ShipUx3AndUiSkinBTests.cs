@@ -495,9 +495,9 @@ namespace ValheimFlood.Tests
 
             var expectedObjCounts = new Dictionary<string, (int Verts, int Faces)>(StringComparer.OrdinalIgnoreCase)
             {
-                ["flood_dragon_prow.obj"] = (544, 988),
-                ["flood_viking_barge_hull.obj"] = (1134, 1872),
-                ["flood_viking_square_sail.obj"] = (388, 744),
+                ["flood_dragon_prow.obj"] = (1062, 1856),
+                ["flood_viking_barge_hull.obj"] = (1438, 2404),
+                ["flood_viking_square_sail.obj"] = (698, 1324),
                 ["flood_deck_ballista.obj"] = (648, 1156),
                 ["flood_runic_ward_pylon.obj"] = (450, 848),
                 ["flood_barrel_pontoon_cluster.obj"] = (1042, 1760),
@@ -796,12 +796,19 @@ namespace ValheimFlood.Tests
             Assert.Equal(6, longshipShields.Count(s => s.IsStarboard && s.LocalX > 0f));
             Assert.Equal(6, longshipShields.Count(s => !s.IsStarboard && s.LocalX < 0f));
 
+            float[] expectedLongshipX = { 1.72f, 2.06f, 2.20f, 2.20f, 2.06f, 1.74f };
+            for (int i = 0; i < 6; i++)
+            {
+                Assert.Equal(expectedLongshipX[i], longshipShields[i].LocalX, precision: 3);
+                Assert.Equal(-expectedLongshipX[i], longshipShields[i + 6].LocalX, precision: 3);
+            }
+
             foreach (ExteriorGunwaleShieldPlacement shield in longshipShields)
             {
                 Assert.True(
-                    Math.Abs(shield.LocalX) >= 1.45f,
-                    $"Longship exterior shield |localX| must be >= 1.45f, got {shield.LocalX}.");
-                Assert.Equal(1.02f, shield.LocalY, precision: 3);
+                    Math.Abs(shield.LocalX) >= 1.70f,
+                    $"Longship exterior shield |localX| must be >= 1.70f, got {shield.LocalX}.");
+                Assert.Equal(1.32f, shield.LocalY, precision: 3);
                 Assert.InRange(shield.LocalZ, -4.01f, 3.61f);
                 Assert.Contains(shield.RollDeg, new[] { 0f, 90f, 180f, 270f });
             }
@@ -811,6 +818,73 @@ namespace ValheimFlood.Tests
             Assert.Equal(8, karveShields.Length);
             Assert.Equal(4, karveShields.Count(s => s.IsStarboard));
             Assert.Equal(4, karveShields.Count(s => !s.IsStarboard));
+            foreach (ExteriorGunwaleShieldPlacement shield in karveShields)
+            {
+                Assert.True(Math.Abs(shield.LocalX) >= 1.35f);
+                Assert.Equal(1.04f, shield.LocalY, precision: 3);
+            }
+        }
+
+        [Fact]
+        public void CompiledModAssembly_WiresRound2ShipVisualFixesForRaftWardDomeAndHarborChannel()
+        {
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            // DEF-08B: Crystal-clear glassy Fresnel ward dome (reduced radius 2.35f + procedural Texture2D + back-face culling)
+            TypeDefinition? builderType = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodCustomModelBuilder");
+            Assert.NotNull(builderType);
+            FieldDefinition? radiusField = builderType!.Fields.FirstOrDefault(f => f.Name == "RunicWardDomeRadius");
+            Assert.NotNull(radiusField);
+            Assert.Equal(2.35f, Convert.ToSingle(radiusField!.Constant), precision: 3);
+            Assert.Contains(builderType.Methods, m => m.Name == "GetOrBuildRunicWardDomeTexture");
+            Assert.Contains(builderType.Methods, m => m.Name == "IsCleanWaterWakeParticle");
+
+            var builderStrings = builderType.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Where(i => i.Operand is string)
+                .Select(i => (string)i.Operand)
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.Contains("_Cull", builderStrings);
+            Assert.Contains("_Metallic", builderStrings);
+            Assert.Contains("_Glossiness", builderStrings);
+
+            // DEF-08A: ShieldDomeImageEffect.SetShieldData + ShieldGenerator.UpdateShield suppression + m_shieldDome deactivation
+            TypeDefinition? drakkarType = modAssembly.MainModule.GetType("ValheimFlood.Combat.DrakkarShipEngine");
+            Assert.NotNull(drakkarType);
+            Assert.Contains(drakkarType!.Methods, m => m.Name == "ShieldDomeImageEffect_SetShieldData_Prefix");
+            Assert.Contains(drakkarType.Methods, m => m.Name == "ShieldGenerator_UpdateShield_Postfix");
+
+            var drakkarFields = drakkarType.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand)
+                .OfType<FieldReference>()
+                .Select(fr => fr.Name)
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.Contains("m_shieldDome", drakkarFields);
+            Assert.Contains("m_shieldDomeEffect", drakkarFields);
+
+            var drakkarCalls = drakkarType.Methods
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand)
+                .OfType<MethodReference>()
+                .Select(mr => mr.Name)
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.Contains("RemoveShield", drakkarCalls);
+
+            // DEF-07D: No stray open-water HarborOuterPierCornerOffsetsXZ poles in coastal sailing channel
+            TypeDefinition? basinType = modAssembly.MainModule.GetType("ValheimFlood.Arena.FloodBasinManager");
+            Assert.NotNull(basinType);
+            Assert.DoesNotContain(basinType!.Fields, f => f.Name == "HarborOuterPierCornerOffsetsXZ");
         }
 
         [Theory]

@@ -32,8 +32,11 @@ namespace ValheimFlood.Combat
         public const string VikingBargeHullObjectName = "ValheimFlood_VikingBargeHull";
         public const string VikingSquareSailObjectName = "ValheimFlood_VikingSquareSail";
         public const string DeckBallistaObjectName = "ValheimFlood_DeckBallista";
+        public const string DeckBallistaPedestalObjectName = "ValheimFlood_DeckBallistaPedestal";
         public const string RunicWardPylonObjectName = "ValheimFlood_RunicWardPylon";
         public const string RunicWardDomeObjectName = "ValheimFlood_RunicWardDome";
+        public const string RunicWardFresnelRimObjectName = "ValheimFlood_RunicWardFresnelRim";
+        public const string RunicWardRuneRingObjectName = "ValheimFlood_RunicWardRuneRing";
         public const string BarrelPontoonClusterObjectName = "ValheimFlood_BarrelPontoonCluster";
         public const string PaintedGunwaleShieldObjectName = "ValheimFlood_PaintedGunwaleShield";
 
@@ -73,14 +76,25 @@ namespace ValheimFlood.Combat
         public const string PaintedGunwaleShieldEmissionResource = "ValheimFlood.Assets.CustomModels.flood_painted_gunwale_shield_emission.png";
 
         public static readonly Vector3 CustomRaftBowLocalOffset = new Vector3(0f, 0.45f, 2.35f);
-        public static readonly Vector3 BargeHullLocalOffset = new Vector3(0f, 0.08f, 0f);
-        public static readonly Vector3 SquareSailLocalOffset = new Vector3(0f, 0.08f, 0.10f);
-        public const float RunicWardDomeRadius = 2.65f;
+        // Raised +0.10m (from 0.08f -> 0.18f) so the upper half of the lashed timber log bundle
+        // rides proudly above coastal rolling waves while keeping the keel seated cleanly in the water.
+        public static readonly Vector3 BargeHullLocalOffset = new Vector3(0f, 0.18f, 0f);
+        public static readonly Vector3 SquareSailLocalOffset = new Vector3(0f, 0.18f, 0.10f);
+        public const float RunicWardDomeRadius = 2.35f;
 
         private static readonly Color AmberRuneEmissionTint = new Color(1.0f, 0.72f, 0.20f, 1.0f) * 1.75f;
         private static readonly Color AzureRuneEmissionTint = new Color(0.26f, 0.86f, 1.0f, 1.0f) * 2.1f;
+        private static readonly Color SailWarmAmbientEmissionTint = new Color(0.11f, 0.10f, 0.09f, 1.0f);
         private static readonly Color DefaultWardLightColor = new Color(0.26f, 0.86f, 1.0f, 1.0f);
         private static readonly Color ShipWardLightColor = new Color(0.24f, 0.84f, 1.0f, 1.0f);
+        private static readonly Color WardDomeMaterialTint = new Color(0.65f, 0.94f, 1.0f, 1.0f);
+        private static readonly Color WardFresnelRimInnerColor = new Color(0.45f, 0.91f, 1.0f, 1.0f);
+        private static readonly Color WardFresnelRimPeakColor = new Color(140f / 255f, 246f / 255f, 255f / 255f, 1.0f); // #8CF6FF
+        private const float WardDomeInteriorAlphaBase = 0.045f;
+        private const float WardDomeInteriorAlphaFacetBoost = 0.022f;
+        private const float WardFresnelRimPeakAlpha = 0.42f;
+        private const float WardFresnelRimInnerFraction = 0.78f;
+        private const float WardFresnelRimOuterFraction = 1.015f;
 
         private sealed class CustomModelAsset
         {
@@ -94,6 +108,7 @@ namespace ValheimFlood.Combat
             public readonly float BumpScale;
             public readonly bool EnableEmission;
             public readonly Color EmissionTint;
+            public readonly bool UseAlbedoAsEmission;
 
             public Mesh Mesh;
             public Texture2D AlbedoTex;
@@ -112,7 +127,8 @@ namespace ValheimFlood.Combat
                 string secondarySourcePrefab,
                 float bumpScale,
                 bool enableEmission,
-                Color emissionTint)
+                Color emissionTint,
+                bool useAlbedoAsEmission = false)
             {
                 AssetKey = assetKey;
                 ObjResource = objResource;
@@ -124,6 +140,7 @@ namespace ValheimFlood.Combat
                 BumpScale = bumpScale;
                 EnableEmission = enableEmission;
                 EmissionTint = emissionTint;
+                UseAlbedoAsEmission = useAlbedoAsEmission;
             }
 
             public void Dispose()
@@ -195,8 +212,9 @@ namespace ValheimFlood.Combat
             "wood_pole_log_4",
             "stone_wall_2x1",
             bumpScale: 1.15f,
-            enableEmission: false,
-            emissionTint: Color.black);
+            enableEmission: true,
+            emissionTint: SailWarmAmbientEmissionTint,
+            useAlbedoAsEmission: true);
 
         private static readonly CustomModelAsset DeckBallistaAsset = new CustomModelAsset(
             "DeckBallista",
@@ -258,7 +276,30 @@ namespace ValheimFlood.Combat
         };
 
         private static Mesh _runicWardDomeMesh;
+        private static Texture2D _runicWardDomeTexture;
         private static Material _runicWardDomeMaterial;
+        private static Mesh _runicWardRimMesh;
+        private static Texture2D _runicWardRimTexture;
+        private static Material _runicWardRimMaterial;
+        private static Mesh _runicWardRuneRingMesh;
+        private static Texture2D _runicWardRuneRingTexture;
+        private static Material _runicWardRuneRingMaterial;
+        private static Mesh _ballistaPedestalMesh;
+        private static Material _ballistaPedestalMaterial;
+        private static readonly HashSet<int> _hiddenVanillaRaftShipIds = new HashSet<int>();
+
+        internal static void InvalidateHiddenRaftChassisCache(Ship ship)
+        {
+            if (ship != null)
+            {
+                _hiddenVanillaRaftShipIds.Remove(ship.GetInstanceID());
+            }
+        }
+
+        internal static void ClearHiddenRaftChassisCache()
+        {
+            _hiddenVanillaRaftShipIds.Clear();
+        }
 
         private readonly struct ObjVertexKey : IEquatable<ObjVertexKey>
         {
@@ -460,9 +501,11 @@ namespace ValheimFlood.Combat
 
         /// <summary>
         /// Disables visual rendering (<c>.enabled = false</c>) on all vanilla Valheim <c>Raft</c>
-        /// <see cref="MeshRenderer"/>, <see cref="SkinnedMeshRenderer"/>, and <c>Cloth</c> components
-        /// without ever calling <c>SetActive(false)</c> on physics/rudder/collider transforms and
-        /// without touching our own <c>ValheimFlood_*</c> children or anchored custom raft pieces.
+        /// <see cref="Renderer"/> components (<see cref="MeshRenderer"/>, <see cref="SkinnedMeshRenderer"/>,
+        /// <see cref="LineRenderer"/>, <see cref="TrailRenderer"/>, <see cref="SpriteRenderer"/>, and any
+        /// untextured/non-wake <see cref="ParticleSystemRenderer"/>) plus <c>Cloth</c> components without
+        /// ever calling <c>SetActive(false)</c> on physics/rudder/collider transforms and without touching
+        /// our own <c>ValheimFlood_*</c> children or anchored custom raft pieces.
         /// </summary>
         public static void HideVanillaRaftChassisRenderers(Ship ship)
         {
@@ -477,30 +520,49 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            Transform shipRoot = ship.transform;
-
-            MeshRenderer[] meshRenderers = ship.GetComponentsInChildren<MeshRenderer>(true);
-            if (meshRenderers != null)
+            int shipId = ship.GetInstanceID();
+            if (_hiddenVanillaRaftShipIds.Contains(shipId))
             {
-                for (int i = 0; i < meshRenderers.Length; i++)
-                {
-                    MeshRenderer mr = meshRenderers[i];
-                    if (mr != null && mr.enabled && !IsProtectedFloodOrAnchoredChild(mr.transform, shipRoot, ship.m_nview))
-                    {
-                        mr.enabled = false;
-                    }
-                }
+                return;
             }
 
-            SkinnedMeshRenderer[] skinnedRenderers = ship.GetComponentsInChildren<SkinnedMeshRenderer>(true);
-            if (skinnedRenderers != null)
+            Transform shipRoot = ship.transform;
+
+            Renderer[] renderers = ship.GetComponentsInChildren<Renderer>(true);
+            if (renderers != null)
             {
-                for (int i = 0; i < skinnedRenderers.Length; i++)
+                for (int i = 0; i < renderers.Length; i++)
                 {
-                    SkinnedMeshRenderer smr = skinnedRenderers[i];
-                    if (smr != null && smr.enabled && !IsProtectedFloodOrAnchoredChild(smr.transform, shipRoot, ship.m_nview))
+                    Renderer r = renderers[i];
+                    if (r == null || IsProtectedFloodOrAnchoredChild(r.transform, shipRoot, ship.m_nview))
                     {
-                        smr.enabled = false;
+                        continue;
+                    }
+
+                    if (r is ParticleSystemRenderer psr)
+                    {
+                        if (IsCleanWaterWakeParticle(psr))
+                        {
+                            continue;
+                        }
+
+                        if (psr.enabled)
+                        {
+                            psr.enabled = false;
+                        }
+
+                        ParticleSystem ps = psr.GetComponent<ParticleSystem>();
+                        if (ps != null && ps.isPlaying)
+                        {
+                            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                        }
+
+                        continue;
+                    }
+
+                    if (r.enabled)
+                    {
+                        r.enabled = false;
                     }
                 }
             }
@@ -524,6 +586,38 @@ namespace ValheimFlood.Combat
                     }
                 }
             }
+
+            _hiddenVanillaRaftShipIds.Add(shipId);
+        }
+
+        private static bool IsCleanWaterWakeParticle(ParticleSystemRenderer psr)
+        {
+            if (psr == null || psr.sharedMaterial == null)
+            {
+                return false;
+            }
+
+            Material mat = psr.sharedMaterial;
+            Texture mainTex = mat.HasProperty("_MainTex") ? mat.GetTexture("_MainTex") : null;
+            if (mainTex == null)
+            {
+                return false;
+            }
+
+            Transform t = psr.transform;
+            for (int depth = 0; depth < 3 && t != null; depth++, t = t.parent)
+            {
+                string name = t.name;
+                if (!string.IsNullOrEmpty(name) &&
+                    (name.IndexOf("wake", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     name.IndexOf("splash", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     name.IndexOf("foam", StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool IsProtectedFloodOrAnchoredChild(Transform target, Transform shipRoot, ZNetView shipView)
@@ -581,7 +675,8 @@ namespace ValheimFlood.Combat
                 case FloodShipClass.Karve:
                     return new Vector3(0f, 0.85f, 1.6f);
                 case FloodShipClass.Longship:
-                    return new Vector3(0f, 1.15f, 4.10f);
+                    // Raised +0.35m onto a visible timber pedestal so bow crossbow arms clear the gunwale silhouette.
+                    return new Vector3(0f, 1.50f, 4.10f);
                 default:
                     return new Vector3(0f, 1.92f, 4.2f);
             }
@@ -596,19 +691,246 @@ namespace ValheimFlood.Combat
 
             Vector3 localPos = GetDeckBallistaLocalOffset(shipClass);
             Transform existing = ship.transform.Find(DeckBallistaObjectName);
+            GameObject ballistaGo;
             if (existing != null)
             {
                 existing.localPosition = localPos;
                 existing.localRotation = Quaternion.identity;
                 existing.localScale = Vector3.one;
+                ballistaGo = existing.gameObject;
+            }
+            else
+            {
+                ballistaGo = CreateDeckBallistaInstance(
+                    ship.transform,
+                    localPos,
+                    Quaternion.identity,
+                    DeckBallistaObjectName);
+            }
+
+            if (ballistaGo != null && shipClass == FloodShipClass.Longship)
+            {
+                EnsureBallistaTimberPedestalChild(ballistaGo.transform);
+            }
+
+            return ballistaGo;
+        }
+
+        private static GameObject EnsureBallistaTimberPedestalChild(Transform ballistaParent)
+        {
+            if (GUIManager.IsHeadless() || ballistaParent == null)
+            {
+                return null;
+            }
+
+            Transform existing = ballistaParent.Find(DeckBallistaPedestalObjectName);
+            if (existing != null)
+            {
                 return existing.gameObject;
             }
 
-            return CreateDeckBallistaInstance(
-                ship.transform,
-                localPos,
-                Quaternion.identity,
-                DeckBallistaObjectName);
+            Mesh pedestalMesh = GetOrBuildBallistaTimberPedestalMesh();
+            Material pedestalMat = GetOrBuildBallistaTimberPedestalMaterial();
+            if (pedestalMesh == null || pedestalMat == null)
+            {
+                return null;
+            }
+
+            var pedestalGo = new GameObject(DeckBallistaPedestalObjectName)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            pedestalGo.transform.SetParent(ballistaParent, false);
+            pedestalGo.transform.localPosition = Vector3.zero;
+            pedestalGo.transform.localRotation = Quaternion.identity;
+            pedestalGo.transform.localScale = Vector3.one;
+
+            MeshFilter mf = pedestalGo.AddComponent<MeshFilter>();
+            mf.sharedMesh = pedestalMesh;
+
+            MeshRenderer mr = pedestalGo.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = pedestalMat;
+            mr.shadowCastingMode = ShadowCastingMode.On;
+            mr.receiveShadows = true;
+
+            return pedestalGo;
+        }
+
+        private static Mesh GetOrBuildBallistaTimberPedestalMesh()
+        {
+            if (_ballistaPedestalMesh != null)
+            {
+                return _ballistaPedestalMesh;
+            }
+
+            var vertices = new List<Vector3>(168);
+            var normals = new List<Vector3>(168);
+            var uvs = new List<Vector2>(168);
+            var triangles = new List<int>(252);
+
+            // Solid oak foredeck sill planted cleanly into Longship bow planks (y = -0.52 .. -0.34).
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(0f, -0.43f, 0f), new Vector3(1.14f, 0.18f, 1.24f));
+            // Stout central oak plinth (y = -0.35 .. -0.05).
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(0f, -0.20f, 0f), new Vector3(0.84f, 0.30f, 0.92f));
+            // Upper oak mounting platform directly supporting the ballista carriage (y = -0.06 .. +0.04).
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(0f, -0.01f, 0f), new Vector3(1.04f, 0.10f, 1.12f));
+            // Four Norse corner timber knee posts anchoring sill to platform.
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(0.44f, -0.22f, 0.48f), new Vector3(0.16f, 0.36f, 0.16f));
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(-0.44f, -0.22f, 0.48f), new Vector3(0.16f, 0.36f, 0.16f));
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(0.44f, -0.22f, -0.48f), new Vector3(0.16f, 0.36f, 0.16f));
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(-0.44f, -0.22f, -0.48f), new Vector3(0.16f, 0.36f, 0.16f));
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_BallistaTimberPedestalMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.SetVertices(vertices);
+            mesh.SetNormals(normals);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(triangles, 0);
+            mesh.RecalculateBounds();
+            mesh.RecalculateTangents();
+            _ballistaPedestalMesh = mesh;
+            return _ballistaPedestalMesh;
+        }
+
+        private static void AddPedestalTimberBox(
+            List<Vector3> verts,
+            List<Vector3> norms,
+            List<Vector2> uvs,
+            List<int> tris,
+            Vector3 center,
+            Vector3 size)
+        {
+            Vector3 half = size * 0.5f;
+            float uvScale = 1.15f;
+
+            // +Y top (Cross(+Z, +X) = +Y)
+            AddPedestalQuad(verts, norms, uvs, tris,
+                center + new Vector3(-half.x, half.y, -half.z),
+                new Vector3(size.x, 0f, 0f),
+                new Vector3(0f, 0f, size.z),
+                Vector3.up, size.x * uvScale, size.z * uvScale);
+
+            // -Y bottom (Cross(-Z, +X) = -Y)
+            AddPedestalQuad(verts, norms, uvs, tris,
+                center + new Vector3(-half.x, -half.y, half.z),
+                new Vector3(size.x, 0f, 0f),
+                new Vector3(0f, 0f, -size.z),
+                Vector3.down, size.x * uvScale, size.z * uvScale);
+
+            // +X starboard (Cross(+Y, +Z) = +X)
+            AddPedestalQuad(verts, norms, uvs, tris,
+                center + new Vector3(half.x, -half.y, -half.z),
+                new Vector3(0f, 0f, size.z),
+                new Vector3(0f, size.y, 0f),
+                Vector3.right, size.z * uvScale, size.y * uvScale);
+
+            // -X port (Cross(+Y, -Z) = -X)
+            AddPedestalQuad(verts, norms, uvs, tris,
+                center + new Vector3(-half.x, -half.y, half.z),
+                new Vector3(0f, 0f, -size.z),
+                new Vector3(0f, size.y, 0f),
+                Vector3.left, size.z * uvScale, size.y * uvScale);
+
+            // +Z bow/front (Cross(+Y, -X) = +Z)
+            AddPedestalQuad(verts, norms, uvs, tris,
+                center + new Vector3(half.x, -half.y, half.z),
+                new Vector3(-size.x, 0f, 0f),
+                new Vector3(0f, size.y, 0f),
+                Vector3.forward, size.x * uvScale, size.y * uvScale);
+
+            // -Z stern/back (Cross(+Y, +X) = -Z)
+            AddPedestalQuad(verts, norms, uvs, tris,
+                center + new Vector3(-half.x, -half.y, -half.z),
+                new Vector3(size.x, 0f, 0f),
+                new Vector3(0f, size.y, 0f),
+                Vector3.back, size.x * uvScale, size.y * uvScale);
+        }
+
+        private static void AddPedestalQuad(
+            List<Vector3> verts,
+            List<Vector3> norms,
+            List<Vector2> uvs,
+            List<int> tris,
+            Vector3 origin,
+            Vector3 rightEdge,
+            Vector3 upEdge,
+            Vector3 normal,
+            float uMax,
+            float vMax)
+        {
+            int i0 = verts.Count;
+            verts.Add(origin);
+            verts.Add(origin + rightEdge);
+            verts.Add(origin + rightEdge + upEdge);
+            verts.Add(origin + upEdge);
+
+            norms.Add(normal);
+            norms.Add(normal);
+            norms.Add(normal);
+            norms.Add(normal);
+
+            uvs.Add(new Vector2(0f, 0f));
+            uvs.Add(new Vector2(uMax, 0f));
+            uvs.Add(new Vector2(uMax, vMax));
+            uvs.Add(new Vector2(0f, vMax));
+
+            // Unity LH outward CW winding: Cross(up, right) == +normal
+            tris.Add(i0);
+            tris.Add(i0 + 3);
+            tris.Add(i0 + 2);
+
+            tris.Add(i0);
+            tris.Add(i0 + 2);
+            tris.Add(i0 + 1);
+        }
+
+        private static Material GetOrBuildBallistaTimberPedestalMaterial()
+        {
+            if (_ballistaPedestalMaterial != null)
+            {
+                return _ballistaPedestalMaterial;
+            }
+
+            GameObject liveWood = ResolveLiveMaterialPrefab("darkwood_beam", "wood_beam")
+                ?? ResolveLiveMaterialPrefab("wood_pole_log_4", "wood_wall");
+
+            Material sourceMat = null;
+            if (liveWood != null)
+            {
+                MeshRenderer[] renderers = liveWood.GetComponentsInChildren<MeshRenderer>(false);
+                if (renderers != null)
+                {
+                    for (int i = 0; i < renderers.Length; i++)
+                    {
+                        if (renderers[i] != null && renderers[i].sharedMaterial != null)
+                        {
+                            sourceMat = renderers[i].sharedMaterial;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (sourceMat != null)
+            {
+                var mat = new Material(sourceMat)
+                {
+                    name = "ValheimFlood_BallistaTimberPedestalMat",
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                if (mat.HasProperty("_Color"))
+                {
+                    mat.SetColor("_Color", new Color(0.84f, 0.74f, 0.62f, 1.0f));
+                }
+
+                _ballistaPedestalMaterial = mat;
+                return _ballistaPedestalMaterial;
+            }
+
+            return GetOrBuildAssetMaterial(DeckBallistaAsset);
         }
 
         // -----------------------------------------------------------------
@@ -620,8 +942,8 @@ namespace ValheimFlood.Combat
             Vector3? localPos = null,
             Quaternion? localRot = null,
             string objectName = RunicWardPylonObjectName,
-            float lightRange = 7f,
-            float lightIntensity = 1.8f,
+            float lightRange = 2.6f,
+            float lightIntensity = 1.25f,
             Color? lightColor = null)
         {
             GameObject go = CreateAssetInstance(
@@ -641,7 +963,9 @@ namespace ValheimFlood.Combat
                 hideFlags = HideFlags.HideAndDontSave
             };
             lightHolder.transform.SetParent(go.transform, false);
-            lightHolder.transform.localPosition = new Vector3(0f, 1.15f, 0f);
+            // Raised +0.45m to crystal crown height so tight range illuminates the glacial quartz crystal
+            // and upper ward pylon cleanly without projecting a neon-cyan streak onto water below the keel.
+            lightHolder.transform.localPosition = new Vector3(0f, 1.60f, 0f);
 
             Light point = lightHolder.AddComponent<Light>();
             point.type = LightType.Point;
@@ -684,7 +1008,163 @@ namespace ValheimFlood.Combat
             mr.sharedMaterial = domeMat;
             mr.shadowCastingMode = ShadowCastingMode.Off;
             mr.receiveShadows = false;
+
+            // Delicate concentric etched-rune equatorial shimmer ring nestled inside the crystal-clear dome
+            // (reuses the same lightweight unlit alpha-blend shader — zero extra shaders, zero milky haze).
+            Transform runeRingTransform = null;
+            Mesh runeRingMesh = GetOrBuildRunicWardRuneRingMesh(radius);
+            Material runeRingMat = GetOrBuildRunicWardRuneRingMaterial();
+            if (runeRingMesh != null && runeRingMat != null)
+            {
+                var runeRingGo = new GameObject(RunicWardRuneRingObjectName)
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                runeRingGo.transform.SetParent(domeGo.transform, false);
+                runeRingGo.transform.localPosition = Vector3.zero;
+                runeRingGo.transform.localRotation = Quaternion.Euler(4.5f, 0f, -2.5f);
+                runeRingGo.transform.localScale = Vector3.one;
+
+                MeshFilter runeMf = runeRingGo.AddComponent<MeshFilter>();
+                runeMf.sharedMesh = runeRingMesh;
+
+                MeshRenderer runeMr = runeRingGo.AddComponent<MeshRenderer>();
+                runeMr.sharedMaterial = runeRingMat;
+                runeMr.shadowCastingMode = ShadowCastingMode.Off;
+                runeMr.receiveShadows = false;
+                runeRingTransform = runeRingGo.transform;
+            }
+
+            // Dedicated view-aligned billboard Fresnel silhouette halo ring (#8CF6FF, peak alpha 0.42)
+            // framing the crystal-clear 5%-opacity glass bubble — 100% immune to Unity 6 vertex-alpha quirks.
+            Mesh rimMesh = GetOrBuildRunicWardRimMesh();
+            Material rimMat = GetOrBuildRunicWardRimMaterial();
+            if (rimMesh != null && rimMat != null)
+            {
+                var rimGo = new GameObject(RunicWardFresnelRimObjectName)
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                rimGo.transform.SetParent(domeGo.transform, false);
+                rimGo.transform.localPosition = Vector3.zero;
+                rimGo.transform.localRotation = Quaternion.identity;
+                rimGo.transform.localScale = Vector3.one * radius;
+
+                MeshFilter rimMf = rimGo.AddComponent<MeshFilter>();
+                rimMf.sharedMesh = rimMesh;
+
+                MeshRenderer rimMr = rimGo.AddComponent<MeshRenderer>();
+                rimMr.sharedMaterial = rimMat;
+                rimMr.shadowCastingMode = ShadowCastingMode.Off;
+                rimMr.receiveShadows = false;
+
+                RunicWardFresnelDomeBehaviour fresnel = domeGo.AddComponent<RunicWardFresnelDomeBehaviour>();
+                fresnel.Initialize(rimGo.transform, rimMr, runeRingTransform, radius);
+            }
+            else if (runeRingTransform != null)
+            {
+                RunicWardFresnelDomeBehaviour fresnel = domeGo.AddComponent<RunicWardFresnelDomeBehaviour>();
+                fresnel.Initialize(null, null, runeRingTransform, radius);
+            }
+
             return domeGo;
+        }
+
+        private sealed class RunicWardFresnelDomeBehaviour : MonoBehaviour
+        {
+            private Transform _rimTransform;
+            private MeshRenderer _rimRenderer;
+            private Transform _runeRingTransform;
+            private float _radius = RunicWardDomeRadius;
+
+            public void Initialize(
+                Transform rimTransform,
+                MeshRenderer rimRenderer,
+                Transform runeRingTransform,
+                float radius)
+            {
+                _rimTransform = rimTransform;
+                _rimRenderer = rimRenderer;
+                _runeRingTransform = runeRingTransform;
+                _radius = radius > 0.1f ? radius : RunicWardDomeRadius;
+                UpdateFresnelSilhouetteRim();
+            }
+
+            private void LateUpdate()
+            {
+                UpdateFresnelSilhouetteRim();
+            }
+
+            private void UpdateFresnelSilhouetteRim()
+            {
+                if (GUIManager.IsHeadless())
+                {
+                    return;
+                }
+
+                if (_runeRingTransform != null)
+                {
+                    float runeYawDeg = (Time.unscaledTime * 8.5f) % 360f;
+                    _runeRingTransform.localRotation = Quaternion.Euler(4.5f, runeYawDeg, -2.5f);
+                }
+
+                if (_rimTransform == null || _rimRenderer == null)
+                {
+                    return;
+                }
+
+                Transform camTransform = null;
+                Camera mainCam = Camera.main;
+                if (mainCam != null)
+                {
+                    camTransform = mainCam.transform;
+                }
+                else if (GameCamera.instance != null)
+                {
+                    camTransform = GameCamera.instance.transform;
+                }
+
+                if (camTransform == null)
+                {
+                    return;
+                }
+
+                Vector3 center = transform.position;
+                Vector3 toCam = camTransform.position - center;
+                float dist = toCam.magnitude;
+
+                // Hide the outer silhouette ring when the camera is inside or right on the glass shell.
+                if (dist <= _radius * 1.15f)
+                {
+                    if (_rimRenderer.enabled)
+                    {
+                        _rimRenderer.enabled = false;
+                    }
+
+                    return;
+                }
+
+                if (!_rimRenderer.enabled)
+                {
+                    _rimRenderer.enabled = true;
+                }
+
+                Vector3 dirToCam = toCam / dist;
+
+                // Exact perspective tangent circle of a sphere of radius R viewed from distance d:
+                // tangent plane shifts toward camera by R^2 / d with apparent radius R * sqrt(1 - (R/d)^2).
+                float ratio = _radius / dist;
+                float tangentShift = _radius * ratio;
+                float silhouetteRadius = _radius * Mathf.Sqrt(Mathf.Max(0.05f, 1f - (ratio * ratio)));
+
+                // Gentle breathing shimmer spin along the outer Fresnel silhouette halo.
+                float spinDeg = (Time.unscaledTime * 7.5f) % 360f;
+                Quaternion facing = Quaternion.LookRotation(-dirToCam, camTransform.up);
+
+                _rimTransform.position = center + (dirToCam * tangentShift);
+                _rimTransform.rotation = facing * Quaternion.Euler(0f, 0f, spinDeg);
+                _rimTransform.localScale = Vector3.one * silhouetteRadius;
+            }
         }
 
         private static Mesh GetOrBuildRunicWardDomeMesh(float radius)
@@ -694,8 +1174,8 @@ namespace ValheimFlood.Combat
                 return _runicWardDomeMesh;
             }
 
-            const int lonSegments = 24;
-            const int latSegments = 14;
+            const int lonSegments = 36;
+            const int latSegments = 20;
             int vertCount = (latSegments + 1) * (lonSegments + 1);
 
             var vertices = new Vector3[vertCount];
@@ -712,10 +1192,6 @@ namespace ValheimFlood.Combat
                 float sinPhi = Mathf.Sin(phi);
                 float cosPhi = Mathf.Cos(phi);
 
-                // Subtle Fresnel-like rim & equator lift with clean ~0.16 translucent cyan tint.
-                float alpha = Mathf.Lerp(0.11f, 0.19f, sinPhi);
-                Color ringColor = new Color(0.28f, 0.84f, 1.0f, alpha);
-
                 for (int lon = 0; lon <= lonSegments; lon++)
                 {
                     float uFrac = (float)lon / lonSegments;
@@ -727,7 +1203,7 @@ namespace ValheimFlood.Combat
                     vertices[vIdx] = normal * radius;
                     normals[vIdx] = normal;
                     uvs[vIdx] = new Vector2(uFrac, vFrac);
-                    colors[vIdx] = ringColor;
+                    colors[vIdx] = Color.white;
                     vIdx++;
                 }
             }
@@ -769,6 +1245,64 @@ namespace ValheimFlood.Combat
             return _runicWardDomeMesh;
         }
 
+        private static Texture2D GetOrBuildRunicWardDomeTexture()
+        {
+            if (_runicWardDomeTexture != null)
+            {
+                return _runicWardDomeTexture;
+            }
+
+            const int width = 128;
+            const int height = 128;
+            var tex = new Texture2D(width, height, TextureFormat.RGBA32, mipChain: false, linear: false)
+            {
+                name = "ValheimFlood_RunicWardDomeTex",
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+
+            var pixels = new Color[width * height];
+            Color crystalBase = new Color(0.76f, 0.96f, 1.0f, 1.0f);
+            Color crystalFacet = new Color(0.96f, 1.0f, 1.0f, 1.0f);
+
+            // Razor-thin crystal-clear glass bubble: baked pixel alpha stays strictly in 0.045–0.067
+            // across the glass interior, with a delicate double-hairline equatorial shimmer gleam.
+            for (int y = 0; y < height; y++)
+            {
+                float v = (float)y / (height - 1);
+                float sinLat = Mathf.Sin(v * Mathf.PI);
+
+                // Whisper-subtle concentric equatorial Fresnel accent lines framing the inner rune band.
+                float eqDistUpper = Mathf.Abs(v - 0.478f);
+                float eqDistLower = Mathf.Abs(v - 0.522f);
+                float eqFilament = Mathf.Max(
+                    Mathf.Exp(-(eqDistUpper * eqDistUpper) / 0.000045f),
+                    Mathf.Exp(-(eqDistLower * eqDistLower) / 0.000045f));
+
+                for (int x = 0; x < width; x++)
+                {
+                    float u = (float)x / (width - 1);
+
+                    // Ultra-delicate crystalline diamond micro-shimmer across the glass shell.
+                    float diagA = Mathf.Abs(Mathf.Sin(((u * 8f) + (v * 6f)) * Mathf.PI));
+                    float diagB = Mathf.Abs(Mathf.Sin(((u * 8f) - (v * 6f)) * Mathf.PI));
+                    float facet = Mathf.Pow(Mathf.Min(diagA, diagB), 10f) * sinLat;
+                    float eqShimmer = eqFilament * (0.78f + (0.22f * Mathf.Sin(u * Mathf.PI * 2f * 16f)));
+
+                    Color c = Color.Lerp(crystalBase, crystalFacet, Mathf.Clamp01(facet + (eqShimmer * 0.75f)));
+                    float baseAlpha = WardDomeInteriorAlphaBase + (facet * WardDomeInteriorAlphaFacetBoost);
+                    c.a = Mathf.Clamp(baseAlpha + (eqShimmer * 0.038f), 0.04f, 0.105f);
+                    pixels[(y * width) + x] = c;
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            _runicWardDomeTexture = tex;
+            return _runicWardDomeTexture;
+        }
+
         private static Material GetOrBuildRunicWardDomeMaterial()
         {
             if (_runicWardDomeMaterial != null)
@@ -776,8 +1310,8 @@ namespace ValheimFlood.Combat
                 return _runicWardDomeMaterial;
             }
 
-            Shader shader = Shader.Find("Sprites/Default")
-                ?? Shader.Find("Particles/Standard Unlit")
+            Shader shader = Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Sprites/Default")
                 ?? Shader.Find("UI/Default");
             if (shader == null)
             {
@@ -791,13 +1325,611 @@ namespace ValheimFlood.Combat
                 renderQueue = 3000
             };
 
+            Texture2D domeTex = GetOrBuildRunicWardDomeTexture();
+            if (domeTex != null && mat.HasProperty("_MainTex"))
+            {
+                mat.SetTexture("_MainTex", domeTex);
+            }
+
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", WardDomeMaterialTint);
+            }
+
+            if (mat.HasProperty("_ColorMode"))
+            {
+                mat.SetFloat("_ColorMode", 0f);
+            }
+
+            if (mat.HasProperty("_Mode"))
+            {
+                mat.SetFloat("_Mode", 2f);
+            }
+
+            if (mat.HasProperty("_SrcBlend"))
+            {
+                mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            }
+
+            if (mat.HasProperty("_DstBlend"))
+            {
+                mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+            }
+
+            if (mat.HasProperty("_ZWrite"))
+            {
+                mat.SetInt("_ZWrite", 0);
+            }
+
+            // Front-face only so front & back sphere hemispheres never double-blend into milky fog.
+            if (mat.HasProperty("_Cull"))
+            {
+                mat.SetInt("_Cull", (int)CullMode.Back);
+            }
+
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.EnableKeyword("_ALPHABLEND_ON");
+            mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+
+            _runicWardDomeMaterial = mat;
+            return _runicWardDomeMaterial;
+        }
+
+        private static Mesh GetOrBuildRunicWardRimMesh()
+        {
+            if (_runicWardRimMesh != null)
+            {
+                return _runicWardRimMesh;
+            }
+
+            const int segments = 64;
+            int vertCount = (segments + 1) * 2;
+            var vertices = new Vector3[vertCount];
+            var normals = new Vector3[vertCount];
+            var uvs = new Vector2[vertCount];
+            var colors = new Color[vertCount];
+            var triangles = new int[segments * 6];
+
+            for (int i = 0; i <= segments; i++)
+            {
+                float u = (float)i / segments;
+                float angle = u * Mathf.PI * 2f;
+                float cosA = Mathf.Cos(angle);
+                float sinA = Mathf.Sin(angle);
+
+                int innerIdx = i * 2;
+                int outerIdx = innerIdx + 1;
+
+                vertices[innerIdx] = new Vector3(cosA * WardFresnelRimInnerFraction, sinA * WardFresnelRimInnerFraction, 0f);
+                vertices[outerIdx] = new Vector3(cosA * WardFresnelRimOuterFraction, sinA * WardFresnelRimOuterFraction, 0f);
+
+                normals[innerIdx] = Vector3.back;
+                normals[outerIdx] = Vector3.back;
+
+                uvs[innerIdx] = new Vector2(u, 0f);
+                uvs[outerIdx] = new Vector2(u, 1f);
+
+                colors[innerIdx] = Color.white;
+                colors[outerIdx] = Color.white;
+            }
+
+            int tIdx = 0;
+            for (int i = 0; i < segments; i++)
+            {
+                int in0 = i * 2;
+                int out0 = in0 + 1;
+                int in1 = in0 + 2;
+                int out1 = in0 + 3;
+
+                // Unity LH front-facing CW when viewed from -Z toward +Z
+                triangles[tIdx++] = in0;
+                triangles[tIdx++] = out1;
+                triangles[tIdx++] = out0;
+
+                triangles[tIdx++] = in0;
+                triangles[tIdx++] = in1;
+                triangles[tIdx++] = out1;
+            }
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_RunicWardFresnelRimMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.vertices = vertices;
+            mesh.normals = normals;
+            mesh.uv = uvs;
+            mesh.colors = colors;
+            mesh.triangles = triangles;
+            mesh.RecalculateBounds();
+            _runicWardRimMesh = mesh;
+            return _runicWardRimMesh;
+        }
+
+        private static Texture2D GetOrBuildRunicWardRimTexture()
+        {
+            if (_runicWardRimTexture != null)
+            {
+                return _runicWardRimTexture;
+            }
+
+            const int width = 128;
+            const int height = 64;
+            var tex = new Texture2D(width, height, TextureFormat.RGBA32, mipChain: false, linear: false)
+            {
+                name = "ValheimFlood_RunicWardFresnelRimTex",
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapModeU = TextureWrapMode.Repeat,
+                wrapModeV = TextureWrapMode.Clamp
+            };
+
+            var pixels = new Color[width * height];
+            const float peakV = 0.88f;
+
+            for (int y = 0; y < height; y++)
+            {
+                float v = (float)y / (height - 1);
+
+                // Steep Fresnel rise over the outer ~12% of the sphere radius peaking at r ~= R,
+                // then silky anti-aliased outer halo fade to 0.0 alpha at v = 1.0.
+                float radialMask;
+                if (v <= peakV)
+                {
+                    float innerT = v / peakV;
+                    radialMask = Mathf.Pow(innerT, 3.2f);
+                }
+                else
+                {
+                    float outerT = (1f - v) / (1f - peakV);
+                    radialMask = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(outerT));
+                }
+
+                // Guarantee exact 0 alpha at both texture clamp boundaries to prevent edge seams.
+                if (y == 0 || y == height - 1)
+                {
+                    radialMask = 0f;
+                }
+
+                // Subtle secondary inner Fresnel refraction echo at v ~= 0.60 for etched glass depth.
+                float innerEchoDist = v - 0.60f;
+                float innerEcho = (y > 0 && y < height - 1)
+                    ? Mathf.Exp(-(innerEchoDist * innerEchoDist) / 0.00055f) * 0.20f
+                    : 0f;
+                float combinedMask = Mathf.Clamp01(radialMask + innerEcho);
+
+                Color baseRimColor = Color.Lerp(WardFresnelRimInnerColor, WardFresnelRimPeakColor, Mathf.Pow(combinedMask, 0.65f));
+
+                for (int x = 0; x < width; x++)
+                {
+                    float u = (float)x / width;
+                    float shimmer = 0.90f + (0.10f * Mathf.Sin(u * Mathf.PI * 2f * 8f));
+                    Color c = baseRimColor;
+                    c.a = Mathf.Clamp01(combinedMask * WardFresnelRimPeakAlpha * shimmer);
+                    pixels[(y * width) + x] = c;
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            _runicWardRimTexture = tex;
+            return _runicWardRimTexture;
+        }
+
+        private static Material GetOrBuildRunicWardRimMaterial()
+        {
+            if (_runicWardRimMaterial != null)
+            {
+                return _runicWardRimMaterial;
+            }
+
+            Shader shader = Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Sprites/Default")
+                ?? Shader.Find("UI/Default");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_RunicWardFresnelRimMat",
+                hideFlags = HideFlags.HideAndDontSave,
+                renderQueue = 3001
+            };
+
+            Texture2D rimTex = GetOrBuildRunicWardRimTexture();
+            if (rimTex != null && mat.HasProperty("_MainTex"))
+            {
+                mat.SetTexture("_MainTex", rimTex);
+            }
+
             if (mat.HasProperty("_Color"))
             {
                 mat.SetColor("_Color", Color.white);
             }
 
-            _runicWardDomeMaterial = mat;
-            return _runicWardDomeMaterial;
+            if (mat.HasProperty("_ColorMode"))
+            {
+                mat.SetFloat("_ColorMode", 0f);
+            }
+
+            if (mat.HasProperty("_Mode"))
+            {
+                mat.SetFloat("_Mode", 2f);
+            }
+
+            if (mat.HasProperty("_SrcBlend"))
+            {
+                mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            }
+
+            if (mat.HasProperty("_DstBlend"))
+            {
+                mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+            }
+
+            if (mat.HasProperty("_ZWrite"))
+            {
+                mat.SetInt("_ZWrite", 0);
+            }
+
+            if (mat.HasProperty("_Cull"))
+            {
+                mat.SetInt("_Cull", (int)CullMode.Off);
+            }
+
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.EnableKeyword("_ALPHABLEND_ON");
+            mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+
+            _runicWardRimMaterial = mat;
+            return _runicWardRimMaterial;
+        }
+
+        private static Mesh GetOrBuildRunicWardRuneRingMesh(float radius)
+        {
+            if (_runicWardRuneRingMesh != null)
+            {
+                return _runicWardRuneRingMesh;
+            }
+
+            const int segments = 64;
+            float bandRadius = radius * 0.955f;
+            float bandHalfH = 0.145f;
+            float innerFilamentR0 = radius * 0.855f;
+            float innerFilamentR1 = radius * 0.915f;
+
+            // Part 1: vertical cylindrical equatorial etched-rune band (verts 0 .. (segments+1)*2 - 1)
+            // Part 2: delicate concentric horizontal inner halo ring (verts offset .. offset + (segments+1)*2 - 1)
+            int partVertCount = (segments + 1) * 2;
+            var vertices = new Vector3[partVertCount * 2];
+            var normals = new Vector3[partVertCount * 2];
+            var uvs = new Vector2[partVertCount * 2];
+            var colors = new Color[partVertCount * 2];
+            var triangles = new int[segments * 12];
+
+            for (int i = 0; i <= segments; i++)
+            {
+                float u = (float)i / segments;
+                float angle = u * Mathf.PI * 2f;
+                float cosA = Mathf.Cos(angle);
+                float sinA = Mathf.Sin(angle);
+                Vector3 radial = new Vector3(cosA, 0f, sinA);
+
+                int b0 = i * 2;
+                int b1 = b0 + 1;
+                vertices[b0] = new Vector3(cosA * bandRadius, -bandHalfH, sinA * bandRadius);
+                vertices[b1] = new Vector3(cosA * bandRadius, bandHalfH, sinA * bandRadius);
+                normals[b0] = radial;
+                normals[b1] = radial;
+                uvs[b0] = new Vector2(u, 0f);
+                uvs[b1] = new Vector2(u, 1f);
+                colors[b0] = Color.white;
+                colors[b1] = Color.white;
+
+                int r0 = partVertCount + (i * 2);
+                int r1 = r0 + 1;
+                vertices[r0] = new Vector3(cosA * innerFilamentR0, 0f, sinA * innerFilamentR0);
+                vertices[r1] = new Vector3(cosA * innerFilamentR1, 0f, sinA * innerFilamentR1);
+                normals[r0] = Vector3.up;
+                normals[r1] = Vector3.up;
+                // Sample the crisp double-hairline concentric border strip near v = 0.03..0.18
+                uvs[r0] = new Vector2(u, 0.03f);
+                uvs[r1] = new Vector2(u, 0.18f);
+                colors[r0] = Color.white;
+                colors[r1] = Color.white;
+            }
+
+            int tIdx = 0;
+            for (int i = 0; i < segments; i++)
+            {
+                int b0 = i * 2;
+                int b1 = b0 + 1;
+                int b2 = b0 + 2;
+                int b3 = b0 + 3;
+
+                triangles[tIdx++] = b0;
+                triangles[tIdx++] = b1;
+                triangles[tIdx++] = b2;
+
+                triangles[tIdx++] = b1;
+                triangles[tIdx++] = b3;
+                triangles[tIdx++] = b2;
+
+                int r0 = partVertCount + (i * 2);
+                int r1 = r0 + 1;
+                int r2 = r0 + 2;
+                int r3 = r0 + 3;
+
+                triangles[tIdx++] = r0;
+                triangles[tIdx++] = r1;
+                triangles[tIdx++] = r2;
+
+                triangles[tIdx++] = r1;
+                triangles[tIdx++] = r3;
+                triangles[tIdx++] = r2;
+            }
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_RunicWardRuneRingMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.vertices = vertices;
+            mesh.normals = normals;
+            mesh.uv = uvs;
+            mesh.colors = colors;
+            mesh.triangles = triangles;
+            mesh.RecalculateBounds();
+            _runicWardRuneRingMesh = mesh;
+            return _runicWardRuneRingMesh;
+        }
+
+        private static Texture2D GetOrBuildRunicWardRuneRingTexture()
+        {
+            if (_runicWardRuneRingTexture != null)
+            {
+                return _runicWardRuneRingTexture;
+            }
+
+            const int width = 256;
+            const int height = 64;
+            var tex = new Texture2D(width, height, TextureFormat.RGBA32, mipChain: false, linear: false)
+            {
+                name = "ValheimFlood_RunicWardRuneRingTex",
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapModeU = TextureWrapMode.Repeat,
+                wrapModeV = TextureWrapMode.Clamp
+            };
+
+            var pixels = new Color[width * height];
+            Color runeIceColor = new Color(0.68f, 0.97f, 1.0f, 1.0f);
+            Color runeCoreColor = new Color(0.88f, 1.0f, 1.0f, 1.0f);
+
+            // Start 100% transparent so the crystal-clear dome never loses visibility between rune strokes.
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                pixels[i] = new Color(runeIceColor.r, runeIceColor.g, runeIceColor.b, 0f);
+            }
+
+            // Delicate concentric hairline border filaments along top & bottom of the rune band.
+            for (int x = 0; x < width; x++)
+            {
+                float u = (float)x / width;
+                float pulse = 0.82f + (0.18f * Mathf.Sin(u * Mathf.PI * 2f * 16f));
+                BlendRunePixel(pixels, width, height, x, 5, runeIceColor, 0.08f * pulse);
+                BlendRunePixel(pixels, width, height, x, 8, runeCoreColor, 0.19f * pulse);
+                BlendRunePixel(pixels, width, height, x, 9, runeIceColor, 0.09f * pulse);
+
+                BlendRunePixel(pixels, width, height, x, 54, runeIceColor, 0.09f * pulse);
+                BlendRunePixel(pixels, width, height, x, 55, runeCoreColor, 0.19f * pulse);
+                BlendRunePixel(pixels, width, height, x, 58, runeIceColor, 0.08f * pulse);
+            }
+
+            // 16 Elder Futhark-inspired etched Norse glyphs evenly spaced around the equatorial band.
+            const int runeSlots = 16;
+            const float cellW = (float)width / runeSlots;
+            const float yBot = 16f;
+            const float yMid = 32f;
+            const float yTop = 48f;
+            const float strokeW = 1.15f;
+            const float runeAlpha = 0.28f;
+
+            for (int slot = 0; slot < runeSlots; slot++)
+            {
+                float cx = (slot + 0.5f) * cellW;
+                float xL = cx - 4.0f;
+                float xR = cx + 4.0f;
+
+                // Subtle diamond divider dot between adjacent runes
+                float sepX = slot * cellW;
+                DrawRuneSegment(pixels, width, height, sepX, yMid - 1.5f, sepX, yMid + 1.5f, 1.0f, runeIceColor, 0.18f);
+
+                switch (slot % 8)
+                {
+                    case 0: // Algiz (protection ward rune)
+                        DrawRuneSegment(pixels, width, height, cx, yBot, cx, yTop, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, cx, yMid + 2f, xL, yTop - 1f, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, cx, yMid + 2f, xR, yTop - 1f, strokeW, runeCoreColor, runeAlpha);
+                        break;
+                    case 1: // Ansuz
+                        DrawRuneSegment(pixels, width, height, xL + 1f, yBot, xL + 1f, yTop, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xL + 1f, yTop - 1f, xR, yMid + 5f, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xL + 1f, yMid + 4f, xR, yMid - 4f, strokeW, runeCoreColor, runeAlpha);
+                        break;
+                    case 2: // Tiwaz
+                        DrawRuneSegment(pixels, width, height, cx, yBot, cx, yTop, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xL, yTop - 7f, cx, yTop, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xR, yTop - 7f, cx, yTop, strokeW, runeCoreColor, runeAlpha);
+                        break;
+                    case 3: // Gebo
+                        DrawRuneSegment(pixels, width, height, xL, yBot + 2f, xR, yTop - 2f, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xL, yTop - 2f, xR, yBot + 2f, strokeW, runeCoreColor, runeAlpha);
+                        break;
+                    case 4: // Othala
+                        DrawRuneSegment(pixels, width, height, xL, yBot, cx, yMid, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xR, yBot, cx, yMid, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, cx, yMid, xL, yMid + 8f, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, cx, yMid, xR, yMid + 8f, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xL, yMid + 8f, cx, yTop, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xR, yMid + 8f, cx, yTop, strokeW, runeCoreColor, runeAlpha);
+                        break;
+                    case 5: // Raidho
+                        DrawRuneSegment(pixels, width, height, xL + 1f, yBot, xL + 1f, yTop, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xL + 1f, yTop, xR, yMid + 6f, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xR, yMid + 6f, xL + 1f, yMid, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xL + 1f, yMid, xR, yBot, strokeW, runeCoreColor, runeAlpha);
+                        break;
+                    case 6: // Sowilo
+                        DrawRuneSegment(pixels, width, height, xR, yTop, xL, yMid + 3f, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xL, yMid + 3f, xR, yMid - 3f, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, xR, yMid - 3f, xL, yBot, strokeW, runeCoreColor, runeAlpha);
+                        break;
+                    default: // Eihwaz
+                        DrawRuneSegment(pixels, width, height, cx, yBot, cx, yTop, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, cx, yTop, xR, yTop - 6f, strokeW, runeCoreColor, runeAlpha);
+                        DrawRuneSegment(pixels, width, height, cx, yBot, xL, yBot + 6f, strokeW, runeCoreColor, runeAlpha);
+                        break;
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            _runicWardRuneRingTexture = tex;
+            return _runicWardRuneRingTexture;
+        }
+
+        private static void DrawRuneSegment(
+            Color[] pixels,
+            int width,
+            int height,
+            float x0,
+            float y0,
+            float x1,
+            float y1,
+            float halfThickness,
+            Color color,
+            float peakAlpha)
+        {
+            int minX = Mathf.FloorToInt(Mathf.Min(x0, x1) - halfThickness - 1.5f);
+            int maxX = Mathf.CeilToInt(Mathf.Max(x0, x1) + halfThickness + 1.5f);
+            int minY = Mathf.Max(2, Mathf.FloorToInt(Mathf.Min(y0, y1) - halfThickness - 1.5f));
+            int maxY = Mathf.Min(height - 3, Mathf.CeilToInt(Mathf.Max(y0, y1) + halfThickness + 1.5f));
+
+            float vx = x1 - x0;
+            float vy = y1 - y0;
+            float lenSq = (vx * vx) + (vy * vy);
+
+            for (int y = minY; y <= maxY; y++)
+            {
+                for (int x = minX; x <= maxX; x++)
+                {
+                    float wx = x - x0;
+                    float wy = y - y0;
+                    float t = lenSq > 0.0001f ? Mathf.Clamp01(((wx * vx) + (wy * vy)) / lenSq) : 0f;
+                    float dx = wx - (t * vx);
+                    float dy = wy - (t * vy);
+                    float dist = Mathf.Sqrt((dx * dx) + (dy * dy));
+                    if (dist > halfThickness + 1.0f)
+                    {
+                        continue;
+                    }
+
+                    float coverage = 1f - Mathf.SmoothStep(halfThickness * 0.45f, halfThickness + 1.0f, dist);
+                    if (coverage > 0.001f)
+                    {
+                        BlendRunePixel(pixels, width, height, x, y, color, coverage * peakAlpha);
+                    }
+                }
+            }
+        }
+
+        private static void BlendRunePixel(Color[] pixels, int width, int height, int x, int y, Color color, float alpha)
+        {
+            if (y <= 0 || y >= height - 1)
+            {
+                return;
+            }
+
+            int wrappedX = ((x % width) + width) % width;
+            int idx = (y * width) + wrappedX;
+            if (alpha > pixels[idx].a)
+            {
+                pixels[idx] = new Color(color.r, color.g, color.b, Mathf.Clamp01(alpha));
+            }
+        }
+
+        private static Material GetOrBuildRunicWardRuneRingMaterial()
+        {
+            if (_runicWardRuneRingMaterial != null)
+            {
+                return _runicWardRuneRingMaterial;
+            }
+
+            Shader shader = Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Sprites/Default")
+                ?? Shader.Find("UI/Default");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_RunicWardRuneRingMat",
+                hideFlags = HideFlags.HideAndDontSave,
+                renderQueue = 3002
+            };
+
+            Texture2D runeTex = GetOrBuildRunicWardRuneRingTexture();
+            if (runeTex != null && mat.HasProperty("_MainTex"))
+            {
+                mat.SetTexture("_MainTex", runeTex);
+            }
+
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", Color.white);
+            }
+
+            if (mat.HasProperty("_ColorMode"))
+            {
+                mat.SetFloat("_ColorMode", 0f);
+            }
+
+            if (mat.HasProperty("_Mode"))
+            {
+                mat.SetFloat("_Mode", 2f);
+            }
+
+            if (mat.HasProperty("_SrcBlend"))
+            {
+                mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            }
+
+            if (mat.HasProperty("_DstBlend"))
+            {
+                mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+            }
+
+            if (mat.HasProperty("_ZWrite"))
+            {
+                mat.SetInt("_ZWrite", 0);
+            }
+
+            if (mat.HasProperty("_Cull"))
+            {
+                mat.SetInt("_Cull", (int)CullMode.Off);
+            }
+
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.EnableKeyword("_ALPHABLEND_ON");
+            mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+
+            _runicWardRuneRingMaterial = mat;
+            return _runicWardRuneRingMaterial;
         }
 
         // -----------------------------------------------------------------
@@ -935,8 +2067,8 @@ namespace ValheimFlood.Combat
                 localPos,
                 Quaternion.identity,
                 RunicWardPylonObjectName,
-                lightRange: 9f,
-                lightIntensity: 2.2f,
+                lightRange: 2.6f,
+                lightIntensity: 1.30f,
                 lightColor: ShipWardLightColor);
         }
 
@@ -946,6 +2078,9 @@ namespace ValheimFlood.Combat
 
         public static void Dispose()
         {
+            _hiddenVanillaRaftShipIds.Clear();
+            DrakkarShipEngine.DisposeSharedAssets();
+
             for (int i = 0; i < AllAssets.Length; i++)
             {
                 AllAssets[i].Dispose();
@@ -957,10 +2092,64 @@ namespace ValheimFlood.Combat
                 _runicWardDomeMaterial = null;
             }
 
+            if (_runicWardDomeTexture != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardDomeTexture);
+                _runicWardDomeTexture = null;
+            }
+
             if (_runicWardDomeMesh != null)
             {
                 UnityEngine.Object.Destroy(_runicWardDomeMesh);
                 _runicWardDomeMesh = null;
+            }
+
+            if (_runicWardRimMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardRimMaterial);
+                _runicWardRimMaterial = null;
+            }
+
+            if (_runicWardRimTexture != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardRimTexture);
+                _runicWardRimTexture = null;
+            }
+
+            if (_runicWardRimMesh != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardRimMesh);
+                _runicWardRimMesh = null;
+            }
+
+            if (_runicWardRuneRingMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardRuneRingMaterial);
+                _runicWardRuneRingMaterial = null;
+            }
+
+            if (_runicWardRuneRingTexture != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardRuneRingTexture);
+                _runicWardRuneRingTexture = null;
+            }
+
+            if (_runicWardRuneRingMesh != null)
+            {
+                UnityEngine.Object.Destroy(_runicWardRuneRingMesh);
+                _runicWardRuneRingMesh = null;
+            }
+
+            if (_ballistaPedestalMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaPedestalMaterial);
+                _ballistaPedestalMaterial = null;
+            }
+
+            if (_ballistaPedestalMesh != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaPedestalMesh);
+                _ballistaPedestalMesh = null;
             }
         }
 
@@ -1064,9 +2253,13 @@ namespace ValheimFlood.Combat
                 asset.NormalTex = LoadEmbeddedTexture(asset.NormalResource, linear: true, $"ValheimFlood_{asset.AssetKey}Normal");
             }
 
-            if (asset.EnableEmission && asset.EmissionTex == null && !string.IsNullOrEmpty(asset.EmissionResource))
+            if (asset.EnableEmission && !asset.UseAlbedoAsEmission && asset.EmissionTex == null && !string.IsNullOrEmpty(asset.EmissionResource))
             {
-                asset.EmissionTex = LoadEmbeddedTexture(asset.EmissionResource, linear: false, $"ValheimFlood_{asset.AssetKey}Emission");
+                asset.EmissionTex = LoadEmbeddedTexture(
+                    asset.EmissionResource,
+                    linear: false,
+                    $"ValheimFlood_{asset.AssetKey}Emission",
+                    skipIfPureBlack: true);
             }
 
             Material sourceMat = null;
@@ -1138,14 +2331,21 @@ namespace ValheimFlood.Combat
                 mat.SetTexture("_MetallicGlossMap", null);
             }
 
+            mat.DisableKeyword("_METALLICGLOSSMAP");
+
             if (mat.HasProperty("_Metallic"))
             {
-                mat.SetFloat("_Metallic", 0.05f);
+                mat.SetFloat("_Metallic", 0.0f);
             }
 
             if (mat.HasProperty("_Glossiness"))
             {
                 mat.SetFloat("_Glossiness", 0.18f);
+            }
+
+            if (mat.HasProperty("_Smoothness"))
+            {
+                mat.SetFloat("_Smoothness", 0.18f);
             }
 
             if (mat.HasProperty("_Color"))
@@ -1176,9 +2376,10 @@ namespace ValheimFlood.Combat
 
             if (asset.EnableEmission)
             {
-                if (asset.EmissionTex != null && mat.HasProperty("_EmissionMap"))
+                Texture2D emissionTex = asset.UseAlbedoAsEmission ? asset.AlbedoTex : asset.EmissionTex;
+                if (emissionTex != null && mat.HasProperty("_EmissionMap"))
                 {
-                    mat.SetTexture("_EmissionMap", asset.EmissionTex);
+                    mat.SetTexture("_EmissionMap", emissionTex);
                 }
 
                 if (mat.HasProperty("_EmissionColor"))
@@ -1485,7 +2686,11 @@ namespace ValheimFlood.Combat
             return float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
         }
 
-        private static Texture2D LoadEmbeddedTexture(string resourceName, bool linear, string texName)
+        private static Texture2D LoadEmbeddedTexture(
+            string resourceName,
+            bool linear,
+            string texName,
+            bool skipIfPureBlack = false)
         {
             byte[] pngBytes = ReadEmbeddedBytes(resourceName);
             if (pngBytes == null || pngBytes.Length == 0)
@@ -1507,10 +2712,42 @@ namespace ValheimFlood.Combat
                 return null;
             }
 
-            tex.filterMode = FilterMode.Point;
+            if (skipIfPureBlack && IsTexturePureBlack(tex))
+            {
+                UnityEngine.Object.Destroy(tex);
+                return null;
+            }
+
+            tex.filterMode = FilterMode.Trilinear;
+            tex.anisoLevel = 4;
             tex.wrapMode = TextureWrapMode.Clamp;
             tex.Apply(updateMipmaps: true, makeNoLongerReadable: true);
             return tex;
+        }
+
+        private static bool IsTexturePureBlack(Texture2D tex)
+        {
+            if (tex == null)
+            {
+                return true;
+            }
+
+            Color32[] pixels = tex.GetPixels32();
+            if (pixels == null || pixels.Length == 0)
+            {
+                return true;
+            }
+
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                Color32 c = pixels[i];
+                if (c.r > 2 || c.g > 2 || c.b > 2)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private static string ReadEmbeddedText(string resourceName)

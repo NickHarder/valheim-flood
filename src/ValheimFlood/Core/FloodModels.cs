@@ -1926,25 +1926,25 @@ namespace ValheimFlood.Core
         }
 
         private static readonly float[] LongshipShieldZ = { -4.00f, -2.48f, -0.96f, 0.56f, 2.08f, 3.60f };
-        private static readonly float[] LongshipShieldXMag = { 1.48f, 1.82f, 1.96f, 1.96f, 1.82f, 1.50f };
+        private static readonly float[] LongshipShieldXMag = { 1.72f, 2.06f, 2.20f, 2.20f, 2.06f, 1.74f };
         private static readonly float[] KarveShieldZ = { -1.95f, -0.65f, 0.65f, 1.95f };
-        private static readonly float[] KarveShieldXMag = { 1.22f, 1.46f, 1.46f, 1.22f };
+        private static readonly float[] KarveShieldXMag = { 1.36f, 1.60f, 1.60f, 1.36f };
 
         /// <summary>
         /// Returns canonical exterior gunwale shield placement coordinates for <see cref="FloodShipClass.Longship"/>
-        /// (12 shields: 6 starboard + 6 port tracing the outer sheer strake with <c>|localX| &gt;= 1.48m</c>)
-        /// and <see cref="FloodShipClass.Karve"/> (8 shields: 4 starboard + 4 port).
+        /// (12 shields: 6 starboard + 6 port tracing the outer sheer strake at <c>localY = 1.32m</c> with
+        /// <c>|localX| in [1.72m, 2.20m]</c>) and <see cref="FloodShipClass.Karve"/> (8 shields: 4 starboard + 4 port).
         /// </summary>
         public static ExteriorGunwaleShieldPlacement[] GetExteriorGunwaleShieldPlacements(FloodShipClass shipClass)
         {
             if (shipClass == FloodShipClass.Longship)
             {
-                return BuildSymmetricGunwaleShieldPlacements(LongshipShieldZ, LongshipShieldXMag, 1.02f);
+                return BuildSymmetricGunwaleShieldPlacements(LongshipShieldZ, LongshipShieldXMag, 1.32f);
             }
 
             if (shipClass == FloodShipClass.Karve)
             {
-                return BuildSymmetricGunwaleShieldPlacements(KarveShieldZ, KarveShieldXMag, 0.86f);
+                return BuildSymmetricGunwaleShieldPlacements(KarveShieldZ, KarveShieldXMag, 1.04f);
             }
 
             return Array.Empty<ExteriorGunwaleShieldPlacement>();

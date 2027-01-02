@@ -133,14 +133,6 @@ namespace ValheimFlood.Arena
             "wood_beam"
         };
 
-        private static readonly Vector2[] HarborOuterPierCornerOffsetsXZ =
-        {
-            new Vector2(-36f, -36f),
-            new Vector2(36f, -36f),
-            new Vector2(-36f, 36f),
-            new Vector2(36f, 36f)
-        };
-
         private const float BuildBayClutterSweepIntervalSec = 1.0f;
         private static float _nextBuildBayClutterSweepTime;
         private static readonly List<GameObject> HiddenBuildBayClutter = new List<GameObject>(32);
@@ -638,6 +630,7 @@ namespace ValheimFlood.Arena
 
             int bayCount = activeTeamCount <= 0 ? 4 : Mathf.Clamp(activeTeamCount, 1, 4);
             _cornerLanternRoot = new GameObject("ValheimFlood_BayCornerLanterns");
+            _cornerLanternRoot.hideFlags = HideFlags.HideAndDontSave;
 
             ZNetScene netScene = ZNetScene.instance;
             GameObject lanternPrefab = ResolveFirstAvailablePrefab(netScene, CornerLanternPrefabFallbacks);
@@ -657,6 +650,7 @@ namespace ValheimFlood.Arena
                 for (int bay = 1; bay <= bayCount; bay++)
                 {
                     GameObject bayRoot = new GameObject($"ValheimFlood_Bay{bay}_LanternRoot");
+                    bayRoot.hideFlags = HideFlags.HideAndDontSave;
                     bayRoot.transform.SetParent(_cornerLanternRoot.transform, false);
                     BayCornerLanternRoots[bay] = bayRoot;
 
@@ -729,10 +723,10 @@ namespace ValheimFlood.Arena
         }
 
         /// <summary>
-        /// Spawns zero-ZDO client-side CoastalOcean harbor dressing (headless-gated):
-        /// 1. At the resolved dry-land Shoreline Spectator Overlook: Viking Beach Campfire &amp; Mead Bench
-        ///    Overlook (warm campfire flame/light, wooden bench, and Viking banner facing the harbor).
-        /// 2. Around the CoastalOcean outer pier corners: Norse mooring posts &amp; fluttering Viking banner pennants.
+        /// Spawns zero-ZDO client-side CoastalOcean harbor dressing (headless-gated) strictly on the
+        /// dry-land Shoreline Spectator Overlook (campfire, mead bench, grounded banner, and twin
+        /// carved Dragon-Prow overlook posts), leaving the open coastal sailing channel completely
+        /// free of stray vertical mooring poles.
         /// Every decorative prefab is instantiated under an inactive HideFlags.HideAndDontSave staging holder
         /// with ZNetView.m_forceDisableInit = true in try/finally and stripped of gameplay/ZDO components
         /// before reparenting and activation.
@@ -767,75 +761,8 @@ namespace ValheimFlood.Arena
             {
                 ZNetScene netScene = ZNetScene.instance;
 
-                // 1. CoastalOcean outer pier corners: Norse mooring posts & fluttering Viking banner pennants
-                GameObject mooringPrefab = ResolveFirstAvailablePrefab(netScene, HarborMooringPrefabFallbacks);
-                GameObject bannerPrimary = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, "piece_banner01");
-                GameObject bannerSecondary = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, "piece_banner04");
-
-                float mooringTopY = BuildDeckWorldY + 1.2f;
-                float bannerBaseY = BuildDeckWorldY + 2.1f;
-
-                for (int i = 0; i < HarborOuterPierCornerOffsetsXZ.Length; i++)
-                {
-                    Vector2 corner = HarborOuterPierCornerOffsetsXZ[i];
-                    Vector3 cornerWorld = new Vector3(origin.x + corner.x, BuildDeckWorldY, origin.z + corner.y);
-                    Vector3 toHarbor = new Vector3(origin.x - cornerWorld.x, 0f, origin.z - cornerWorld.z);
-                    Vector3 toHarborNorm = toHarbor.sqrMagnitude > 0.001f ? toHarbor.normalized : Vector3.forward;
-                    Quaternion faceHarbor = Quaternion.LookRotation(toHarborNorm, Vector3.up);
-                    Vector3 outward = -toHarborNorm;
-
-                    // Vertical seabed-to-deck mooring piling flanking the sea-wall corner
-                    float postX = cornerWorld.x + outward.x * 1.4f;
-                    float postZ = cornerWorld.z + outward.z * 1.4f;
-                    for (float py = mooringTopY; py >= CoastalHarborMath.CoastalHarborSeabedY; py -= 4.0f)
-                    {
-                        Vector3 postPos = new Vector3(postX, py, postZ);
-                        GameObject post = InstantiateZeroZdoDecorativeVisual(
-                            mooringPrefab,
-                            stagingHolder.transform,
-                            postPos,
-                            faceHarbor,
-                            $"ValheimFlood_HarborMooringPost_{i + 1}_{Mathf.RoundToInt(py)}");
-
-                        if (post != null)
-                        {
-                            post.transform.SetParent(_coastalHarborDressingRoot.transform, true);
-                            post.SetActive(true);
-                        }
-                    }
-
-                    // Fluttering Viking banner pennant mounted flush onto the inward face of the mooring piling
-                    GameObject bannerPrefab = (i % 2 == 0) ? bannerPrimary : bannerSecondary;
-                    Vector3 bannerPos = new Vector3(
-                        postX + toHarborNorm.x * 0.16f,
-                        bannerBaseY,
-                        postZ + toHarborNorm.z * 0.16f);
-                    GameObject banner = InstantiateZeroZdoDecorativeVisual(
-                        bannerPrefab,
-                        stagingHolder.transform,
-                        bannerPos,
-                        faceHarbor,
-                        $"ValheimFlood_HarborBanner_{i + 1}");
-
-                    if (banner != null)
-                    {
-                        banner.transform.SetParent(_coastalHarborDressingRoot.transform, true);
-                        banner.SetActive(true);
-                    }
-
-                    // Crown the two front Shipwright harbor entrance mooring posts with custom 3D dragonhead prows
-                    if (i == 0 || i == 1)
-                    {
-                        Vector3 prowPos = new Vector3(postX, mooringTopY + 2.02f, postZ);
-                        FloodCustomModelBuilder.CreateHarborPierDragonProw(
-                            prowPos,
-                            faceHarbor,
-                            _coastalHarborDressingRoot.transform,
-                            $"ValheimFlood_HarborPierDragonProw_{i + 1}");
-                    }
-                }
-
-                // 2. Shoreline Spectator Overlook: Cozy Viking Beach Campfire & Mead Bench Overlook
+                // Dry-land Shoreline Spectator Overlook: Cozy Viking Beach Campfire, Mead Bench & Twin Dragon-Prow Posts
+                // (Zero isolated vertical mooring poles in the open coastal sailing channel.)
                 if (OceanLocatorService.TryResolveShorelineSpectatorPerch(origin, out Vector3 perchPos, out Quaternion lookRot))
                 {
                     _hasCachedShorelineOverlook = true;
@@ -963,6 +890,36 @@ namespace ValheimFlood.Arena
             {
                 banner.transform.SetParent(dressingRoot, true);
                 banner.SetActive(true);
+            }
+
+            // Twin dry-land Dragon-Prow figurehead posts framing the Shoreline Spectator Overlook (never in open water)
+            float[] prowSideOffsets = { -3.1f, 3.1f };
+            for (int p = 0; p < prowSideOffsets.Length; p++)
+            {
+                Vector3 prowBase = perchPos + (forward * 2.15f) + (right * prowSideOffsets[p]);
+                float prowGroundY = SampleShorelineGroundY(prowBase.x, prowBase.z, perchPos.y);
+                if (prowGroundY < FloodConstants.SeaLevelY + 0.5f)
+                {
+                    continue;
+                }
+
+                GameObject prowPost = InstantiateZeroZdoDecorativeVisual(
+                    overlookPostPrefab,
+                    stagingParent,
+                    new Vector3(prowBase.x, prowGroundY + 1.15f, prowBase.z),
+                    lookRot,
+                    $"ValheimFlood_OverlookDragonPost_{p + 1}");
+                if (prowPost != null)
+                {
+                    prowPost.transform.SetParent(dressingRoot, true);
+                    prowPost.SetActive(true);
+                }
+
+                FloodCustomModelBuilder.CreateHarborPierDragonProw(
+                    new Vector3(prowBase.x, prowGroundY + 2.35f, prowBase.z),
+                    lookRot,
+                    dressingRoot,
+                    $"ValheimFlood_HarborPierDragonProw_{p + 1}");
             }
         }
 
@@ -1333,9 +1290,8 @@ namespace ValheimFlood.Arena
             }
 
             bool isPerimeter = Mathf.Abs(entry.PosX) >= 28f || Mathf.Abs(entry.PosZ) >= 28f;
-            bool isPierOrTower = lower.Contains("pillar") || lower.Contains("pole") ||
-                                 lower.Contains("wall") || lower.Contains("floor");
-            return isPierOrTower && (isPerimeter || entry.PosY >= 4.0f);
+            bool isDeckOrWall = lower.Contains("wall") || lower.Contains("floor");
+            return isDeckOrWall && (isPerimeter || entry.PosY >= 4.0f);
         }
 
         private static bool IsStoneLikePrefab(string prefabName)
@@ -1802,6 +1758,7 @@ namespace ValheimFlood.Arena
             }
 
             var lightBeacon = new GameObject($"ValheimFlood_Bay{bayIndex}_Beacon_{cornerIndex}");
+            lightBeacon.hideFlags = HideFlags.HideAndDontSave;
             lightBeacon.transform.position = cornerPos + Vector3.up * 0.85f;
 
             Light fallbackLight = lightBeacon.AddComponent<Light>();

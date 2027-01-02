@@ -24,6 +24,8 @@ namespace ValheimFlood.Arena
         private const float DunkEventCooldownSec = 6.0f;
         private const float DunkSerpentSteerDurationSec = 4.0f;
         private const int VisualSerpentCount = 2;
+        public const float MinVisualSerpentOrbitRadiusMeters = 38.0f;
+        private const float MinVisualSerpentBuildBayClearanceMeters = 16.0f;
 
         private sealed class ActiveBasaltPad
         {
@@ -53,6 +55,7 @@ namespace ValheimFlood.Arena
         private static GameObject _safetyFloor;
         private static GameObject _visualRoot;
         private static GameObject _waterPlane;
+        private static Mesh _waterMesh;
         private static Material _waterMaterial;
         private static float _visualClock;
         private static bool _serpentsSpawnAttempted;
@@ -735,6 +738,12 @@ namespace ValheimFlood.Arena
                 _waterPlane = null;
             }
 
+            if (_waterMesh != null)
+            {
+                UnityEngine.Object.Destroy(_waterMesh);
+                _waterMesh = null;
+            }
+
             if (_visualRoot != null)
             {
                 UnityEngine.Object.Destroy(_visualRoot);
@@ -879,6 +888,12 @@ namespace ValheimFlood.Arena
                     _waterPlane = null;
                 }
 
+                if (_waterMesh != null)
+                {
+                    UnityEngine.Object.Destroy(_waterMesh);
+                    _waterMesh = null;
+                }
+
                 if (_waterMaterial != null)
                 {
                     UnityEngine.Object.Destroy(_waterMaterial);
@@ -887,30 +902,25 @@ namespace ValheimFlood.Arena
             }
             else if (_waterPlane == null)
             {
-                _waterPlane = GameObject.CreatePrimitive(PrimitiveType.Quad);
-                _waterPlane.name = "ValheimFlood_WaterPlane";
+                _waterPlane = new GameObject("ValheimFlood_WaterPlane");
+                _waterPlane.hideFlags = HideFlags.HideAndDontSave;
                 _waterPlane.transform.SetParent(_visualRoot.transform, false);
                 _waterPlane.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
                 _waterPlane.transform.localScale = new Vector3(WaterPlaneSizeMeters, WaterPlaneSizeMeters, 1f);
 
-                Collider col = _waterPlane.GetComponent<Collider>();
-                if (col != null)
+                _waterMesh = CreateUnitQuadMesh();
+                MeshFilter mf = _waterPlane.AddComponent<MeshFilter>();
+                mf.sharedMesh = _waterMesh;
+
+                MeshRenderer renderer = _waterPlane.AddComponent<MeshRenderer>();
+                _waterMaterial = CreateBasinWaterMaterial();
+                if (_waterMaterial != null)
                 {
-                    UnityEngine.Object.Destroy(col);
+                    renderer.sharedMaterial = _waterMaterial;
                 }
 
-                Renderer renderer = _waterPlane.GetComponent<Renderer>();
-                if (renderer != null)
-                {
-                    _waterMaterial = CreateBasinWaterMaterial();
-                    if (_waterMaterial != null)
-                    {
-                        renderer.sharedMaterial = _waterMaterial;
-                    }
-
-                    renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                    renderer.receiveShadows = false;
-                }
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
             }
 
             if (!_serpentsSpawnAttempted && VisualSerpents.Count < VisualSerpentCount && ZNetScene.instance != null)
@@ -918,6 +928,39 @@ namespace ValheimFlood.Arena
                 _serpentsSpawnAttempted = true;
                 SpawnZeroZdoVisualSerpents();
             }
+        }
+
+        private static Mesh CreateUnitQuadMesh()
+        {
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_WaterPlaneMesh",
+                hideFlags = HideFlags.HideAndDontSave,
+                vertices = new[]
+                {
+                    new Vector3(-0.5f, -0.5f, 0f),
+                    new Vector3(0.5f, -0.5f, 0f),
+                    new Vector3(0.5f, 0.5f, 0f),
+                    new Vector3(-0.5f, 0.5f, 0f)
+                },
+                normals = new[]
+                {
+                    Vector3.back,
+                    Vector3.back,
+                    Vector3.back,
+                    Vector3.back
+                },
+                uv = new[]
+                {
+                    new Vector2(0f, 0f),
+                    new Vector2(1f, 0f),
+                    new Vector2(1f, 1f),
+                    new Vector2(0f, 1f)
+                },
+                triangles = new[] { 0, 2, 1, 0, 3, 2 }
+            };
+            mesh.RecalculateBounds();
+            return mesh;
         }
 
         private static Material CreateBasinWaterMaterial()
@@ -1077,10 +1120,11 @@ namespace ValheimFlood.Arena
             }
 
             Vector3 origin = FloodBasinManager.BasinOrigin;
+            bool coastal = FloodBasinManager.IsCoastalOceanMode;
             Player local = Player.m_localPlayer;
             bool localSubmerged = local != null && IsPointSubmerged(local.transform.position);
 
-            bool steerActive = _serpentSteerIndex >= 0 && Time.time < _serpentSteerUntilTime;
+            bool steerActive = localSubmerged && _serpentSteerIndex >= 0 && Time.time < _serpentSteerUntilTime;
 
             for (int i = 0; i < VisualSerpents.Count; i++)
             {
@@ -1090,21 +1134,41 @@ namespace ValheimFlood.Arena
                     continue;
                 }
 
-                float radius = i == 0 ? 17.5f : 29.0f;
-                float angularSpeed = i == 0 ? 0.34f : -0.24f;
+                // Keep visual Sea Serpents patrolling the outer fjord ring (>= 38m from BasinOrigin)
+                // with a smooth diagonal bulge around the 4 build bays ((±22, ±22), r = 31.1m)
+                // so they frame the distant horizon cleanly instead of photobombing close-up raft bays.
+                float baseRadius = i == 0
+                    ? (coastal ? 42.0f : 39.5f)
+                    : (coastal ? 50.0f : 43.0f);
+                float bayBulge = i == 0
+                    ? 7.5f
+                    : (coastal ? 6.5f : 6.0f);
+                float angularSpeed = i == 0
+                    ? (coastal ? 0.16f : 0.18f)
+                    : (coastal ? -0.13f : -0.15f);
                 float angle = _visualClock * angularSpeed + i * Mathf.PI;
 
-                float x = origin.x + Mathf.Cos(angle) * radius;
-                float z = origin.z + Mathf.Sin(angle) * radius;
+                float sin2 = Mathf.Sin(2f * angle);
+                float radius = Mathf.Max(MinVisualSerpentOrbitRadiusMeters, baseRadius + (bayBulge * sin2 * sin2));
+                float dRadiusDTheta = bayBulge * Mathf.Sin(4f * angle);
+
+                float cosA = Mathf.Cos(angle);
+                float sinA = Mathf.Sin(angle);
+                float x = origin.x + (cosA * radius);
+                float z = origin.z + (sinA * radius);
                 float y = CurrentWaterY - 0.55f + Mathf.Sin(_visualClock * 2.1f + i * 1.7f) * 0.16f;
                 Vector3 pos = new Vector3(x, y, z);
 
                 float dirSign = angularSpeed >= 0f ? 1f : -1f;
-                Vector3 tangent = new Vector3(-Mathf.Sin(angle) * dirSign, 0f, Mathf.Cos(angle) * dirSign);
+                float dxDTheta = (dRadiusDTheta * cosA) - (radius * sinA);
+                float dzDTheta = (dRadiusDTheta * sinA) + (radius * cosA);
+                Vector3 tangent = new Vector3(dxDTheta * dirSign, 0f, dzDTheta * dirSign);
 
                 if (steerActive && i == _serpentSteerIndex)
                 {
                     Vector3 dunkTarget = new Vector3(_serpentSteerTargetXZ.x, y, _serpentSteerTargetXZ.y);
+                    ClampSerpentOutsideHarborAndBuildBays(origin, ref dunkTarget);
+
                     Vector3 currentPos = serpent.transform.position;
                     Vector3 toDunk = dunkTarget - currentPos;
                     toDunk.y = 0f;
@@ -1135,10 +1199,70 @@ namespace ValheimFlood.Arena
                     }
                 }
 
+                ClampSerpentOutsideHarborAndBuildBays(origin, ref pos);
+
+                // In Coastal Ocean coves, smoothly dive under any shallow shoreline spit so the
+                // patrolling serpent never clips through dry beaches or coastal rocks.
+                if (coastal && WorldGenerator.instance != null)
+                {
+                    float seabedY = WorldGenerator.instance.GetHeight(pos.x, pos.z);
+                    if (seabedY > CurrentWaterY - 2.0f)
+                    {
+                        float shallowExcess = seabedY - (CurrentWaterY - 2.0f);
+                        pos.y -= Mathf.Clamp((shallowExcess * 1.5f) + 1.5f, 0f, 7.5f);
+                    }
+                }
+
                 serpent.transform.position = pos;
                 if (tangent.sqrMagnitude > 0.001f)
                 {
                     serpent.transform.rotation = Quaternion.LookRotation(tangent.normalized, Vector3.up);
+                }
+            }
+        }
+
+        private static void ClampSerpentOutsideHarborAndBuildBays(Vector3 origin, ref Vector3 pos)
+        {
+            float dx = pos.x - origin.x;
+            float dz = pos.z - origin.z;
+            float distSq = (dx * dx) + (dz * dz);
+            const float minOriginRadiusSq = MinVisualSerpentOrbitRadiusMeters * MinVisualSerpentOrbitRadiusMeters;
+
+            if (distSq < minOriginRadiusSq)
+            {
+                if (distSq > 0.0001f)
+                {
+                    float invDist = MinVisualSerpentOrbitRadiusMeters / Mathf.Sqrt(distSq);
+                    dx *= invDist;
+                    dz *= invDist;
+                }
+                else
+                {
+                    dx = MinVisualSerpentOrbitRadiusMeters;
+                    dz = 0f;
+                }
+
+                pos.x = origin.x + dx;
+                pos.z = origin.z + dz;
+            }
+
+            // Guarantee clearance from all 4 build bays ((±22, ±22) relative to BasinOrigin)
+            // by pushing radially outward from BasinOrigin if a steered serpent approaches a bay.
+            const float bayOffset = CoastalHarborMath.BuildBayCenterOffsetXZ;
+            const float minBayClearSq = MinVisualSerpentBuildBayClearanceMeters * MinVisualSerpentBuildBayClearanceMeters;
+            float absX = Mathf.Abs(pos.x - origin.x);
+            float absZ = Mathf.Abs(pos.z - origin.z);
+            float bdx = absX - bayOffset;
+            float bdz = absZ - bayOffset;
+            if ((bdx * bdx) + (bdz * bdz) < minBayClearSq)
+            {
+                float curDist = Mathf.Sqrt(((pos.x - origin.x) * (pos.x - origin.x)) + ((pos.z - origin.z) * (pos.z - origin.z)));
+                float targetRadius = (bayOffset * 1.41421356f) + MinVisualSerpentBuildBayClearanceMeters;
+                if (curDist > 0.0001f && curDist < targetRadius)
+                {
+                    float scale = targetRadius / curDist;
+                    pos.x = origin.x + ((pos.x - origin.x) * scale);
+                    pos.z = origin.z + ((pos.z - origin.z) * scale);
                 }
             }
         }
