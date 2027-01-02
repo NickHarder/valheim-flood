@@ -86,11 +86,11 @@ stone_pillar;Building;-4;6;-36;0;0;0;1
 stone_pillar;Building;4;6;-36;0;0;0;1
 piece_icecube;Building;0;11.5;-38;0;0;0;1
 // Frost Beacon Torches & Dvergr Lanterns (8 pieces)
-piece_groundtorch_blue;Furniture;-40;8.5;-40;0;0;0;1
-piece_groundtorch_blue;Furniture;40;8.5;-40;0;0;0;1
-piece_groundtorch_blue;Furniture;-40;8.5;40;0;0;0;1
-piece_groundtorch_blue;Furniture;40;8.5;40;0;0;0;1
-piece_dvergr_lantern;Furniture;-6;11.5;-36;0;0;0;1
-piece_dvergr_lantern;Furniture;6;11.5;-36;0;0;0;1
+piece_groundtorch_blue;Furniture;-42;11;-42;0;0;0;1
+piece_groundtorch_blue;Furniture;42;11;-42;0;0;0;1
+piece_groundtorch_blue;Furniture;-42;11;42;0;0;0;1
+piece_groundtorch_blue;Furniture;42;11;42;0;0;0;1
+piece_dvergr_lantern;Furniture;-4;11;-36;0;0;0;1
+piece_dvergr_lantern;Furniture;4;11;-36;0;0;0;1
 piece_groundtorch_blue;Furniture;-4;10.5;0;0;0;0;1
 piece_groundtorch_blue;Furniture;4;10.5;0;0;0;0;1

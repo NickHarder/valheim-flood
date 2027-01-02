@@ -21,9 +21,16 @@ namespace ValheimFlood.UI
     /// </summary>
     public static class FloodHostMenuModal
     {
+        private enum HostModalTab
+        {
+            HostControls = 0,
+            HowToPlay = 1
+        }
+
         // Cached static GUILayoutOption arrays for near-zero GC
         private static readonly GUILayoutOption[] OptNone = Array.Empty<GUILayoutOption>();
         private static readonly GUILayoutOption[] OptCloseButton = { GUILayout.Width(104f), GUILayout.Height(28f) };
+        private static readonly GUILayoutOption[] OptTabButton = { GUILayout.Height(30f) };
         private static readonly GUILayoutOption[] OptScrollExpand = { GUILayout.ExpandHeight(true) };
         private static readonly GUILayoutOption[] OptModeButton = { GUILayout.Height(32f) };
         private static readonly GUILayoutOption[] OptBasinButton = { GUILayout.Height(30f) };
@@ -55,8 +62,8 @@ namespace ValheimFlood.UI
             "SunkenSwampCrypts",
             "PlainsFulingLagoon"
         };
-        private static readonly string HostTitleText =
-            $"<color=#FFE082><b>VALHEIM FLOOD v{FloodConstants.PluginVersion} — HOST CONTROL PANEL</b></color>  <size=12><color=#EADBC0>[F7]</color></size>";
+        private static HostModalTab _activeTab = HostModalTab.HostControls;
+        private static Vector2 _guideScrollPos;
 
         private static bool _isOpen;
         private static bool _isBlockingInput;
@@ -270,9 +277,14 @@ namespace ValheimFlood.UI
                 GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
 
                 // Header bar
+                string menuKeyLabel = FloodConfig.MenuKeyLabel;
+                string shopKeyLabel = FloodConfig.ShopKeyLabel;
+                string sbKeyLabel = FloodConfig.ScoreboardKeyLabel;
+                string utilKeyLabel = FloodConfig.UtilityKeyLabel;
+
                 GUILayout.BeginHorizontal(OptNone);
                 GUILayout.Label(
-                    HostTitleText,
+                    $"<color=#FFE082><b>VALHEIM FLOOD v{FloodConstants.PluginVersion} — HOST CONTROL PANEL</b></color>  <size=12><color=#EADBC0>[{menuKeyLabel}]</color></size>",
                     _titleStyle,
                     OptNone);
             GUILayout.FlexibleSpace();
@@ -297,6 +309,37 @@ namespace ValheimFlood.UI
 
             GUILayout.Space(6f);
 
+            // Top-level Modal Tabs: Host Controls vs How to Play & Keybinds
+            GUILayout.BeginHorizontal(OptNone);
+            if (GUILayout.Button(
+                _activeTab == HostModalTab.HostControls ? "★ Host Controls" : "Host Controls",
+                _activeTab == HostModalTab.HostControls ? _btnSelectedStyle : _btnStyle,
+                OptTabButton))
+            {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
+                _activeTab = HostModalTab.HostControls;
+            }
+
+            GUILayout.Space(6f);
+
+            if (GUILayout.Button(
+                _activeTab == HostModalTab.HowToPlay ? "★ How to Play & Keybinds" : "How to Play & Keybinds",
+                _activeTab == HostModalTab.HowToPlay ? _btnSelectedStyle : _btnStyle,
+                OptTabButton))
+            {
+                FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button");
+                _activeTab = HostModalTab.HowToPlay;
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(6f);
+
+            if (_activeTab == HostModalTab.HowToPlay)
+            {
+                DrawHowToPlayAndKeybindsTab(menuKeyLabel, shopKeyLabel, sbKeyLabel, utilKeyLabel);
+            }
+            else
+            {
             _scrollPos = GUILayout.BeginScrollView(_scrollPos, OptScrollExpand);
 
             // Section 1: Mode Picker (5 Modes including RagnarokArmada Co-op)
@@ -555,10 +598,11 @@ namespace ValheimFlood.UI
             }
 
             GUILayout.EndHorizontal();
+            }
 
             GUILayout.Space(4f);
             GUILayout.Label(
-                "<color=#EADBC0>Hotkeys: [F7] Host Menu  |  [N] Shipwright &amp; Armory  |  [O] Standings  |  [P] Basalt Bomb / Plank Repair  |  Chat: /flood</color>",
+                $"<color=#EADBC0>Hotkeys: [{menuKeyLabel}] Host Menu  |  [{shopKeyLabel}] Shipwright &amp; Armory  |  [{sbKeyLabel}] Standings  |  [{utilKeyLabel}] Basalt Bomb / Plank Repair  |  Chat: /flood</color>",
                 _subStyle,
                 OptNone);
 
@@ -769,7 +813,7 @@ namespace ValheimFlood.UI
 
             // Row 2
             GUILayout.BeginHorizontal(OptNone);
-            DrawMutatorToggle("Starter Raft Blueprints ([N] Shop)", FloodIconAtlas.KeyTwistStarterBlueprints, bal.EnableStarterRaftBlueprints,
+            DrawMutatorToggle($"Starter Raft Blueprints ([{FloodConfig.ShopKeyLabel}] Shop)", FloodIconAtlas.KeyTwistStarterBlueprints, bal.EnableStarterRaftBlueprints,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableStarterRaftBlueprints = v));
             DrawMutatorToggle("Auto Life-Raft Safety Net (80g)", FloodIconAtlas.KeyTwistAutoLifeRaft, bal.EnableAutoLifeRaftSafetyNet,
                 v => FloodStateMachine.ApplyBalanceToggleFromHostMenu(d => d.EnableAutoLifeRaftSafetyNet = v));
@@ -800,6 +844,111 @@ namespace ValheimFlood.UI
             GUILayout.EndHorizontal();
 
             GUILayout.EndVertical();
+        }
+
+        private static void DrawHowToPlayAndKeybindsTab(
+            string menuKeyLabel,
+            string shopKeyLabel,
+            string sbKeyLabel,
+            string utilKeyLabel)
+        {
+            const string rawUse = "$KEY_Use";
+            string useKeyLabel = Localization.instance != null
+                ? Localization.instance.Localize(rawUse)
+                : rawUse.Replace("$KEY_Use", "E");
+            if (string.IsNullOrWhiteSpace(useKeyLabel) || useKeyLabel.Contains("$KEY_Use"))
+            {
+                useKeyLabel = "E";
+            }
+
+            _guideScrollPos = GUILayout.BeginScrollView(_guideScrollPos, OptScrollExpand);
+
+            // Card 1: Live Keybinds
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
+            GUILayout.Label("<color=#FFE082><b>LIVE KEYBINDS (Updates Dynamically From Config)</b></color>", _headerStyle, OptNone);
+            GUILayout.Space(4f);
+            GUILayout.Label(
+                $"<b>[{menuKeyLabel}]</b> Host Control Panel &amp; How to Play Guide\n" +
+                $"<b>[{shopKeyLabel}]</b> Haldor's Shipwright &amp; Naval Armory (Starter Rafts, Warships, Weapons, Siege)\n" +
+                $"<b>[{sbKeyLabel}]</b> Match Standings &amp; Scoreboard\n" +
+                $"<b>[{utilKeyLabel}]</b> Basalt Bomb Stepping Stone (Flood modes) / Hammer Deck Plank Repair (Warship modes)\n" +
+                $"<b>[{useKeyLabel}]</b> Interact: Rudder Helm, Manual Ballista Bolt, Broadside Catapult, &amp; Supply Flotsam Crates\n" +
+                "<b>[Right-Click]</b> Hammer Build Piece Menu (11 Flood Raft Pieces)  •  <b>[Middle-Click]</b> Refund Piece (100% Gold)",
+                _bodyStyle,
+                OptNone);
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6f);
+
+            // Card 2: Raft Building & Shipwright Escalation
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
+            GUILayout.Label("<color=#FFE082><b>1. RAFT BUILDING &amp; SHIPWRIGHT ESCALATION</b></color>", _headerStyle, OptNone);
+            GUILayout.Space(4f);
+            GUILayout.Label(
+                "• During <b>Build Phase</b>, equip your Hammer inside your flagged coastal dry-dock bay and build with 11 Flood pieces — including high-buoyancy <b>Barrel Float Pontoons (35g)</b> and <b>Cargo Crate Bulwarks (25g)</b>.\n" +
+                $"• Need a fast vessel? Open <b>[{shopKeyLabel}] Shipwright</b> for 1-click Starter Raft Blueprints, or upgrade to a real sailing <b>Karve</b>, <b>War Longship</b>, or <b>Ashlands Drakkar</b>.\n" +
+                "• Surviving custom rafts carry over between rounds and trade in for <b>100% Gold credit</b> toward Shipwright hulls!",
+                _bodyStyle,
+                OptNone);
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6f);
+
+            // Card 3: Seaworthiness & Buoyancy
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
+            GUILayout.Label("<color=#FFE082><b>2. SEAWORTHINESS &amp; RISING TIDE SURVIVAL</b></color>", _headerStyle, OptNone);
+            GUILayout.Space(4f);
+            GUILayout.Label(
+                "• Hull foundations (Wood Floors, Barrel Pontoons) add positive buoyancy; heavy armor walls, wards, and ballistas add weight.\n" +
+                "• Keep your top HUD readout <b>Seaworthy (+)</b> before the tide surges — if net buoyancy drops negative, your raft sinks!\n" +
+                $"• Knocked into freezing ocean water? Press <b>[{utilKeyLabel}]</b> to throw a floating <b>Basalt Bomb</b> stepping stone and climb back aboard. Smash or press <b>[{useKeyLabel}]</b> on glowing <b>Supply Flotsam Crates</b> for +100g &amp; bombs!",
+                _bodyStyle,
+                OptNone);
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6f);
+
+            // Card 4: Ballista & Catapult Aiming
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
+            GUILayout.Label("<color=#FFE082><b>3. BALLISTA &amp; BROADSIDE CATAPULT AIMING</b></color>", _headerStyle, OptNone);
+            GUILayout.Space(4f);
+            GUILayout.Label(
+                $"• <b>Viking Deck Ballista:</b> Automatically tracks &amp; fires at rival hulls, OR walk within 3.8m and press <b>[{useKeyLabel}]</b> to loose a manual broadside bolt on demand.\n" +
+                $"• <b>Broadside Catapults:</b> When status shows <color=#7DFF8A>READY</color>, press <b>[{useKeyLabel}]</b> to launch an explosive barrage. Aim smoothly <b>±22°</b> with your camera direction — catapults auto-reload between salvos.\n" +
+                "• Target enemy <b>Masts</b> (cripples sails), <b>Rudders</b>, or below-deck <b>Powder Kegs</b> (-40% Hull HP detonation!).",
+                _bodyStyle,
+                OptNone);
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6f);
+
+            // Card 5: Hammer Plank Repair
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
+            GUILayout.Label($"<color=#FFE082><b>4. [{utilKeyLabel}] HAMMER DECK PLANK REPAIR</b></color>", _headerStyle, OptNone);
+            GUILayout.Space(4f);
+            GUILayout.Label(
+                $"• In <b>Drakkar Wars</b> and <b>Ragnarok Armada</b>, press <b>[{utilKeyLabel}]</b> while aboard your ship to channel a 2.5s Hammer Plank Repair.\n" +
+                "• Restores Hull HP, Rudder integrity, and +1 Mast stage (raising reefed sails back to full height!).\n" +
+                "• Movement is tracked in <b>ship-local space</b>, so standing steady on a moving sailing ship never interrupts your repair.",
+                _bodyStyle,
+                OptNone);
+            GUILayout.EndVertical();
+
+            GUILayout.Space(6f);
+
+            // Card 6: Ragnarok Armada & Team Treasury
+            GUILayout.BeginVertical(_sectionStyle, OptNone);
+            GUILayout.Label("<color=#FFE082><b>5. RAGNAROK ARMADA &amp; SHARED TEAM TREASURY</b></color>", _headerStyle, OptNone);
+            GUILayout.Space(4f);
+            GUILayout.Label(
+                "• Defend the Co-op Flagship through <b>5 escalating mythic waves</b> of Draugr, Skeleton boarders, Sea Serpents, Charred raiders, and Gjall airships!\n" +
+                $"• Clearing waves awards both <b>Personal Gold</b> and shared <b>Team Treasury Gold</b>.\n" +
+                $"• When buying bows, arbalests, siege gear, or refills in <b>[{shopKeyLabel}] Haldor Armory</b>, purchases automatically spend Personal Gold first and seamlessly draw any remainder from the <b>Team Treasury</b>!",
+                _bodyStyle,
+                OptNone);
+            GUILayout.EndVertical();
+
+            GUILayout.EndScrollView();
         }
 
         private static void DrawMutatorToggle(string label, string iconKey, bool current, Action<bool> onChanged)

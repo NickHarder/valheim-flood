@@ -88,11 +88,11 @@ stone_pillar;Building;-4;6;-36;0;0;0;1
 stone_pillar;Building;4;6;-36;0;0;0;1
 iron_grate;Building;0;11.5;-38;0;0;0;1
 // Eerie Green-Flame Swamp Crypt Torches (8 pieces)
-piece_groundtorch_green;Furniture;-40;8.5;-40;0;0;0;1
-piece_groundtorch_green;Furniture;40;8.5;-40;0;0;0;1
-piece_groundtorch_green;Furniture;-40;8.5;40;0;0;0;1
-piece_groundtorch_green;Furniture;40;8.5;40;0;0;0;1
-piece_groundtorch_green;Furniture;-6;11;-36;0;0;0;1
-piece_groundtorch_green;Furniture;6;11;-36;0;0;0;1
+piece_groundtorch_green;Furniture;-42;8.5;-42;0;0;0;1
+piece_groundtorch_green;Furniture;42;8.5;-42;0;0;0;1
+piece_groundtorch_green;Furniture;-42;8.5;42;0;0;0;1
+piece_groundtorch_green;Furniture;42;8.5;42;0;0;0;1
+piece_groundtorch_green;Furniture;-4;11;-36;0;0;0;1
+piece_groundtorch_green;Furniture;4;11;-36;0;0;0;1
 piece_groundtorch_green;Furniture;-8;10;0;0;0;0;1
 piece_groundtorch_green;Furniture;8;10;0;0;0;0;1

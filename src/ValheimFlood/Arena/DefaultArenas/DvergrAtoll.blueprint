@@ -67,6 +67,7 @@ darkwood_beam;Building;0;9.5;-3;0;0;0;1
 darkwood_beam;Building;0;9.5;3;0;0;0;1
 darkwood_beam;Building;-3;9.5;0;0;0.7071068;0;0.7071068
 darkwood_beam;Building;3;9.5;0;0;0.7071068;0;0.7071068
+darkwood_beam;Building;0;9.5;0;0;0;0;1
 piece_dvergr_lantern;Furniture;0;10.5;0;0;0;0;1
 // South Spectator Observation Deck at z=-36, y=10.5 (8 pieces)
 blackmarble_floor;Building;-4;10.5;-36;0;0;0;1
@@ -78,9 +79,9 @@ blackmarble_column_2;Building;-4;6;-36;0;0;0;1
 blackmarble_column_2;Building;4;6;-36;0;0;0;1
 darkwood_gate;Building;0;11.5;-38;0;0;0;1
 // Harbor Dvergr Lantern Illumination (6 pieces)
-piece_dvergr_lantern;Furniture;-39;8.5;-39;0;0;0;1
-piece_dvergr_lantern;Furniture;39;8.5;-39;0;0;0;1
-piece_dvergr_lantern;Furniture;-39;8.5;39;0;0;0;1
-piece_dvergr_lantern;Furniture;39;8.5;39;0;0;0;1
-piece_dvergr_lantern;Furniture;-6;11.5;-36;0;0;0;1
-piece_dvergr_lantern;Furniture;6;11.5;-36;0;0;0;1
+piece_dvergr_lantern;Furniture;-40;8;-40;0;0;0;1
+piece_dvergr_lantern;Furniture;40;8;-40;0;0;0;1
+piece_dvergr_lantern;Furniture;-40;8;40;0;0;0;1
+piece_dvergr_lantern;Furniture;40;8;40;0;0;0;1
+piece_dvergr_lantern;Furniture;-4;11;-36;0;0;0;1
+piece_dvergr_lantern;Furniture;4;11;-36;0;0;0;1

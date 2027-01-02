@@ -33,12 +33,24 @@ namespace ValheimFlood.Combat
 
     /// <summary>
     /// Valheim 1.0 3-method Hoverable + Interactable component attached to buoyant Supply Flotsam crates.
-    /// Supports both direct [E] salvage and shooting/smashing on host and remote clients.
+    /// Supports both direct salvage and shooting/smashing on host and remote clients, with a zero-leak
+    /// 3.8m MaterialPropertyBlock proximity wakeup highlight matching ballista/catapult/rudder stations.
     /// </summary>
     public sealed class FlotsamCrateInteractable : MonoBehaviour, Hoverable, Interactable
     {
+        private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+
         public int CrateId { get; set; }
         public bool IsClaimed { get; set; }
+
+        private Renderer[] _renderers;
+        private MaterialPropertyBlock _mpb;
+        private bool _highlighted;
+
+        private void Awake()
+        {
+            _mpb = new MaterialPropertyBlock();
+        }
 
         public string GetHoverText()
         {
@@ -47,7 +59,8 @@ namespace ValheimFlood.Combat
                 return "Salvaged Supply Crate";
             }
 
-            return "Supply Flotsam Crate\n[<color=yellow>E</color>] Salvage (+100g & 2x Ooze Bombs / +1 Basalt)";
+            const string raw = "Supply Flotsam Crate\n[<color=yellow><b>$KEY_Use</b></color>] Salvage (+100g & 2x Ooze Bombs / +1 Basalt)";
+            return Localization.instance != null ? Localization.instance.Localize(raw) : raw.Replace("$KEY_Use", "E");
         }
 
         public string GetHoverName()
@@ -75,6 +88,62 @@ namespace ValheimFlood.Combat
         public bool UseItem(Humanoid user, ItemDrop.ItemData item)
         {
             return false;
+        }
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless() || _mpb == null)
+            {
+                return;
+            }
+
+            Player local = Player.m_localPlayer;
+            bool inRange = !IsClaimed &&
+                           local != null &&
+                           !local.IsDead() &&
+                           (local.transform.position - transform.position).sqrMagnitude <=
+                           FloodCustomModelBuilder.ProximityHighlightDistanceMeters * FloodCustomModelBuilder.ProximityHighlightDistanceMeters;
+
+            if (!inRange && !_highlighted)
+            {
+                return;
+            }
+
+            _highlighted = inRange;
+            if (_renderers == null)
+            {
+                _renderers = GetComponentsInChildren<Renderer>(false);
+            }
+
+            if (_renderers == null)
+            {
+                return;
+            }
+
+            Color glow = inRange
+                ? new Color(0.24f, 0.19f, 0.06f, 1.0f) * (0.85f + 0.15f * Mathf.Sin(Time.time * 3.8f))
+                : Color.black;
+
+            for (int i = 0; i < _renderers.Length; i++)
+            {
+                Renderer r = _renderers[i];
+                if (r == null || r is ParticleSystemRenderer)
+                {
+                    continue;
+                }
+
+                r.GetPropertyBlock(_mpb);
+                if (inRange)
+                {
+                    _mpb.SetColor(EmissionColorId, glow);
+                }
+                else
+                {
+                    _mpb.Clear();
+                }
+
+                r.SetPropertyBlock(_mpb);
+            }
         }
     }
 

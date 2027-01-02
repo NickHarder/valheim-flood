@@ -100,7 +100,7 @@ namespace ValheimFlood.Visuals
             "piece_banner03",
             "piece_banner04",
             "piece_groundtorch_wood",
-            "piece_brazier_standing01"
+            "piece_brazierfloor01"
         };
 
         private static readonly Vector3[] HairPalette =

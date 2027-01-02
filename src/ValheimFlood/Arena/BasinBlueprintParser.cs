@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using ValheimFlood.Core;
 
 namespace ValheimFlood.Arena
 {
@@ -461,6 +462,162 @@ namespace ValheimFlood.Arena
         private static bool IsFinite(float v)
         {
             return !float.IsNaN(v) && !float.IsInfinity(v);
+        }
+
+        /// <summary>
+        /// Returns true if a coastal blueprint piece is a perimeter deck/wall supported down to
+        /// the seabed by coastal pilings (e.g. South spectator observation balcony deck).
+        /// </summary>
+        public static bool IsCoastalPilingSupportedPiece(BlueprintPieceEntry entry)
+        {
+            if (entry == null || string.IsNullOrWhiteSpace(entry.PrefabName))
+            {
+                return false;
+            }
+
+            string lower = entry.PrefabName.ToLowerInvariant();
+            if (lower.Contains("torch") || lower.Contains("brazier") || lower.Contains("lantern") ||
+                lower.Contains("banner") || lower.Contains("gate") || lower.Contains("icecube") ||
+                lower.Contains("iron_grate"))
+            {
+                return false;
+            }
+
+            bool isPerimeter = Math.Abs(entry.PosX) >= 28f || Math.Abs(entry.PosZ) >= 28f;
+            bool isDeckOrWall = lower.Contains("wall") || lower.Contains("floor");
+            return isDeckOrWall && (isPerimeter || entry.PosY >= 4.0f);
+        }
+
+        /// <summary>
+        /// Filters a basin blueprint for CoastalOcean / OpenWorldCoast mode while strictly preserving
+        /// <see cref="CoastalHarborMath.ShouldSkipCoastalBlueprintPiece"/> semantics:
+        /// Pass 1 applies <see cref="CoastalHarborMath.ShouldSkipCoastalBlueprintPiece"/> plus open-water
+        /// seabed clearance below 35.5m; Pass 2 prunes any remaining orphaned mid-air debris
+        /// (such as DeepNorthIceFjord upper icecubes/beacons or AshlandsCaldera central darkwood beams)
+        /// whose lower structural supports were removed.
+        /// </summary>
+        public static List<BlueprintPieceEntry> FilterCoastalBlueprintPieces(
+            BasinBlueprintData blueprint,
+            float originX,
+            float originY,
+            float originZ,
+            Func<float, float, float> sampleSeabedHeight = null)
+        {
+            var result = new List<BlueprintPieceEntry>();
+            if (blueprint == null || blueprint.Pieces == null || blueprint.Pieces.Count == 0)
+            {
+                return result;
+            }
+
+            var pass1 = new List<BlueprintPieceEntry>(blueprint.Pieces.Count);
+            var pass1Seabed = new List<float>(blueprint.Pieces.Count);
+
+            for (int i = 0; i < blueprint.Pieces.Count; i++)
+            {
+                BlueprintPieceEntry entry = blueprint.Pieces[i];
+                if (entry == null || string.IsNullOrWhiteSpace(entry.PrefabName))
+                {
+                    continue;
+                }
+
+                float worldX = originX + entry.PosX;
+                float worldY = originY + entry.PosY;
+                float worldZ = originZ + entry.PosZ;
+
+                if (CoastalHarborMath.ShouldSkipCoastalBlueprintPiece(entry.PrefabName, worldY))
+                {
+                    continue;
+                }
+
+                float seabedY = float.NaN;
+                if (sampleSeabedHeight != null)
+                {
+                    seabedY = sampleSeabedHeight(worldX, worldZ);
+                    if (IsFinite(seabedY) &&
+                        worldY < CoastalHarborMath.CoastalSubmergedStoneMaxY &&
+                        seabedY < FloodConstants.SeaLevelY)
+                    {
+                        continue;
+                    }
+                }
+
+                pass1.Add(entry);
+                pass1Seabed.Add(seabedY);
+            }
+
+            if (pass1.Count == 0)
+            {
+                return result;
+            }
+
+            bool[] grounded = new bool[pass1.Count];
+            for (int i = 0; i < pass1.Count; i++)
+            {
+                BlueprintPieceEntry entry = pass1[i];
+                float worldY = originY + entry.PosY;
+                float seabedY = pass1Seabed[i];
+
+                if (IsCoastalPilingSupportedPiece(entry))
+                {
+                    grounded[i] = true;
+                    continue;
+                }
+
+                if (IsFinite(seabedY) &&
+                    seabedY >= FloodConstants.SeaLevelY &&
+                    worldY <= seabedY + 2.5f)
+                {
+                    grounded[i] = true;
+                }
+            }
+
+            bool changed = true;
+            while (changed)
+            {
+                changed = false;
+                for (int i = 0; i < pass1.Count; i++)
+                {
+                    if (grounded[i])
+                    {
+                        continue;
+                    }
+
+                    BlueprintPieceEntry candidate = pass1[i];
+                    for (int j = 0; j < pass1.Count; j++)
+                    {
+                        if (!grounded[j] || i == j)
+                        {
+                            continue;
+                        }
+
+                        BlueprintPieceEntry support = pass1[j];
+                        float dy = candidate.PosY - support.PosY;
+                        if (dy < -0.15f || dy > 1.75f)
+                        {
+                            continue;
+                        }
+
+                        float dx = Math.Abs(candidate.PosX - support.PosX);
+                        float dz = Math.Abs(candidate.PosZ - support.PosZ);
+                        if (dx <= 1.25f && dz <= 1.25f)
+                        {
+                            grounded[i] = true;
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            for (int i = 0; i < pass1.Count; i++)
+            {
+                if (grounded[i])
+                {
+                    result.Add(pass1[i]);
+                }
+            }
+
+            return result;
         }
     }
 }

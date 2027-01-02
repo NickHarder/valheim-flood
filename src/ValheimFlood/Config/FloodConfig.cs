@@ -150,6 +150,33 @@ namespace ValheimFlood.Config
                     new AcceptableValueRange<float>(0.75f, 2.0f)));
         }
 
+        public static string FormatKeyCode(KeyCode key)
+        {
+            return FloodKeycapFormatter.FormatKeyCodeName(key.ToString());
+        }
+
+        public static string MenuKeyLabel =>
+            FormatKeyCode(MenuKey != null ? MenuKey.Value : KeyCode.F7);
+
+        public static string ShopKeyLabel =>
+            FormatKeyCode(ShopKey != null ? ShopKey.Value : KeyCode.N);
+
+        public static string ScoreboardKeyLabel =>
+            FormatKeyCode(ScoreboardKey != null ? ScoreboardKey.Value : KeyCode.O);
+
+        public static string UtilityKeyLabel =>
+            FormatKeyCode(UtilityKey != null ? UtilityKey.Value : KeyCode.P);
+
+        public static string ApplyDynamicKeycaps(string text)
+        {
+            return FloodKeycapFormatter.ApplyDynamicKeycaps(
+                text,
+                MenuKeyLabel,
+                ShopKeyLabel,
+                ScoreboardKeyLabel,
+                UtilityKeyLabel);
+        }
+
         public static string GetEffectiveBasinPlacementMode()
         {
             string raw = BasinPlacementMode != null ? BasinPlacementMode.Value : "CoastalOcean";

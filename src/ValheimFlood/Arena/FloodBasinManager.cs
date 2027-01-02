@@ -86,7 +86,7 @@ namespace ValheimFlood.Arena
 
         private static readonly string[] CornerLanternPrefabFallbacks =
         {
-            "piece_brazier_standing01",
+            "piece_brazierfloor01",
             "piece_groundtorch_wood",
             "piece_dvergr_lantern",
             "piece_dvergr_wall_lantern"
@@ -107,7 +107,7 @@ namespace ValheimFlood.Arena
             "piece_banner03",
             "piece_banner04",
             "piece_groundtorch_wood",
-            "piece_brazier_standing01"
+            "piece_brazierfloor01"
         };
 
         private static readonly string[] HarborMooringPrefabFallbacks =
@@ -121,7 +121,7 @@ namespace ValheimFlood.Arena
         {
             "fire_pit",
             "bonfire",
-            "piece_brazier_standing01",
+            "piece_brazierfloor01",
             "piece_groundtorch_wood"
         };
 
@@ -808,88 +808,110 @@ namespace ValheimFlood.Arena
             Vector3 perchPos,
             Quaternion lookRot)
         {
+            // Dry-land guard: never spawn Shoreline Overlook props on submerged or wave-washed terrain.
+            float perchGroundY = SampleShorelineGroundY(perchPos.x, perchPos.z, perchPos.y);
+            if (!CoastalHarborMath.IsDryLandOverlookPropPosition(perchPos.y) ||
+                !CoastalHarborMath.IsDryLandOverlookPropPosition(perchGroundY))
+            {
+                return;
+            }
+
+            CoastalOverlookTheme theme = CoastalHarborMath.GetOverlookThemeForBasin(ActiveBasinName);
+            Color lightTint = new Color(theme.LightR, theme.LightG, theme.LightB, 1f);
+
             Vector3 forward = lookRot * Vector3.forward;
             Vector3 right = lookRot * Vector3.right;
 
-            // Warm Viking Beach Campfire slightly forward-right of the spectator landing spot
+            // Biome-matched Overlook Beacon / Campfire slightly forward-right of the spectator landing spot
             Vector3 firePos = perchPos + (forward * 1.9f) + (right * 1.35f);
-            firePos.y = SampleShorelineGroundY(firePos.x, firePos.z, perchPos.y);
-
-            GameObject firePrefab = ResolveFirstAvailablePrefab(netScene, CampfirePrefabFallbacks);
-            GameObject campfire = InstantiateZeroZdoDecorativeVisual(
-                firePrefab,
-                stagingParent,
-                firePos,
-                lookRot,
-                "ValheimFlood_OverlookCampfire");
-
-            if (campfire != null)
+            firePos.y = SampleShorelineGroundY(firePos.x, firePos.z, perchGroundY);
+            if (CoastalHarborMath.IsDryLandOverlookPropPosition(firePos.y))
             {
-                ActivateCampfireFlameVisuals(campfire);
-            }
-            else
-            {
-                campfire = new GameObject("ValheimFlood_OverlookCampfire");
-                campfire.transform.SetPositionAndRotation(firePos, lookRot);
+                GameObject firePrefab = ResolveFirstAvailablePrefab(netScene, theme.FirePrefabs)
+                    ?? ResolveFirstAvailablePrefab(netScene, CampfirePrefabFallbacks);
+                GameObject campfire = InstantiateZeroZdoDecorativeVisual(
+                    firePrefab,
+                    stagingParent,
+                    firePos,
+                    lookRot,
+                    "ValheimFlood_OverlookCampfire");
+
+                if (campfire != null)
+                {
+                    ActivateCampfireFlameVisuals(campfire);
+                }
+                else
+                {
+                    campfire = new GameObject("ValheimFlood_OverlookCampfire");
+                    campfire.transform.SetPositionAndRotation(firePos, lookRot);
+                }
+
+                EnsureWarmCampfirePointLight(campfire, lightTint);
+                campfire.transform.SetParent(dressingRoot, true);
+                campfire.SetActive(true);
             }
 
-            EnsureWarmCampfirePointLight(campfire);
-            campfire.transform.SetParent(dressingRoot, true);
-            campfire.SetActive(true);
-
-            // Wooden Viking Mead Bench facing the harbor battle
+            // Biome-matched seating / overlook slab facing the harbor battle
             Vector3 benchPos = perchPos - (forward * 1.0f) - (right * 1.45f);
-            benchPos.y = SampleShorelineGroundY(benchPos.x, benchPos.z, perchPos.y);
-
-            GameObject benchPrefab = ResolveFirstAvailablePrefab(netScene, BenchPrefabFallbacks);
-            GameObject bench = InstantiateZeroZdoDecorativeVisual(
-                benchPrefab,
-                stagingParent,
-                benchPos,
-                lookRot,
-                "ValheimFlood_OverlookMeadBench");
-
-            if (bench != null)
+            benchPos.y = SampleShorelineGroundY(benchPos.x, benchPos.z, perchGroundY);
+            if (CoastalHarborMath.IsDryLandOverlookPropPosition(benchPos.y))
             {
-                bench.transform.SetParent(dressingRoot, true);
-                bench.SetActive(true);
+                GameObject benchPrefab = ResolveFirstAvailablePrefab(netScene, theme.BenchPrefabs)
+                    ?? ResolveFirstAvailablePrefab(netScene, BenchPrefabFallbacks);
+                GameObject bench = InstantiateZeroZdoDecorativeVisual(
+                    benchPrefab,
+                    stagingParent,
+                    benchPos,
+                    lookRot,
+                    "ValheimFlood_OverlookMeadBench");
+
+                if (bench != null)
+                {
+                    bench.transform.SetParent(dressingRoot, true);
+                    bench.SetActive(true);
+                }
             }
 
-            // Viking Shoreline Banner mounted on a grounded timber piling facing the harbor
+            // Biome-matched Shoreline Banner mounted on a grounded piling/pillar facing the harbor
+            GameObject overlookPostPrefab = ResolveFirstAvailablePrefab(netScene, theme.PostPrefabs)
+                ?? ResolveFirstAvailablePrefab(netScene, HarborMooringPrefabFallbacks);
+
             Vector3 bannerBasePos = perchPos + (forward * 1.15f) - (right * 2.35f);
-            float bannerGroundY = SampleShorelineGroundY(bannerBasePos.x, bannerBasePos.z, perchPos.y);
-
-            GameObject overlookPostPrefab = ResolveFirstAvailablePrefab(netScene, HarborMooringPrefabFallbacks);
-            GameObject overlookPost = InstantiateZeroZdoDecorativeVisual(
-                overlookPostPrefab,
-                stagingParent,
-                new Vector3(bannerBasePos.x, bannerGroundY + 1.4f, bannerBasePos.z),
-                lookRot,
-                "ValheimFlood_OverlookBannerPost");
-
-            if (overlookPost != null)
+            float bannerGroundY = SampleShorelineGroundY(bannerBasePos.x, bannerBasePos.z, perchGroundY);
+            if (CoastalHarborMath.IsDryLandOverlookPropPosition(bannerGroundY))
             {
-                overlookPost.transform.SetParent(dressingRoot, true);
-                overlookPost.SetActive(true);
-            }
+                GameObject overlookPost = InstantiateZeroZdoDecorativeVisual(
+                    overlookPostPrefab,
+                    stagingParent,
+                    new Vector3(bannerBasePos.x, bannerGroundY + 1.4f, bannerBasePos.z),
+                    lookRot,
+                    "ValheimFlood_OverlookBannerPost");
 
-            Vector3 bannerPos = new Vector3(
-                bannerBasePos.x + forward.x * 0.16f,
-                bannerGroundY + 2.3f,
-                bannerBasePos.z + forward.z * 0.16f);
+                if (overlookPost != null)
+                {
+                    overlookPost.transform.SetParent(dressingRoot, true);
+                    overlookPost.SetActive(true);
+                }
 
-            GameObject bannerPrefab = ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, "piece_banner01");
-            GameObject banner = InstantiateZeroZdoDecorativeVisual(
-                bannerPrefab,
-                stagingParent,
-                bannerPos,
-                lookRot,
-                "ValheimFlood_OverlookBanner");
+                Vector3 bannerPos = new Vector3(
+                    bannerBasePos.x + forward.x * 0.16f,
+                    bannerGroundY + 2.3f,
+                    bannerBasePos.z + forward.z * 0.16f);
 
-            if (banner != null)
-            {
-                banner.transform.SetParent(dressingRoot, true);
-                banner.SetActive(true);
+                GameObject bannerPrefab = ResolveFirstAvailablePrefab(netScene, theme.BannerPrefabs)
+                    ?? ResolveFirstAvailablePrefab(netScene, BannerFallbackChain, "piece_banner01");
+                GameObject banner = InstantiateZeroZdoDecorativeVisual(
+                    bannerPrefab,
+                    stagingParent,
+                    bannerPos,
+                    lookRot,
+                    "ValheimFlood_OverlookBanner");
+
+                if (banner != null)
+                {
+                    banner.transform.SetParent(dressingRoot, true);
+                    banner.SetActive(true);
+                }
             }
 
             // Twin dry-land Dragon-Prow figurehead posts framing the Shoreline Spectator Overlook (never in open water)
@@ -897,8 +919,8 @@ namespace ValheimFlood.Arena
             for (int p = 0; p < prowSideOffsets.Length; p++)
             {
                 Vector3 prowBase = perchPos + (forward * 2.15f) + (right * prowSideOffsets[p]);
-                float prowGroundY = SampleShorelineGroundY(prowBase.x, prowBase.z, perchPos.y);
-                if (prowGroundY < FloodConstants.SeaLevelY + 0.5f)
+                float prowGroundY = SampleShorelineGroundY(prowBase.x, prowBase.z, perchGroundY);
+                if (!CoastalHarborMath.IsDryLandOverlookPropPosition(prowGroundY))
                 {
                     continue;
                 }
@@ -998,9 +1020,8 @@ namespace ValheimFlood.Arena
             }
         }
 
-        private static void EnsureWarmCampfirePointLight(GameObject campfireRoot)
+        private static void EnsureWarmCampfirePointLight(GameObject campfireRoot, Color lightColor)
         {
-            Color warmAmber = new Color(1.0f, 0.58f, 0.20f, 1f);
             Light[] existingLights = campfireRoot.GetComponentsInChildren<Light>(true);
             if (existingLights != null && existingLights.Length > 0)
             {
@@ -1009,7 +1030,7 @@ namespace ValheimFlood.Arena
                     if (existingLights[i] != null)
                     {
                         existingLights[i].enabled = true;
-                        existingLights[i].color = warmAmber;
+                        existingLights[i].color = lightColor;
                         existingLights[i].range = Mathf.Max(existingLights[i].range, 12.0f);
                         existingLights[i].intensity = Mathf.Max(existingLights[i].intensity, 1.85f);
                     }
@@ -1023,7 +1044,7 @@ namespace ValheimFlood.Arena
             lightHolder.transform.localPosition = new Vector3(0f, 0.85f, 0f);
             Light point = lightHolder.AddComponent<Light>();
             point.type = LightType.Point;
-            point.color = warmAmber;
+            point.color = lightColor;
             point.range = 13.5f;
             point.intensity = 2.1f;
         }
@@ -1095,9 +1116,18 @@ namespace ValheimFlood.Arena
                 ? new Dictionary<long, (Vector3 LowestPos, bool PreferStone)>(64)
                 : null;
 
-            for (int i = 0; i < blueprint.Pieces.Count; i++)
+            IReadOnlyList<BlueprintPieceEntry> piecesToSpawn = coastalMode
+                ? (IReadOnlyList<BlueprintPieceEntry>)BasinBlueprintParser.FilterCoastalBlueprintPieces(
+                    blueprint,
+                    origin.x,
+                    origin.y,
+                    origin.z,
+                    wg != null ? (Func<float, float, float>)((wx, wz) => wg.GetHeight(wx, wz)) : null)
+                : blueprint.Pieces;
+
+            for (int i = 0; i < piecesToSpawn.Count; i++)
             {
-                BlueprintPieceEntry entry = blueprint.Pieces[i];
+                BlueprintPieceEntry entry = piecesToSpawn[i];
                 if (entry == null || string.IsNullOrWhiteSpace(entry.PrefabName))
                 {
                     continue;
@@ -1108,17 +1138,6 @@ namespace ValheimFlood.Arena
                 if (coastalMode && ShouldSkipCoastalBlueprintPiece(entry.PrefabName, worldPos.y))
                 {
                     continue;
-                }
-
-                // In CoastalOcean harbor mode, skip non-harbor blueprint pieces hovering/sinking over water below 35.5m
-                // so the natural cove water remains spotless with zero submerged rubble or sunken tents.
-                if (coastalMode && worldPos.y < CoastalHarborMath.CoastalSubmergedStoneMaxY && wg != null)
-                {
-                    float seabedY = wg.GetHeight(worldPos.x, worldPos.z);
-                    if (seabedY < FloodConstants.SeaLevelY)
-                    {
-                        continue;
-                    }
                 }
 
                 GameObject prefab = ResolveStaticPrefab(entry.PrefabName);
@@ -1277,21 +1296,7 @@ namespace ValheimFlood.Arena
 
         private static bool ShouldSupportWithCoastalPiling(BlueprintPieceEntry entry)
         {
-            if (entry == null || string.IsNullOrWhiteSpace(entry.PrefabName))
-            {
-                return false;
-            }
-
-            string lower = entry.PrefabName.ToLowerInvariant();
-            if (lower.Contains("torch") || lower.Contains("brazier") || lower.Contains("lantern") ||
-                lower.Contains("banner") || lower.Contains("gate"))
-            {
-                return false;
-            }
-
-            bool isPerimeter = Mathf.Abs(entry.PosX) >= 28f || Mathf.Abs(entry.PosZ) >= 28f;
-            bool isDeckOrWall = lower.Contains("wall") || lower.Contains("floor");
-            return isDeckOrWall && (isPerimeter || entry.PosY >= 4.0f);
+            return BasinBlueprintParser.IsCoastalPilingSupportedPiece(entry);
         }
 
         private static bool IsStoneLikePrefab(string prefabName)

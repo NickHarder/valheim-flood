@@ -3819,7 +3819,8 @@ namespace ValheimFlood.Combat
                 return $"Viking Deck Ballista — Reloading {_animator.CooldownRemaining:F1}s";
             }
 
-            return "Viking Deck Ballista — Tracking Hulls — READY\n[<color=yellow><b>$KEY_Use</b></color>] Fire Manual Broadside Bolt";
+            const string raw = "Viking Deck Ballista — Tracking Hulls — READY\n[<color=yellow><b>$KEY_Use</b></color>] Fire Manual Broadside Bolt";
+            return Localization.instance != null ? Localization.instance.Localize(raw) : raw.Replace("$KEY_Use", "E");
         }
 
         public string GetHoverName()
@@ -3893,15 +3894,15 @@ namespace ValheimFlood.Combat
     }
 
     /// <summary>
-    /// Drives living wind-aligned yardarm trim (±12°), billow breathing (1.00..1.045 Z-puff),
-    /// and reefed vertical scale (0.42f Y when stopped or MastStagesRemaining == 0) on
-    /// <c>ValheimFlood_VikingSquareSail</c>.
+    /// Drives living wind-aligned yardarm trim (±12°), gentle idle/sailing billow breathing (Z-puff),
+    /// and full tall <c>1.0f</c> unfurled height when stopped or sailing on <c>ValheimFlood_VikingSquareSail</c>.
+    /// ONLY reefs down to <c>0.42f</c> Y when <c>MastStagesRemaining == 0</c>.
     /// </summary>
     public sealed class FloodSailWindAnimator : MonoBehaviour
     {
         private Ship _ship;
         private float _currentYardYawDeg;
-        private float _currentScaleY = 1.0f;
+        private float _currentScaleY = FloodShipwrightMath.SailUnfurledScaleY;
 
         private void LateUpdate()
         {
@@ -3916,15 +3917,16 @@ namespace ValheimFlood.Combat
             }
 
             float dt = Mathf.Min(Time.deltaTime, 0.1f);
-            bool stoppedOrDemasted = false;
+            bool isStopped = false;
+            int mastStages = 3;
             float targetYardYawDeg = Mathf.Sin(Time.time * 0.7f) * 4.5f;
 
             if (_ship != null)
             {
-                stoppedOrDemasted = _ship.m_speed == Ship.Speed.Stop;
-                if (!stoppedOrDemasted && DrakkarShipEngine.TryGetTeamMastStagesForShip(_ship, out int mastStages) && mastStages <= 0)
+                isStopped = _ship.m_speed == Ship.Speed.Stop;
+                if (DrakkarShipEngine.TryGetTeamMastStagesForShip(_ship, out int trackedStages))
                 {
-                    stoppedOrDemasted = true;
+                    mastStages = trackedStages;
                 }
 
                 if (EnvMan.instance != null)
@@ -3940,11 +3942,14 @@ namespace ValheimFlood.Combat
                 }
             }
 
-            float targetY = stoppedOrDemasted ? 0.42f : 1.0f;
-            _currentScaleY = Mathf.Lerp(_currentScaleY, targetY, Mathf.Clamp01(dt * 4.5f));
-            _currentYardYawDeg = Mathf.Lerp(_currentYardYawDeg, stoppedOrDemasted ? 0f : targetYardYawDeg, Mathf.Clamp01(dt * 3.5f));
+            bool isDemasted = mastStages <= 0;
+            float targetY = FloodShipwrightMath.ComputeSailTargetScaleY(isStopped, mastStages);
+            float billowAmp = FloodShipwrightMath.ComputeSailBillowAmplitude(isStopped, mastStages);
+            float desiredYardYaw = isDemasted ? 0f : (isStopped ? targetYardYawDeg * 0.45f : targetYardYawDeg);
 
-            float billowAmp = stoppedOrDemasted ? 0.008f : 0.045f;
+            _currentScaleY = Mathf.Lerp(_currentScaleY, targetY, Mathf.Clamp01(dt * 4.5f));
+            _currentYardYawDeg = Mathf.Lerp(_currentYardYawDeg, desiredYardYaw, Mathf.Clamp01(dt * 3.5f));
+
             float billowZ = 1.0f + (billowAmp * (0.5f + 0.5f * Mathf.Sin(Time.time * 2.25f)));
 
             transform.localRotation = Quaternion.Euler(0f, _currentYardYawDeg, 0f);
@@ -3976,7 +3981,8 @@ namespace ValheimFlood.Combat
 
         public string GetHoverText()
         {
-            return "Barge Steering Oar\n[<color=yellow><b>$KEY_Use</b></color>] Take Rudder Helm";
+            const string raw = "Barge Steering Oar\n[<color=yellow><b>$KEY_Use</b></color>] Take Rudder Helm";
+            return Localization.instance != null ? Localization.instance.Localize(raw) : raw.Replace("$KEY_Use", "E");
         }
 
         public string GetHoverName()

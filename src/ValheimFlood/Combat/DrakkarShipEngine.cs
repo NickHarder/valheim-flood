@@ -80,7 +80,8 @@ namespace ValheimFlood.Combat
         {
             if (IsReady)
             {
-                return "Broadside Catapult — <color=#7DFF8A>READY</color>\n[<color=yellow><b>$KEY_Use</b></color>] Fire (Aims ±22° with Camera)";
+                const string raw = "Broadside Catapult — <color=#7DFF8A>READY</color>\n[<color=yellow><b>$KEY_Use</b></color>] Fire (Aims ±22° with Camera)";
+                return Localization.instance != null ? Localization.instance.Localize(raw) : raw.Replace("$KEY_Use", "E");
             }
 
             float rem = Mathf.Max(0.1f, ReloadRemainingSec > 0.05f ? ReloadRemainingSec : 1.0f);
@@ -798,7 +799,7 @@ namespace ValheimFlood.Combat
             }
 
             // Keep all player-built wood_*/darkwood_*/piece_* walls, stairs, railings, chests, bunkers,
-            // and turrets 100% visible! Only hide overlapping flat starter deck planks (localY <= 0.25f
+            // and turrets 100% visible! Only hide overlapping flat starter deck planks (localY <= 0.48f
             // floor prefabs like wood_floor) when flood_viking_barge_hull is mounted.
             bool hasBargeHull = ship.transform.Find(FloodCustomModelBuilder.VikingBargeHullObjectName) != null;
             float localY = ship.transform.InverseTransformPoint(pieceGo.transform.position).y;

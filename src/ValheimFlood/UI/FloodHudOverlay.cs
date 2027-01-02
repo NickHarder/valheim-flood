@@ -137,11 +137,15 @@ namespace ValheimFlood.UI
         private static bool _lastStatusArmadaIntermission;
         private static int _lastStatusArmadaPct = int.MinValue;
         private static byte _lastStatusArmadaHazards;
+        private static string _lastStatusShopKey = string.Empty;
+        private static string _lastStatusKeySig = string.Empty;
         private static bool _statusCacheValid;
         private static string _cachedStatusLine = string.Empty;
 
         // Dirty-checked string cache: Bottom-Center Diegetic Utility Prompt
         private static KeyCode _lastUtilKey = KeyCode.None;
+        private static KeyCode _lastUtilShopKey = KeyCode.None;
+        private static KeyCode _lastUtilSbKey = KeyCode.None;
         private static FloodGameMode _lastUtilMode = (FloodGameMode)(-1);
         private static int _lastUtilCdDeci = int.MinValue;
         private static int _lastUtilBasaltCharges = -1;
@@ -154,11 +158,13 @@ namespace ValheimFlood.UI
         private static FloodGameMode _lastSbMode = (FloodGameMode)(-1);
         private static int _lastSbRound = -1;
         private static int _lastSbMaxRounds = -1;
+        private static KeyCode _lastSbKey = KeyCode.None;
         private static string _cachedSbHeader = string.Empty;
         private static readonly CachedScoreboardRow[] CachedSbRows = new CachedScoreboardRow[MaxScoreboardRows];
 
         // Dirty-checked cache: Remote Phase Banner
         private static FloodPhaseBannerData _lastBannerRef;
+        private static string _lastBannerKeySig = string.Empty;
         private static string _cachedBannerTitle = string.Empty;
         private static string _cachedBannerSubtitle = string.Empty;
         private static string _cachedBannerSingleLine = string.Empty;
@@ -313,8 +319,9 @@ namespace ValheimFlood.UI
                 return;
             }
 
-            _toastMessage = message;
-            _cachedToastFormatted = "<color=#FFE082><b>" + message + "</b></color>";
+            string resolved = FloodConfig.ApplyDynamicKeycaps(message);
+            _toastMessage = resolved;
+            _cachedToastFormatted = "<color=#FFE082><b>" + resolved + "</b></color>";
             ToastContent.text = _cachedToastFormatted;
             // Keep transient phase/event callouts crisp (<= 2.5s) so coastal sky stays clean.
             _toastUntilTime = Time.unscaledTime + Mathf.Clamp(durationSec, 0.5f, 2.5f);
@@ -617,12 +624,13 @@ namespace ValheimFlood.UI
                  mode == FloodGameMode.TeamFlood ||
                  mode == FloodGameMode.PracticeDockyard))
             {
-                return "[Right-Click] 11 Raft Pieces  •  [Middle-Click] Refund Gold  •  [N] Shipwright Shop";
+                return $"[Right-Click] 11 Raft Pieces  •  [Middle-Click] Refund Gold  •  [{FloodConfig.ShopKeyLabel}] Shipwright Shop";
             }
 
-            return NormalizeShopCueLabel(
-                FloodHudObjectiveHelper.FormatPhaseObjectiveCue(mode, phase),
-                mode);
+            return FloodConfig.ApplyDynamicKeycaps(
+                NormalizeShopCueLabel(
+                    FloodHudObjectiveHelper.FormatPhaseObjectiveCue(mode, phase),
+                    mode));
         }
 
         private static void UpdateDiegeticStatusLine(FloodGameMode mode, FloodPhase phase)
@@ -689,19 +697,26 @@ namespace ValheimFlood.UI
             }
 
             // Lobby / RoundEnd / MatchOver / Idle: surface concise objective guidance cleanly
+            string shopKeyLabel = FloodConfig.ShopKeyLabel;
+            string keySig = $"{FloodConfig.MenuKeyLabel}|{shopKeyLabel}|{FloodConfig.ScoreboardKeyLabel}|{FloodConfig.UtilityKeyLabel}";
             if (phase == FloodPhase.Idle ||
                 phase == FloodPhase.Lobby ||
                 phase == FloodPhase.RoundEnd ||
                 phase == FloodPhase.MatchOver)
             {
-                if (!_statusCacheValid || mode != _lastStatusMode || phase != _lastStatusPhase)
+                if (!_statusCacheValid ||
+                    mode != _lastStatusMode ||
+                    phase != _lastStatusPhase ||
+                    !string.Equals(keySig, _lastStatusKeySig, StringComparison.Ordinal))
                 {
                     _statusCacheValid = true;
                     _lastStatusMode = mode;
                     _lastStatusPhase = phase;
-                    _cachedStatusLine = NormalizeShopCueLabel(
-                        FloodHudObjectiveHelper.FormatPhaseObjectiveCue(mode, phase),
-                        mode);
+                    _lastStatusKeySig = keySig;
+                    _cachedStatusLine = FloodConfig.ApplyDynamicKeycaps(
+                        NormalizeShopCueLabel(
+                            FloodHudObjectiveHelper.FormatPhaseObjectiveCue(mode, phase),
+                            mode));
                 }
 
                 return;
@@ -723,7 +738,8 @@ namespace ValheimFlood.UI
                     redHp != _lastStatusRedHp ||
                     redMax != _lastStatusRedMax ||
                     blueHp != _lastStatusBlueHp ||
-                    blueMax != _lastStatusBlueMax)
+                    blueMax != _lastStatusBlueMax ||
+                    !string.Equals(shopKeyLabel, _lastStatusShopKey, StringComparison.Ordinal))
                 {
                     _statusCacheValid = true;
                     _lastStatusMode = mode;
@@ -733,11 +749,12 @@ namespace ValheimFlood.UI
                     _lastStatusRedMax = redMax;
                     _lastStatusBlueHp = blueHp;
                     _lastStatusBlueMax = blueMax;
+                    _lastStatusShopKey = shopKeyLabel;
 
                     string fleetPart = (red != null && blue != null)
                         ? $"Red {redHp}/{redMax} vs Blue {blueHp}/{blueMax}"
                         : "Fleets Deploying";
-                    _cachedStatusLine = $"{fleetPart}  •  {personalGold}g  •  [N] Haldor Armory";
+                    _cachedStatusLine = $"{fleetPart}  •  {personalGold}g  •  [{shopKeyLabel}] Haldor Armory";
                 }
 
                 return;
@@ -766,7 +783,8 @@ namespace ValheimFlood.UI
                 afloat != _lastStatusBuoyAfloat ||
                 ready != _lastStatusReady ||
                 living != _lastStatusLiving ||
-                !string.Equals(hullCacheKey, _lastStatusShipwrightHull, StringComparison.Ordinal))
+                !string.Equals(hullCacheKey, _lastStatusShipwrightHull, StringComparison.Ordinal) ||
+                !string.Equals(shopKeyLabel, _lastStatusShopKey, StringComparison.Ordinal))
             {
                 _statusCacheValid = true;
                 _lastStatusMode = mode;
@@ -779,6 +797,7 @@ namespace ValheimFlood.UI
                 _lastStatusReady = ready;
                 _lastStatusLiving = living;
                 _lastStatusShipwrightHull = hullCacheKey;
+                _lastStatusShopKey = shopKeyLabel;
 
                 string buoyPart = FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(
                     pieces,
@@ -792,11 +811,11 @@ namespace ValheimFlood.UI
 
                 if (phase == FloodPhase.Build && (living > 1 || ready > 0))
                 {
-                    _cachedStatusLine = $"{buoyPart}  •  Ready {ready}/{living}  •  {goldPart}  •  [N] Shipwright";
+                    _cachedStatusLine = $"{buoyPart}  •  Ready {ready}/{living}  •  {goldPart}  •  [{shopKeyLabel}] Shipwright";
                 }
                 else
                 {
-                    _cachedStatusLine = $"{buoyPart}  •  {goldPart}  •  [N] Shipwright";
+                    _cachedStatusLine = $"{buoyPart}  •  {goldPart}  •  [{shopKeyLabel}] Shipwright";
                 }
             }
         }
@@ -806,6 +825,8 @@ namespace ValheimFlood.UI
             float y = ComputeUtilityBarY(vh);
 
             KeyCode keyCode = FloodConfig.UtilityKey != null ? FloodConfig.UtilityKey.Value : KeyCode.P;
+            KeyCode shopCode = FloodConfig.ShopKey != null ? FloodConfig.ShopKey.Value : KeyCode.N;
+            KeyCode sbCode = FloodConfig.ScoreboardKey != null ? FloodConfig.ScoreboardKey.Value : KeyCode.O;
             FloodGameMode mode = FloodStateMachine.CurrentMode;
             bool isWarshipUtility = mode == FloodGameMode.DrakkarWars || mode == FloodGameMode.RagnarokArmada;
             float cd = FloodStateMachine.LocalUtilityCooldownRemaining;
@@ -813,27 +834,33 @@ namespace ValheimFlood.UI
             int charges = FloodStateMachine.LocalBasaltCharges;
 
             if (keyCode != _lastUtilKey ||
+                shopCode != _lastUtilShopKey ||
+                sbCode != _lastUtilSbKey ||
                 mode != _lastUtilMode ||
                 cdDeci != _lastUtilCdDeci ||
                 charges != _lastUtilBasaltCharges)
             {
                 _lastUtilKey = keyCode;
+                _lastUtilShopKey = shopCode;
+                _lastUtilSbKey = sbCode;
                 _lastUtilMode = mode;
                 _lastUtilCdDeci = cdDeci;
                 _lastUtilBasaltCharges = charges;
 
                 string keyName = FormatKeyCode(keyCode);
+                string shopName = FormatKeyCode(shopCode);
+                string sbName = FormatKeyCode(sbCode);
                 if (isWarshipUtility)
                 {
                     string statusPart = cdDeci > 0 ? $"CD {cdDeci * 0.1f:F1}s" : "READY";
-                    _cachedUtilPrompt = $"[{keyName}] Plank Repair ({statusPart})  •  [N] Haldor Armory  •  [O] Standings";
+                    _cachedUtilPrompt = $"[{keyName}] Plank Repair ({statusPart})  •  [{shopName}] Haldor Armory  •  [{sbName}] Standings";
                 }
                 else
                 {
                     string bombPart = cdDeci > 0
                         ? $"x{charges}, CD {cdDeci * 0.1f:F1}s"
                         : $"x{charges}";
-                    _cachedUtilPrompt = $"[{keyName}] Basalt Bomb ({bombPart})  •  [N] Shipwright  •  [O] Standings";
+                    _cachedUtilPrompt = $"[{keyName}] Basalt Bomb ({bombPart})  •  [{shopName}] Shipwright  •  [{sbName}] Standings";
                 }
 
                 UtilPromptContent.text = _cachedUtilPrompt;
@@ -982,61 +1009,7 @@ namespace ValheimFlood.UI
 
         internal static string FormatKeyCode(KeyCode key)
         {
-            switch (key)
-            {
-                case KeyCode.None: return "Unbound";
-                case KeyCode.Escape: return "Esc";
-                case KeyCode.Return: return "Enter";
-                case KeyCode.KeypadEnter: return "Num Enter";
-                case KeyCode.Space: return "Space";
-                case KeyCode.Backspace: return "Backspace";
-                case KeyCode.Tab: return "Tab";
-                case KeyCode.LeftShift:
-                case KeyCode.RightShift: return "Shift";
-                case KeyCode.LeftControl:
-                case KeyCode.RightControl: return "Ctrl";
-                case KeyCode.LeftAlt:
-                case KeyCode.RightAlt: return "Alt";
-                case KeyCode.LeftCommand:
-                case KeyCode.RightCommand:
-                case KeyCode.LeftWindows:
-                case KeyCode.RightWindows: return "Cmd";
-                case KeyCode.Mouse0: return "LMB";
-                case KeyCode.Mouse1: return "RMB";
-                case KeyCode.Mouse2: return "MMB";
-                case KeyCode.BackQuote: return "`";
-                case KeyCode.Minus: return "-";
-                case KeyCode.Equals: return "=";
-                case KeyCode.LeftBracket: return "[";
-                case KeyCode.RightBracket: return "]";
-                case KeyCode.Semicolon: return ";";
-                case KeyCode.Quote: return "'";
-                case KeyCode.Comma: return ",";
-                case KeyCode.Period: return ".";
-                case KeyCode.Slash: return "/";
-                case KeyCode.Backslash: return "\\";
-                case KeyCode.Alpha0: return "0";
-                case KeyCode.Alpha1: return "1";
-                case KeyCode.Alpha2: return "2";
-                case KeyCode.Alpha3: return "3";
-                case KeyCode.Alpha4: return "4";
-                case KeyCode.Alpha5: return "5";
-                case KeyCode.Alpha6: return "6";
-                case KeyCode.Alpha7: return "7";
-                case KeyCode.Alpha8: return "8";
-                case KeyCode.Alpha9: return "9";
-                case KeyCode.Keypad0: return "Num 0";
-                case KeyCode.Keypad1: return "Num 1";
-                case KeyCode.Keypad2: return "Num 2";
-                case KeyCode.Keypad3: return "Num 3";
-                case KeyCode.Keypad4: return "Num 4";
-                case KeyCode.Keypad5: return "Num 5";
-                case KeyCode.Keypad6: return "Num 6";
-                case KeyCode.Keypad7: return "Num 7";
-                case KeyCode.Keypad8: return "Num 8";
-                case KeyCode.Keypad9: return "Num 9";
-                default: return key.ToString();
-            }
+            return FloodConfig.FormatKeyCode(key);
         }
 
         internal static string FormatModeDisplayName(FloodGameMode mode)
@@ -1156,9 +1129,12 @@ namespace ValheimFlood.UI
 
         private static void DrawRemotePhaseBanner(FloodPhaseBannerData banner, float remainingSec, float vw, float bannerY)
         {
-            if (!ReferenceEquals(banner, _lastBannerRef))
+            string bannerKeySig = $"{FloodConfig.MenuKeyLabel}|{FloodConfig.ShopKeyLabel}|{FloodConfig.ScoreboardKeyLabel}|{FloodConfig.UtilityKeyLabel}";
+            if (!ReferenceEquals(banner, _lastBannerRef) ||
+                !string.Equals(bannerKeySig, _lastBannerKeySig, StringComparison.Ordinal))
             {
                 _lastBannerRef = banner;
+                _lastBannerKeySig = bannerKeySig;
                 string safeHex = string.IsNullOrWhiteSpace(banner.AccentHex) ? "#FFD97D" : banner.AccentHex.Trim();
                 if (!ColorUtility.TryParseHtmlString(safeHex, out Color parsed))
                 {
@@ -1167,8 +1143,8 @@ namespace ValheimFlood.UI
                 }
 
                 _cachedBannerAccent = parsed;
-                string titleText = banner.Title ?? string.Empty;
-                string subText = banner.Subtitle ?? string.Empty;
+                string titleText = FloodConfig.ApplyDynamicKeycaps(banner.Title ?? string.Empty);
+                string subText = FloodConfig.ApplyDynamicKeycaps(banner.Subtitle ?? string.Empty);
                 _cachedBannerTitle = $"<color={safeHex}><b>{titleText}</b></color>";
                 _cachedBannerSubtitle = $"<color=#F2E4C6>{subText}</color>";
                 _cachedBannerSingleLine = string.IsNullOrWhiteSpace(subText)
@@ -1364,13 +1340,16 @@ namespace ValheimFlood.UI
             FloodGameMode mode = FloodStateMachine.CurrentMode;
             int round = FloodStateMachine.CurrentRound;
             int maxRounds = Math.Max(1, FloodStateMachine.MaxRounds);
-            if (mode != _lastSbMode || round != _lastSbRound || maxRounds != _lastSbMaxRounds)
+            KeyCode sbKey = FloodConfig.ScoreboardKey != null ? FloodConfig.ScoreboardKey.Value : KeyCode.O;
+            if (mode != _lastSbMode || round != _lastSbRound || maxRounds != _lastSbMaxRounds || sbKey != _lastSbKey)
             {
                 _lastSbMode = mode;
                 _lastSbRound = round;
                 _lastSbMaxRounds = maxRounds;
+                _lastSbKey = sbKey;
+                string sbLabel = FormatKeyCode(sbKey);
                 _cachedSbHeader =
-                    $"<color=#FFD97D><b>VALHEIM FLOOD STANDINGS [O]</b></color>  —  <color=#F2E4C6>{FormatModeDisplayName(mode)} (Round {round}/{maxRounds})</color>";
+                    $"<color=#FFD97D><b>VALHEIM FLOOD STANDINGS [{sbLabel}]</b></color>  —  <color=#F2E4C6>{FormatModeDisplayName(mode)} (Round {round}/{maxRounds})</color>";
             }
 
             GUI.Label(new Rect(x + 14f, y + 10f, w - 28f, 26f), _cachedSbHeader, _topTitleStyle);
@@ -1483,9 +1462,13 @@ namespace ValheimFlood.UI
             _lastStatusArmadaIntermission = false;
             _lastStatusArmadaPct = int.MinValue;
             _lastStatusArmadaHazards = 0;
+            _lastStatusShopKey = string.Empty;
+            _lastStatusKeySig = string.Empty;
             _cachedStatusLine = string.Empty;
 
             _lastUtilKey = KeyCode.None;
+            _lastUtilShopKey = KeyCode.None;
+            _lastUtilSbKey = KeyCode.None;
             _lastUtilMode = (FloodGameMode)(-1);
             _lastUtilCdDeci = int.MinValue;
             _lastUtilBasaltCharges = -1;
@@ -1497,6 +1480,8 @@ namespace ValheimFlood.UI
             _lastSbMode = (FloodGameMode)(-1);
             _lastSbRound = -1;
             _lastSbMaxRounds = -1;
+            _lastSbKey = KeyCode.None;
+            _lastBannerKeySig = string.Empty;
             _cachedSbHeader = string.Empty;
             Array.Clear(CachedSbRows, 0, CachedSbRows.Length);
 

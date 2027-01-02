@@ -171,8 +171,11 @@ namespace ValheimFlood.UI
                 GUILayout.BeginArea(new Rect(x, y, width, height), _windowStyle);
 
             // Header
+            string shopKeyLabel = FloodConfig.ShopKeyLabel;
+            string menuKeyLabel = FloodConfig.MenuKeyLabel;
+
             GUILayout.BeginHorizontal(OptNone);
-            GUILayout.Label("<color=#FFE082><b>HALDOR'S SHIPWRIGHT &amp; NAVAL ARMORY</b></color>  <size=12><color=#EADBC0>[N]</color></size>", _titleStyle, OptNone);
+            GUILayout.Label($"<color=#FFE082><b>HALDOR'S SHIPWRIGHT &amp; NAVAL ARMORY</b></color>  <size=12><color=#EADBC0>[{shopKeyLabel}]</color></size>", _titleStyle, OptNone);
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Close [Esc]", _closeButtonStyle, OptCloseButton))
             {
@@ -238,7 +241,7 @@ namespace ValheimFlood.UI
             {
                 GUILayout.BeginVertical(_cardStyle, OptNone);
                 GUILayout.Label(
-                    "<color=#FFA94D><b>Match is currently dormant.</b></color> Start a Flood or Drakkar match via <b>[F7]</b> Host Menu or <b>/flood start</b> to earn and spend Haldor Gold.",
+                    $"<color=#FFA94D><b>Match is currently dormant.</b></color> Start a Flood or Drakkar match via <b>[{menuKeyLabel}]</b> Host Menu or <b>/flood start</b> to earn and spend Haldor Gold.",
                     _bodyStyle,
                     OptNone);
                 GUILayout.EndVertical();
@@ -325,7 +328,7 @@ namespace ValheimFlood.UI
 
             GUILayout.Space(4f);
             GUILayout.Label(
-                "<color=#EADBC0>Weapons unlock for the full match. Consumables grant instant charges/items. Press [N] or [Esc] to close.</color>",
+                $"<color=#EADBC0>Weapons unlock for the full match. Consumables grant instant charges/items. Press [{shopKeyLabel}] or [Esc] to close.</color>",
                 _subStyle,
                 OptNone);
 
@@ -734,7 +737,7 @@ namespace ValheimFlood.UI
                 if (GUILayout.Button($"{item.CostGold}g", _disabledButtonStyle, OptBuyButton))
                 {
                     FloodSpatialAudioVfx.PlayUiSound("sfx_gui_button", 0.72f);
-                    SetFeedback("Start a match via [F7] to purchase items.", false);
+                    SetFeedback($"Start a match via [{FloodConfig.MenuKeyLabel}] to purchase items.", false);
                 }
             }
             else if (canAfford)

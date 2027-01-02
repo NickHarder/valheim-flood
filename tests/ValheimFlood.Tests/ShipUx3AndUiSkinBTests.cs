@@ -263,10 +263,13 @@ namespace ValheimFlood.Tests
                 "No Raft Yet",
                 FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(0, 0, false, string.Empty));
             Assert.Equal(
-                "Seaworthy (+12.5)",
+                "Seaworthy (+13)",
                 FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(6, 125, true, string.Empty));
             Assert.Equal(
-                "Sinking (-3.0)",
+                "Seaworthy (+21)",
+                FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(6, 205, true, string.Empty));
+            Assert.Equal(
+                "Sinking (-3)",
                 FloodHudObjectiveHelper.FormatFloodBuoyancyStatus(4, -30, false, string.Empty));
         }
 

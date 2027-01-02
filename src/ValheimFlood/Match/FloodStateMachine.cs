@@ -1127,7 +1127,7 @@ namespace ValheimFlood.Match
                     if (!GUIManager.IsHeadless())
                     {
                         FloodHostMenuModal.Toggle();
-                        return "Toggled ValheimFlood Host Menu [F7].";
+                        return $"Toggled ValheimFlood Host Menu [{FloodConfig.MenuKeyLabel}].";
                     }
                     return "Host Menu is unavailable on headless servers.";
 
@@ -1135,7 +1135,7 @@ namespace ValheimFlood.Match
                     if (!GUIManager.IsHeadless())
                     {
                         FloodShopModal.Toggle();
-                        return "Toggled Haldor Shop [N].";
+                        return $"Toggled Haldor Shop [{FloodConfig.ShopKeyLabel}].";
                     }
                     return "Haldor Shop is unavailable on headless servers.";
 
@@ -6405,7 +6405,7 @@ namespace ValheimFlood.Match
 
             if (LocalBasaltCharges <= 0)
             {
-                FloodHudOverlay.ShowToast("No Basalt Bomb charges left! Buy refills in Haldor Shop [N].", 2.5f);
+                FloodHudOverlay.ShowToast($"No Basalt Bomb charges left! Buy refills in Haldor Shop [{FloodConfig.ShopKeyLabel}].", 2.5f);
                 return;
             }
 
@@ -7109,10 +7109,13 @@ namespace ValheimFlood.Match
 
         private static void AnnouncePhaseBanner(FloodPhase phase, FloodGameMode mode, int round, int maxRounds)
         {
+            string shopKey = FloodConfig.ShopKeyLabel;
+            string utilKey = FloodConfig.UtilityKeyLabel;
+
             switch (phase)
             {
                 case FloodPhase.Build:
-                    ShowLocalCenterMessage($"ROUND {round}/{maxRounds} — BUILD YOUR RAFT! ([N] Haldor Shop)");
+                    ShowLocalCenterMessage($"ROUND {round}/{maxRounds} — BUILD YOUR RAFT! ([{shopKey}] Haldor Shop)");
                     break;
                 case FloodPhase.FloodRise:
                     ShowLocalCenterMessage("THE FLOOD IS RISING! Board your raft!");
@@ -7127,7 +7130,7 @@ namespace ValheimFlood.Match
                 case FloodPhase.Lobby:
                     if (mode == FloodGameMode.RagnarokArmada)
                     {
-                        ShowLocalCenterMessage("RAGNAROK ARMADA — PREPARE THE FLAGSHIP! ([N] Shop, [P] Repair)");
+                        ShowLocalCenterMessage($"RAGNAROK ARMADA — PREPARE THE FLAGSHIP! ([{shopKey}] Shop, [{utilKey}] Repair)");
                     }
                     else if (mode == FloodGameMode.DrakkarWars)
                     {

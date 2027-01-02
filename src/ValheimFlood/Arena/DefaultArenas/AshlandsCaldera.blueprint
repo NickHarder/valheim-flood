@@ -80,11 +80,11 @@ grausten_pillar_medium;Building;-4;6;-36;0;0;0;1
 grausten_pillar_medium;Building;4;6;-36;0;0;0;1
 darkwood_gate;Building;0;11.5;-38;0;0;0;1
 // Caldera Lava-Lit Brazier & Torch Rim (8 pieces)
-piece_brazierfloor01;Furniture;-40;8.5;-40;0;0;0;1
-piece_brazierfloor01;Furniture;40;8.5;-40;0;0;0;1
-piece_brazierfloor01;Furniture;-40;8.5;40;0;0;0;1
-piece_brazierfloor01;Furniture;40;8.5;40;0;0;0;1
-piece_brazierfloor01;Furniture;-6;11;-36;0;0;0;1
-piece_brazierfloor01;Furniture;6;11;-36;0;0;0;1
-piece_walltorch;Furniture;-6;7;0;0;0;0;1
-piece_walltorch;Furniture;6;7;0;0;0;0;1
+piece_brazierfloor01;Furniture;-42;8;-42;0;0;0;1
+piece_brazierfloor01;Furniture;42;8;-42;0;0;0;1
+piece_brazierfloor01;Furniture;-42;8;42;0;0;0;1
+piece_brazierfloor01;Furniture;42;8;42;0;0;0;1
+piece_brazierfloor01;Furniture;-4;11;-36;0;0;0;1
+piece_brazierfloor01;Furniture;4;11;-36;0;0;0;1
+piece_walltorch;Furniture;-6;7;-4;0;0;0;1
+piece_walltorch;Furniture;6;7;-4;0;0;0;1

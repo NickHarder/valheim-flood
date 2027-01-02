@@ -55,8 +55,8 @@ wood_floor;Building;4;10.5;-36;0;0;0;1
 wood_floor;Building;6;10.5;-36;0;0;0;1
 wood_pillar;Building;-6;6;-36;0;0;0;1
 wood_pillar;Building;6;6;-36;0;0;0;1
-wood_beam;Building;-4;11.5;-34.5;0;0;0;1
-wood_beam;Building;4;11.5;-34.5;0;0;0;1
+wood_beam;Building;-4;11.5;-35;0;0;0;1
+wood_beam;Building;4;11.5;-35;0;0;0;1
 darkwood_gate;Building;0;11.5;-37.5;0;0;0;1
 // Central Timber Mooring Pier at origin (17 pieces)
 wood_floor;Building;-2;0;-2;0;0;0;1
@@ -77,9 +77,9 @@ wood_beam;Building;0;3;4;0;0;0;1
 wood_beam;Building;-4;3;0;0;0.7071068;0;0.7071068
 wood_beam;Building;4;3;0;0;0.7071068;0;0.7071068
 // Harbor Sconces & Spectator Braziers (6 pieces)
-piece_walltorch;Furniture;-35;7;-35;0;0;0;1
-piece_walltorch;Furniture;35;7;-35;0;0;0;1
-piece_walltorch;Furniture;-35;7;35;0;0;0;1
-piece_walltorch;Furniture;35;7;35;0;0;0;1
-piece_brazierfloor01;Furniture;-8;11;-36;0;0;0;1
-piece_brazierfloor01;Furniture;8;11;-36;0;0;0;1
+piece_walltorch;Furniture;-36;7;-36;0;0;0;1
+piece_walltorch;Furniture;36;7;-36;0;0;0;1
+piece_walltorch;Furniture;-36;7;36;0;0;0;1
+piece_walltorch;Furniture;36;7;36;0;0;0;1
+piece_brazierfloor01;Furniture;-6;10.6;-36;0;0;0;1
+piece_brazierfloor01;Furniture;6;10.6;-36;0;0;0;1

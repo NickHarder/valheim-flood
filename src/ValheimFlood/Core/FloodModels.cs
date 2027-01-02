@@ -1016,7 +1016,98 @@ namespace ValheimFlood.Core
         public const float ShorelineOverlookMinGroundY = 31.4f;
         public const float ShorelineOverlookMaxGroundY = 44.0f;
         public const float ShorelineOverlookIdealGroundY = 35.0f;
+        public const float ShorelineOverlookMinPropDryGroundY = FloodConstants.SeaLevelY + 0.5f;
         public static readonly float[] ShorelineOverlookRadii = { 48f, 62f, 78f };
+
+        /// <summary>
+        /// Dry-land guard for Shoreline Spectator Overlook props: rejects underwater or
+        /// wave-washed coordinates below <see cref="ShorelineOverlookMinPropDryGroundY"/> (30.5m).
+        /// </summary>
+        public static bool IsDryLandOverlookPropPosition(float groundY)
+        {
+            return IsFinite(groundY) && groundY >= ShorelineOverlookMinPropDryGroundY;
+        }
+
+        /// <summary>
+        /// Resolves biome-matched Shoreline Overlook dressing prefabs and beacon light tint
+        /// for each of the 6 built-in ValheimFlood coastal basins so IceFjord, Ashlands,
+        /// Swamp, Dvergr, and Plains harbors never spawn mismatched Meadows props.
+        /// </summary>
+        public static CoastalOverlookTheme GetOverlookThemeForBasin(string basinName)
+        {
+            string clean = string.IsNullOrWhiteSpace(basinName) ? string.Empty : basinName.Trim();
+
+            if (string.Equals(clean, "DeepNorthIceFjord", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "DeepNorth", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "IceFjord", StringComparison.OrdinalIgnoreCase))
+            {
+                return new CoastalOverlookTheme(
+                    "DeepNorthIceFjord",
+                    new[] { "piece_groundtorch_blue", "piece_brazierfloor01", "piece_dvergr_lantern" },
+                    new[] { "stone_floor_2x2", "piece_bench01", "wood_beam" },
+                    new[] { "piece_banner04", "piece_banner01", "piece_groundtorch_blue" },
+                    new[] { "stone_pillar", "wood_pole_log_4", "wood_pole2" },
+                    0.42f, 0.78f, 1.00f);
+            }
+
+            if (string.Equals(clean, "AshlandsCaldera", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "Ashlands", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "Caldera", StringComparison.OrdinalIgnoreCase))
+            {
+                return new CoastalOverlookTheme(
+                    "AshlandsCaldera",
+                    new[] { "piece_brazierfloor01", "bonfire", "piece_groundtorch_wood" },
+                    new[] { "Piece_grausten_floor_2x2", "stone_floor_2x2", "piece_bench01" },
+                    new[] { "piece_banner02", "piece_banner01", "piece_brazierfloor01" },
+                    new[] { "Piece_grausten_pillarbase_medium", "stone_pillar", "wood_pole_log_4" },
+                    1.00f, 0.38f, 0.14f);
+            }
+
+            if (string.Equals(clean, "SunkenSwampCrypts", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "SwampCrypts", StringComparison.OrdinalIgnoreCase))
+            {
+                return new CoastalOverlookTheme(
+                    "SunkenSwampCrypts",
+                    new[] { "piece_groundtorch_green", "piece_brazierfloor01", "fire_pit" },
+                    new[] { "piece_logbench", "piece_bench01", "wood_beam" },
+                    new[] { "piece_banner03", "piece_banner01", "piece_groundtorch_green" },
+                    new[] { "stone_pillar", "wood_pole_log_4", "wood_pole2" },
+                    0.36f, 0.96f, 0.44f);
+            }
+
+            if (string.Equals(clean, "DvergrAtoll", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "BlackForestFjord", StringComparison.OrdinalIgnoreCase))
+            {
+                return new CoastalOverlookTheme(
+                    "DvergrAtoll",
+                    new[] { "piece_dvergr_lantern", "piece_brazierfloor01", "fire_pit" },
+                    new[] { "blackmarble_2x2x1", "piece_bench01", "wood_beam" },
+                    new[] { "piece_banner04", "piece_banner01", "piece_dvergr_lantern" },
+                    new[] { "blackmarble_column_2", "stone_pillar", "wood_pole_log_4" },
+                    0.62f, 0.86f, 1.00f);
+            }
+
+            if (string.Equals(clean, "PlainsFulingLagoon", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "FulingLagoon", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clean, "PlainsLagoon", StringComparison.OrdinalIgnoreCase))
+            {
+                return new CoastalOverlookTheme(
+                    "PlainsFulingLagoon",
+                    new[] { "bonfire", "piece_brazierfloor01", "fire_pit" },
+                    new[] { "piece_logbench", "piece_bench01", "wood_bench" },
+                    new[] { "piece_banner02", "piece_banner01", "piece_brazierfloor01" },
+                    new[] { "wood_pole_log_4", "wood_pole2", "wood_pole" },
+                    1.00f, 0.62f, 0.18f);
+            }
+
+            return new CoastalOverlookTheme(
+                "MeadhallBasin",
+                new[] { "fire_pit", "bonfire", "piece_brazierfloor01", "piece_groundtorch_wood" },
+                new[] { "piece_bench01", "wood_bench", "piece_logbench", "wood_beam" },
+                new[] { "piece_banner01", "piece_banner02", "piece_banner03", "piece_banner04", "piece_brazierfloor01" },
+                new[] { "wood_pole_log_4", "wood_pole2", "wood_pole" },
+                1.00f, 0.58f, 0.20f);
+        }
 
         // Scenic fjord / archipelago sound thresholds for DrakkarWars & RagnarokArmada
         public const float ScenicFjordNavigableRadius = 125f;
@@ -1979,13 +2070,13 @@ namespace ValheimFlood.Core
         }
 
         /// <summary>
-        /// Returns true ONLY for overlapping flat starter deck planks (<c>localY &lt;= 0.25f</c> floor prefabs
-        /// like <c>wood_floor</c>) so elevated/structural player-built walls, stairs, railings, chests,
-        /// bunkers, and turrets remain 100% visible when <c>flood_viking_barge_hull</c> is mounted.
+        /// Returns true ONLY for overlapping flat starter deck planks (<c>localY &lt;= 0.48f</c> floor prefabs
+        /// like <c>wood_floor</c>) so wooden foundation corners never poke through the barge hull planks while
+        /// elevated/structural player-built walls, stairs, railings, chests, bunkers, and turrets remain 100% visible.
         /// </summary>
         public static bool ShouldHideOverlappingStarterDeckPlank(string prefabName, float localY)
         {
-            if (localY > 0.25f || string.IsNullOrWhiteSpace(prefabName))
+            if (localY > 0.48f || string.IsNullOrWhiteSpace(prefabName))
             {
                 return false;
             }
@@ -1999,6 +2090,36 @@ namespace ValheimFlood.Core
             return string.Equals(clean, "wood_floor", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(clean, "wood_floor_1x1", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(clean, "raft_floor", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public const float SailUnfurledScaleY = 1.0f;
+        public const float SailDemastedReefedScaleY = 0.42f;
+        public const float SailIdleBillowAmplitude = 0.018f;
+        public const float SailSailingBillowAmplitude = 0.045f;
+        public const float SailDemastedBillowAmplitude = 0.006f;
+
+        /// <summary>
+        /// Computes vertical sail scale for <c>ValheimFlood_VikingSquareSail</c>.
+        /// Anchored/stopped vessels keep full tall <c>1.0f</c> unfurled height with gentle idle
+        /// breeze billow; the sail ONLY reefs down to <c>0.42f</c> when <paramref name="mastStagesRemaining"/> == 0.
+        /// </summary>
+        public static float ComputeSailTargetScaleY(bool isShipStopped, int mastStagesRemaining)
+        {
+            _ = isShipStopped;
+            return mastStagesRemaining <= 0 ? SailDemastedReefedScaleY : SailUnfurledScaleY;
+        }
+
+        /// <summary>
+        /// Computes gentle idle breeze vs full sailing Z-billow amplitude for <c>ValheimFlood_VikingSquareSail</c>.
+        /// </summary>
+        public static float ComputeSailBillowAmplitude(bool isShipStopped, int mastStagesRemaining)
+        {
+            if (mastStagesRemaining <= 0)
+            {
+                return SailDemastedBillowAmplitude;
+            }
+
+            return isShipStopped ? SailIdleBillowAmplitude : SailSailingBillowAmplitude;
         }
 
         /// <summary>
@@ -2189,10 +2310,26 @@ namespace ValheimFlood.Core
                 return "No Raft Yet";
             }
 
-            float netVal = netBuoyancyDeci * 0.1f;
+            int netRounded = (int)Math.Round(netBuoyancyDeci * 0.1, MidpointRounding.AwayFromZero);
             return isAfloat
-                ? string.Format(CultureInfo.InvariantCulture, "Seaworthy ({0:+0.0;-0.0;0.0})", netVal)
-                : string.Format(CultureInfo.InvariantCulture, "Sinking ({0:+0.0;-0.0;0.0})", netVal);
+                ? string.Format(CultureInfo.InvariantCulture, "Seaworthy ({0:+0;-0;0})", netRounded)
+                : string.Format(CultureInfo.InvariantCulture, "Sinking ({0:+0;-0;0})", netRounded);
+        }
+
+        public static string FormatPhaseObjectiveCue(
+            FloodGameMode mode,
+            FloodPhase phase,
+            string menuKeyLabel,
+            string shopKeyLabel,
+            string scoreboardKeyLabel,
+            string utilityKeyLabel)
+        {
+            return FloodKeycapFormatter.ApplyDynamicKeycaps(
+                FormatPhaseObjectiveCue(mode, phase),
+                menuKeyLabel,
+                shopKeyLabel,
+                scoreboardKeyLabel,
+                utilityKeyLabel);
         }
 
         public static string FormatPhaseObjectiveCue(FloodGameMode mode, FloodPhase phase)
@@ -2751,6 +2888,166 @@ namespace ValheimFlood.Core
         private static bool IsFinite(float value)
         {
             return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+    }
+
+    /// <summary>
+    /// Pure-C# biome-matched Shoreline Campfire Overlook theme specification.
+    /// </summary>
+    public sealed class CoastalOverlookTheme
+    {
+        public string ThemeKey { get; }
+        public string[] FirePrefabs { get; }
+        public string[] BenchPrefabs { get; }
+        public string[] BannerPrefabs { get; }
+        public string[] PostPrefabs { get; }
+        public float LightR { get; }
+        public float LightG { get; }
+        public float LightB { get; }
+
+        public CoastalOverlookTheme(
+            string themeKey,
+            string[] firePrefabs,
+            string[] benchPrefabs,
+            string[] bannerPrefabs,
+            string[] postPrefabs,
+            float lightR,
+            float lightG,
+            float lightB)
+        {
+            ThemeKey = themeKey ?? "MeadhallBasin";
+            FirePrefabs = firePrefabs ?? Array.Empty<string>();
+            BenchPrefabs = benchPrefabs ?? Array.Empty<string>();
+            BannerPrefabs = bannerPrefabs ?? Array.Empty<string>();
+            PostPrefabs = postPrefabs ?? Array.Empty<string>();
+            LightR = lightR;
+            LightG = lightG;
+            LightB = lightB;
+        }
+    }
+
+    /// <summary>
+    /// Pure-C# dynamic keycap formatter shared between <c>FloodConfig.FormatKeyCode</c>,
+    /// HUD cues, banners, modals, and net8.0 xUnit tests.
+    /// </summary>
+    public static class FloodKeycapFormatter
+    {
+        public static string FormatKeyCodeName(string rawKeyName)
+        {
+            if (string.IsNullOrWhiteSpace(rawKeyName))
+            {
+                return "Unbound";
+            }
+
+            string trimmed = rawKeyName.Trim();
+            switch (trimmed)
+            {
+                case "None": return "Unbound";
+                case "Escape": return "Esc";
+                case "Return": return "Enter";
+                case "KeypadEnter": return "Num Enter";
+                case "Space": return "Space";
+                case "Backspace": return "Backspace";
+                case "Tab": return "Tab";
+                case "LeftShift":
+                case "RightShift": return "Shift";
+                case "LeftControl":
+                case "RightControl": return "Ctrl";
+                case "LeftAlt":
+                case "RightAlt": return "Alt";
+                case "LeftCommand":
+                case "RightCommand":
+                case "LeftWindows":
+                case "RightWindows": return "Cmd";
+                case "Mouse0": return "LMB";
+                case "Mouse1": return "RMB";
+                case "Mouse2": return "MMB";
+                case "BackQuote": return "`";
+                case "Minus": return "-";
+                case "Equals": return "=";
+                case "LeftBracket": return "[";
+                case "RightBracket": return "]";
+                case "Semicolon": return ";";
+                case "Quote": return "'";
+                case "Comma": return ",";
+                case "Period": return ".";
+                case "Slash": return "/";
+                case "Backslash": return "\\";
+                case "Alpha0": return "0";
+                case "Alpha1": return "1";
+                case "Alpha2": return "2";
+                case "Alpha3": return "3";
+                case "Alpha4": return "4";
+                case "Alpha5": return "5";
+                case "Alpha6": return "6";
+                case "Alpha7": return "7";
+                case "Alpha8": return "8";
+                case "Alpha9": return "9";
+                case "Keypad0": return "Num 0";
+                case "Keypad1": return "Num 1";
+                case "Keypad2": return "Num 2";
+                case "Keypad3": return "Num 3";
+                case "Keypad4": return "Num 4";
+                case "Keypad5": return "Num 5";
+                case "Keypad6": return "Num 6";
+                case "Keypad7": return "Num 7";
+                case "Keypad8": return "Num 8";
+                case "Keypad9": return "Num 9";
+                default: return trimmed;
+            }
+        }
+
+        public static string FormatKeyBracket(string rawKeyName)
+        {
+            return "[" + FormatKeyCodeName(rawKeyName) + "]";
+        }
+
+        /// <summary>
+        /// Substitutes canonical default key tokens (<c>[F7]</c>, <c>[N]</c>, <c>[O]</c>, <c>[P]</c>)
+        /// with the live configured keycap labels in a single safe pass (handles key swaps without collisions).
+        /// </summary>
+        public static string ApplyDynamicKeycaps(
+            string text,
+            string menuKeyLabel,
+            string shopKeyLabel,
+            string scoreboardKeyLabel,
+            string utilityKeyLabel)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return text ?? string.Empty;
+            }
+
+            string menu = string.IsNullOrWhiteSpace(menuKeyLabel) ? "F7" : FormatKeyCodeName(menuKeyLabel);
+            string shop = string.IsNullOrWhiteSpace(shopKeyLabel) ? "N" : FormatKeyCodeName(shopKeyLabel);
+            string sb = string.IsNullOrWhiteSpace(scoreboardKeyLabel) ? "O" : FormatKeyCodeName(scoreboardKeyLabel);
+            string util = string.IsNullOrWhiteSpace(utilityKeyLabel) ? "P" : FormatKeyCodeName(utilityKeyLabel);
+
+            if (string.Equals(menu, "F7", StringComparison.Ordinal) &&
+                string.Equals(shop, "N", StringComparison.Ordinal) &&
+                string.Equals(sb, "O", StringComparison.Ordinal) &&
+                string.Equals(util, "P", StringComparison.Ordinal))
+            {
+                return text;
+            }
+
+            // Use unique placeholder sentinels first so swapping keys (e.g. N <-> P) never collides.
+            const string sMenu = "\u0001VF_K_MENU\u0001";
+            const string sShop = "\u0001VF_K_SHOP\u0001";
+            const string sSb = "\u0001VF_K_SB\u0001";
+            const string sUtil = "\u0001VF_K_UTIL\u0001";
+
+            string result = text
+                .Replace("[F7]", sMenu)
+                .Replace("[N]", sShop)
+                .Replace("[O]", sSb)
+                .Replace("[P]", sUtil);
+
+            return result
+                .Replace(sMenu, "[" + menu + "]")
+                .Replace(sShop, "[" + shop + "]")
+                .Replace(sSb, "[" + sb + "]")
+                .Replace(sUtil, "[" + util + "]");
         }
     }
 }
