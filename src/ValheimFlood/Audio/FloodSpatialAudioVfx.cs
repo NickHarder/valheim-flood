@@ -74,10 +74,15 @@ namespace ValheimFlood.Audio
         private const float ShipCapsizeDurationSec = 1.6f;
         private const float ShipCapsizeHeelDeg = 36.0f;
         private const float ShipCapsizePlungePitchDeg = 42.0f;
+        private const float BallistaBoltSpeedMps = 27.5f;
+        private const float BallistaBoltMaxRangeMeters = 52.0f;
+        private const float BallistaBoltMinFlightDurationSec = 0.12f;
+        private const float BallistaMuzzlePuffDurationSec = 0.20f;
         private const float LocalDunkStaggerCadenceSec = 1.4f;
         private const float SinkDunkDetectRadiusMeters = 8.5f;
         private const int FireworksBurstCount = 5;
         private const float FireworksTotalDurationSec = 3.5f;
+        private static readonly int ColorShaderId = Shader.PropertyToID("_Color");
 
         private static readonly string[] FloodHornCandidates =
         {
@@ -135,6 +140,15 @@ namespace ValheimFlood.Audio
         private static float _lastLocalStaggerTime = -999f;
         private static Mesh _ballistaBoltMesh;
         private static Material _ballistaBoltMaterial;
+        private static Mesh _ballistaBoltHeadMesh;
+        private static Material _ballistaBoltHeadMaterial;
+        private static Mesh _ballistaBoltFletchMesh;
+        private static Material _ballistaBoltGlowMaterial;
+        private static Texture2D _ballistaBoltTrailTexture;
+        private static Material _ballistaBoltTrailMaterial;
+        private static Mesh _ballistaMuzzlePuffMesh;
+        private static Texture2D _ballistaMuzzlePuffTexture;
+        private static Material _ballistaMuzzlePuffMaterial;
 
         public static bool IsRisingWaterLoopActive =>
             _risingWaterLoopSource != null && _risingWaterLoopSource.isPlaying;
@@ -595,6 +609,15 @@ namespace ValheimFlood.Audio
                 return;
             }
 
+            // Attach zero-ZDO clones of every visible anchored custom raft piece / deck mount belonging
+            // to this vessel directly onto sinkRoot AND hide their live renderers so zero detached
+            // flat deck slabs ever remain floating horizontally on the water surface.
+            DrakkarShipEngine.AttachAndHideCapsizeSuperstructure(worldPos, worldRot, sinkRoot.transform, useCustomBargeHull);
+
+            // Strip any trigger colliders from custom visual pieces (e.g. steering oar / ward pylon)
+            // so the sinking animation never exposes phantom hover prompts while capsizing.
+            DestroyComponentsInChildren<Collider>(sinkRoot);
+
             ActiveSinkClusters.Add(sinkRoot);
             float heelSign = (((Mathf.RoundToInt(worldPos.x) ^ Mathf.RoundToInt(worldPos.z)) & 1) == 0) ? 1f : -1f;
             coroutineHost.StartCoroutine(ShipCapsizeSinkCoroutine(sinkRoot, worldPos, worldRot, heelSign));
@@ -612,8 +635,44 @@ namespace ValheimFlood.Audio
         }
 
         /// <summary>
-        /// Emits a zero-ZDO deck ballista bowstring twang SFX and visible oak-and-iron bolt tracer
-        /// from <paramref name="muzzlePos"/> toward <paramref name="targetPos"/>.
+        /// Spawns a stripped, zero-ZDO visual child clone of <paramref name="prefabName"/> parented
+        /// under <paramref name="parentRoot"/> with <see cref="HideFlags.HideAndDontSave"/> so anchored
+        /// deck planks, bulwarks, and railings capsize cohesively with a sinking vessel.
+        /// </summary>
+        internal static GameObject SpawnZeroZdoVisualChild(
+            string prefabName,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Vector3 localScale,
+            Transform parentRoot)
+        {
+            if (GUIManager.IsHeadless() || string.IsNullOrEmpty(prefabName) || parentRoot == null)
+            {
+                return null;
+            }
+
+            GameObject prefab = ResolvePrefab(prefabName);
+            if (prefab == null)
+            {
+                return null;
+            }
+
+            GameObject clone = InstantiateZeroZdoClone(prefab, worldPos, worldRot, parentRoot);
+            if (clone == null)
+            {
+                return null;
+            }
+
+            clone.hideFlags = HideFlags.HideAndDontSave;
+            clone.transform.localScale = localScale;
+            clone.SetActive(true);
+            return clone;
+        }
+
+        /// <summary>
+        /// Emits a zero-ZDO deck ballista bowstring twang SFX, a small translucent muzzle release puff
+        /// strictly at the muzzle tip, and an unmistakable dark-oak harpoon bolt with a bright iron barbed
+        /// head, glowing gold/amber fletching fins, and a crisp golden-amber trail flying along muzzle <c>+Z</c>.
         /// </summary>
         public static void PlayBallistaBoltLaunch(
             Vector3 muzzlePos,
@@ -625,31 +684,12 @@ namespace ValheimFlood.Audio
                 return;
             }
 
-            SpawnFirstExistingEffect(BallistaTwangSfxCandidates, muzzlePos, Quaternion.identity, 3.0f);
-
-            if (coroutineHost == null)
-            {
-                return;
-            }
-
-            Mesh boltMesh = GetOrBuildBallistaBoltMesh();
-            Material boltMat = GetOrBuildBallistaBoltMaterial();
-            if (boltMesh == null || boltMat == null)
-            {
-                return;
-            }
-
-            var boltGo = new GameObject("ValheimFlood_BallistaBoltTracer")
-            {
-                hideFlags = HideFlags.HideAndDontSave
-            };
-
             Vector3 dir = targetPos - muzzlePos;
             float dist = dir.magnitude;
             if (dist < 0.25f)
             {
                 dir = Vector3.forward;
-                dist = 10f;
+                dist = 36f;
                 targetPos = muzzlePos + (dir * dist);
             }
             else
@@ -657,7 +697,57 @@ namespace ValheimFlood.Audio
                 dir /= dist;
             }
 
-            boltGo.transform.SetPositionAndRotation(muzzlePos, Quaternion.LookRotation(dir, Vector3.up));
+            Quaternion lookRot = Quaternion.LookRotation(dir, Vector3.up);
+            SpawnFirstExistingEffect(BallistaTwangSfxCandidates, muzzlePos, Quaternion.identity, 3.0f);
+
+            if (coroutineHost == null)
+            {
+                return;
+            }
+
+            // 1. Small translucent release puff strictly at the muzzle tip (keeps carriage recoil unobstructed)
+            Mesh puffMesh = GetOrBuildBallistaMuzzlePuffMesh();
+            Material puffMat = GetOrBuildBallistaMuzzlePuffMaterial();
+            if (puffMesh != null && puffMat != null)
+            {
+                Vector3 puffOrigin = muzzlePos + (dir * 0.10f);
+                var puffGo = new GameObject("ValheimFlood_BallistaMuzzlePuff")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                puffGo.transform.SetPositionAndRotation(puffOrigin, lookRot);
+                puffGo.transform.localScale = Vector3.one * 0.55f;
+
+                MeshFilter puffMf = puffGo.AddComponent<MeshFilter>();
+                puffMf.sharedMesh = puffMesh;
+
+                MeshRenderer puffMr = puffGo.AddComponent<MeshRenderer>();
+                puffMr.sharedMaterial = puffMat;
+                puffMr.shadowCastingMode = ShadowCastingMode.Off;
+                puffMr.receiveShadows = false;
+
+                ActiveSinkClusters.Add(puffGo);
+                coroutineHost.StartCoroutine(BallistaMuzzlePuffCoroutine(puffGo, puffMr, puffOrigin, dir));
+            }
+
+            // 2. Unmistakable fired harpoon bolt (dark-oak shaft + bright iron barbed head + gold/amber fins + trail)
+            Mesh boltMesh = GetOrBuildBallistaBoltMesh();
+            Material boltMat = GetOrBuildBallistaBoltMaterial();
+            if (boltMesh == null || boltMat == null)
+            {
+                return;
+            }
+
+            Vector3 boltStartPos = muzzlePos + (dir * 0.35f);
+            float flightDist = Mathf.Clamp(dist - 0.35f, 3.5f, BallistaBoltMaxRangeMeters);
+            Vector3 boltEndPos = boltStartPos + (dir * flightDist);
+            float durationSec = Mathf.Max(BallistaBoltMinFlightDurationSec, flightDist / BallistaBoltSpeedMps);
+
+            var boltGo = new GameObject("ValheimFlood_BallistaBoltTracer")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            boltGo.transform.SetPositionAndRotation(boltStartPos, lookRot);
 
             MeshFilter mf = boltGo.AddComponent<MeshFilter>();
             mf.sharedMesh = boltMesh;
@@ -667,9 +757,92 @@ namespace ValheimFlood.Audio
             mr.shadowCastingMode = ShadowCastingMode.Off;
             mr.receiveShadows = false;
 
+            Mesh headMesh = GetOrBuildBallistaBoltHeadMesh();
+            Material headMat = GetOrBuildBallistaBoltHeadMaterial();
+            if (headMesh != null && headMat != null)
+            {
+                var headGo = new GameObject("ValheimFlood_BallistaBoltHead")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                headGo.transform.SetParent(boltGo.transform, false);
+                headGo.transform.localPosition = Vector3.zero;
+                headGo.transform.localRotation = Quaternion.identity;
+                headGo.transform.localScale = Vector3.one;
+
+                MeshFilter hmf = headGo.AddComponent<MeshFilter>();
+                hmf.sharedMesh = headMesh;
+
+                MeshRenderer hmr = headGo.AddComponent<MeshRenderer>();
+                hmr.sharedMaterial = headMat;
+                hmr.shadowCastingMode = ShadowCastingMode.Off;
+                hmr.receiveShadows = false;
+            }
+
+            Mesh fletchMesh = GetOrBuildBallistaBoltFletchMesh();
+            Material glowMat = GetOrBuildBallistaBoltGlowMaterial();
+            if (fletchMesh != null && glowMat != null)
+            {
+                var fletchGo = new GameObject("ValheimFlood_BallistaBoltFletch")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                fletchGo.transform.SetParent(boltGo.transform, false);
+                fletchGo.transform.localPosition = Vector3.zero;
+                fletchGo.transform.localRotation = Quaternion.identity;
+                fletchGo.transform.localScale = Vector3.one;
+
+                MeshFilter fmf = fletchGo.AddComponent<MeshFilter>();
+                fmf.sharedMesh = fletchMesh;
+
+                MeshRenderer fmr = fletchGo.AddComponent<MeshRenderer>();
+                fmr.sharedMaterial = glowMat;
+                fmr.shadowCastingMode = ShadowCastingMode.Off;
+                fmr.receiveShadows = false;
+            }
+
+            Material trailMat = GetOrBuildBallistaBoltTrailMaterial();
+            if (trailMat != null)
+            {
+                var trailGo = new GameObject("ValheimFlood_BallistaBoltTrail")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                trailGo.transform.SetParent(boltGo.transform, false);
+                trailGo.transform.localPosition = new Vector3(0f, 0f, -0.35f);
+                trailGo.transform.localRotation = Quaternion.identity;
+                trailGo.transform.localScale = Vector3.one;
+
+                TrailRenderer trail = trailGo.AddComponent<TrailRenderer>();
+                trail.sharedMaterial = trailMat;
+                trail.time = 0.16f;
+                trail.startWidth = 0.12f;
+                trail.endWidth = 0.01f;
+                trail.minVertexDistance = 0.04f;
+                trail.numCornerVertices = 2;
+                trail.numCapVertices = 2;
+                trail.shadowCastingMode = ShadowCastingMode.Off;
+                trail.receiveShadows = false;
+
+                var grad = new Gradient();
+                grad.SetKeys(
+                    new[]
+                    {
+                        new GradientColorKey(new Color(1.0f, 0.92f, 0.45f), 0.0f),
+                        new GradientColorKey(new Color(1.0f, 0.66f, 0.16f), 0.45f),
+                        new GradientColorKey(new Color(0.88f, 0.36f, 0.06f), 1.0f)
+                    },
+                    new[]
+                    {
+                        new GradientAlphaKey(0.92f, 0.0f),
+                        new GradientAlphaKey(0.62f, 0.55f),
+                        new GradientAlphaKey(0.0f, 1.0f)
+                    });
+                trail.colorGradient = grad;
+            }
+
             ActiveSinkClusters.Add(boltGo);
-            float flightDuration = Mathf.Clamp(dist / 68f, 0.14f, 0.95f);
-            coroutineHost.StartCoroutine(BallistaBoltFlightCoroutine(boltGo, muzzlePos, targetPos, flightDuration));
+            coroutineHost.StartCoroutine(BallistaBoltFlightCoroutine(boltGo, boltStartPos, boltEndPos, durationSec));
         }
 
         /// <summary>
@@ -731,6 +904,60 @@ namespace ValheimFlood.Audio
             {
                 UnityEngine.Object.Destroy(_ballistaBoltMesh);
                 _ballistaBoltMesh = null;
+            }
+
+            if (_ballistaBoltHeadMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaBoltHeadMaterial);
+                _ballistaBoltHeadMaterial = null;
+            }
+
+            if (_ballistaBoltHeadMesh != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaBoltHeadMesh);
+                _ballistaBoltHeadMesh = null;
+            }
+
+            if (_ballistaBoltFletchMesh != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaBoltFletchMesh);
+                _ballistaBoltFletchMesh = null;
+            }
+
+            if (_ballistaBoltGlowMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaBoltGlowMaterial);
+                _ballistaBoltGlowMaterial = null;
+            }
+
+            if (_ballistaBoltTrailMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaBoltTrailMaterial);
+                _ballistaBoltTrailMaterial = null;
+            }
+
+            if (_ballistaBoltTrailTexture != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaBoltTrailTexture);
+                _ballistaBoltTrailTexture = null;
+            }
+
+            if (_ballistaMuzzlePuffMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaMuzzlePuffMaterial);
+                _ballistaMuzzlePuffMaterial = null;
+            }
+
+            if (_ballistaMuzzlePuffTexture != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaMuzzlePuffTexture);
+                _ballistaMuzzlePuffTexture = null;
+            }
+
+            if (_ballistaMuzzlePuffMesh != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaMuzzlePuffMesh);
+                _ballistaMuzzlePuffMesh = null;
             }
 
             _lastLocalStaggerTime = -999f;
@@ -1102,11 +1329,16 @@ namespace ValheimFlood.Audio
             Vector3 targetPos,
             float durationSec)
         {
+            float safeDuration = Mathf.Max(0.05f, durationSec);
+            float arcLift = Mathf.Clamp(Vector3.Distance(startPos, targetPos) * 0.025f, 0.10f, 1.1f);
             float elapsed = 0f;
-            float arcLift = Mathf.Clamp(Vector3.Distance(startPos, targetPos) * 0.045f, 0.25f, 2.2f);
             Vector3 prevPos = startPos;
 
-            while (elapsed < durationSec)
+            // Yield one frame first so TrailRenderer anchors its origin at muzzlePos
+            // and elapsed tracks true post-launch flight time (~27.5 m/s).
+            yield return null;
+
+            while (elapsed < safeDuration)
             {
                 if (boltGo == null)
                 {
@@ -1114,7 +1346,7 @@ namespace ValheimFlood.Audio
                 }
 
                 elapsed += Time.deltaTime;
-                float t = Mathf.Clamp01(elapsed / Mathf.Max(0.05f, durationSec));
+                float t = Mathf.Clamp01(elapsed / safeDuration);
                 Vector3 pos = Vector3.Lerp(startPos, targetPos, t);
                 pos.y += 4f * arcLift * t * (1f - t);
 
@@ -1137,6 +1369,57 @@ namespace ValheimFlood.Audio
             }
         }
 
+        private static IEnumerator BallistaMuzzlePuffCoroutine(
+            GameObject puffGo,
+            MeshRenderer puffMr,
+            Vector3 startPos,
+            Vector3 forwardDir)
+        {
+            var mpb = new MaterialPropertyBlock();
+            float elapsed = 0f;
+
+            if (puffMr != null)
+            {
+                puffMr.GetPropertyBlock(mpb);
+                mpb.SetColor(ColorShaderId, new Color(0.95f, 0.90f, 0.80f, 0.32f));
+                puffMr.SetPropertyBlock(mpb);
+            }
+
+            yield return null;
+
+            while (elapsed < BallistaMuzzlePuffDurationSec)
+            {
+                if (puffGo == null)
+                {
+                    yield break;
+                }
+
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / BallistaMuzzlePuffDurationSec);
+                float easeOut = 1f - ((1f - t) * (1f - t));
+
+                puffGo.transform.position = startPos + (forwardDir * (0.26f * easeOut)) + (Vector3.up * (0.08f * easeOut));
+                float scale = Mathf.Lerp(0.55f, 1.05f, easeOut);
+                puffGo.transform.localScale = new Vector3(scale, scale * 0.92f, scale * 1.08f);
+
+                if (puffMr != null)
+                {
+                    float alpha = 0.32f * (1f - t) * (1f - t);
+                    puffMr.GetPropertyBlock(mpb);
+                    mpb.SetColor(ColorShaderId, new Color(0.95f, 0.90f, 0.80f, alpha));
+                    puffMr.SetPropertyBlock(mpb);
+                }
+
+                yield return null;
+            }
+
+            if (puffGo != null)
+            {
+                ActiveSinkClusters.Remove(puffGo);
+                UnityEngine.Object.Destroy(puffGo);
+            }
+        }
+
         private static Mesh GetOrBuildBallistaBoltMesh()
         {
             if (_ballistaBoltMesh != null)
@@ -1144,38 +1427,57 @@ namespace ValheimFlood.Audio
                 return _ballistaBoltMesh;
             }
 
-            // Sleek procedural oak-and-iron ballista bolt (zero GameObject.CreatePrimitive):
-            // 4-sided tapered shaft + flared iron bolt head + fletching fin along +Z.
-            var verts = new Vector3[]
-            {
-                // Tip (+Z)
-                new Vector3(0f, 0f, 0.92f),
-                // Head shoulder ring
-                new Vector3(0.065f, 0f, 0.62f),
-                new Vector3(0f, 0.065f, 0.62f),
-                new Vector3(-0.065f, 0f, 0.62f),
-                new Vector3(0f, -0.065f, 0.62f),
-                // Tail shaft ring
-                new Vector3(0.032f, 0f, -0.68f),
-                new Vector3(0f, 0.032f, -0.68f),
-                new Vector3(-0.032f, 0f, -0.68f),
-                new Vector3(0f, -0.032f, -0.68f),
-                // Rear cap
-                new Vector3(0f, 0f, -0.78f)
-            };
+            // Sturdy 8-sided dark-oak harpoon shaft (zero GameObject.CreatePrimitive):
+            // length = 1.45m (z = -0.825m .. +0.625m), radius = 0.045m, verified outward winding.
+            const int sides = 8;
+            const float radius = 0.045f;
+            const float zBack = -0.825f;
+            const float zFront = 0.625f;
 
-            var tris = new int[]
+            var verts = new Vector3[(sides * 2) + 2];
+            for (int i = 0; i < sides; i++)
             {
-                // Iron spearhead
-                0, 2, 1,  0, 3, 2,  0, 4, 3,  0, 1, 4,
-                // Shaft quads
-                1, 2, 6,  1, 6, 5,
-                2, 3, 7,  2, 7, 6,
-                3, 4, 8,  3, 8, 7,
-                4, 1, 5,  4, 5, 8,
-                // Rear cap
-                9, 5, 6,  9, 6, 7,  9, 7, 8,  9, 8, 5
-            };
+                float angle = i * (Mathf.PI * 2f / sides);
+                float x = Mathf.Cos(angle) * radius;
+                float y = Mathf.Sin(angle) * radius;
+                verts[i] = new Vector3(x, y, zBack);
+                verts[sides + i] = new Vector3(x, y, zFront);
+            }
+
+            int backCenter = sides * 2;
+            int frontCenter = backCenter + 1;
+            verts[backCenter] = new Vector3(0f, 0f, zBack);
+            verts[frontCenter] = new Vector3(0f, 0f, zFront);
+
+            var tris = new int[sides * 12];
+            int ti = 0;
+            for (int i = 0; i < sides; i++)
+            {
+                int next = (i + 1) % sides;
+                int b0 = i;
+                int b1 = next;
+                int f0 = sides + i;
+                int f1 = sides + next;
+
+                // Outward-facing cylindrical side quad
+                tris[ti++] = b0;
+                tris[ti++] = f1;
+                tris[ti++] = f0;
+
+                tris[ti++] = b0;
+                tris[ti++] = b1;
+                tris[ti++] = f1;
+
+                // Rear cap (-Z normal)
+                tris[ti++] = backCenter;
+                tris[ti++] = b1;
+                tris[ti++] = b0;
+
+                // Front cap (+Z normal)
+                tris[ti++] = frontCenter;
+                tris[ti++] = f0;
+                tris[ti++] = f1;
+            }
 
             var mesh = new Mesh
             {
@@ -1197,8 +1499,8 @@ namespace ValheimFlood.Audio
                 return _ballistaBoltMaterial;
             }
 
-            Shader shader = Shader.Find("Particles/Standard Unlit")
-                ?? Shader.Find("Standard")
+            Shader shader = Shader.Find("Standard")
+                ?? Shader.Find("Particles/Standard Unlit")
                 ?? Shader.Find("Sprites/Default");
             if (shader == null)
             {
@@ -1212,17 +1514,500 @@ namespace ValheimFlood.Audio
             };
             if (mat.HasProperty("_Color"))
             {
-                mat.SetColor("_Color", new Color(1.0f, 0.80f, 0.34f, 1.0f));
+                mat.SetColor("_Color", new Color(0.28f, 0.17f, 0.09f, 1.0f));
+            }
+
+            if (mat.HasProperty("_Metallic"))
+            {
+                mat.SetFloat("_Metallic", 0.08f);
+            }
+
+            if (mat.HasProperty("_Glossiness"))
+            {
+                mat.SetFloat("_Glossiness", 0.32f);
             }
 
             if (mat.HasProperty("_EmissionColor"))
             {
-                mat.SetColor("_EmissionColor", new Color(1.0f, 0.62f, 0.18f, 1.0f) * 1.4f);
+                mat.SetColor("_EmissionColor", new Color(0.08f, 0.045f, 0.02f, 1.0f));
                 mat.EnableKeyword("_EMISSION");
             }
 
             _ballistaBoltMaterial = mat;
             return _ballistaBoltMaterial;
+        }
+
+        private static Mesh GetOrBuildBallistaBoltHeadMesh()
+        {
+            if (_ballistaBoltHeadMesh != null)
+            {
+                return _ballistaBoltHeadMesh;
+            }
+
+            // Bright iron barbed harpoon head + socket collar (zero GameObject.CreatePrimitive):
+            // 8-sided iron socket wrapping the shaft nose (z = +0.44..+0.64m) + flared barbed broadhead (z = +0.54..+0.96m).
+            const int sides = 8;
+            const float collarRadius = 0.056f;
+            const float taperRadius = 0.046f;
+            const float zTaper = 0.42f;
+            const float zCollarBack = 0.46f;
+            const float zCollarFront = 0.64f;
+
+            var verts = new List<Vector3>(64);
+            var tris = new List<int>(144);
+
+            // Socket collar rings (0..7 taper, 8..15 back collar, 16..23 front collar)
+            for (int i = 0; i < sides; i++)
+            {
+                float angle = i * (Mathf.PI * 2f / sides);
+                float cos = Mathf.Cos(angle);
+                float sin = Mathf.Sin(angle);
+                verts.Add(new Vector3(cos * taperRadius, sin * taperRadius, zTaper));
+            }
+
+            for (int i = 0; i < sides; i++)
+            {
+                float angle = i * (Mathf.PI * 2f / sides);
+                float cos = Mathf.Cos(angle);
+                float sin = Mathf.Sin(angle);
+                verts.Add(new Vector3(cos * collarRadius, sin * collarRadius, zCollarBack));
+            }
+
+            for (int i = 0; i < sides; i++)
+            {
+                float angle = i * (Mathf.PI * 2f / sides);
+                float cos = Mathf.Cos(angle);
+                float sin = Mathf.Sin(angle);
+                verts.Add(new Vector3(cos * collarRadius, sin * collarRadius, zCollarFront));
+            }
+
+            for (int i = 0; i < sides; i++)
+            {
+                int next = (i + 1) % sides;
+                // Rear bevel ring -> back collar
+                tris.Add(i);
+                tris.Add(sides + next);
+                tris.Add(sides + i);
+                tris.Add(i);
+                tris.Add(next);
+                tris.Add(sides + next);
+
+                // Collar cylinder body
+                int c0 = sides + i;
+                int c1 = sides + next;
+                int f0 = (sides * 2) + i;
+                int f1 = (sides * 2) + next;
+                tris.Add(c0);
+                tris.Add(f1);
+                tris.Add(f0);
+                tris.Add(c0);
+                tris.Add(c1);
+                tris.Add(f1);
+            }
+
+            // Faceted flared barbed spearhead (separate vertices per face for crisp metallic shading)
+            Vector3 tip = new Vector3(0f, 0f, 0.96f);
+            Vector3 neck = new Vector3(0f, 0f, 0.62f);
+            Vector3 w0 = new Vector3(0.145f, 0f, 0.54f);   // +X barb wing
+            Vector3 w1 = new Vector3(0f, 0.095f, 0.58f);   // +Y spine ridge
+            Vector3 w2 = new Vector3(-0.145f, 0f, 0.54f);  // -X barb wing
+            Vector3 w3 = new Vector3(0f, -0.095f, 0.58f);  // -Y spine ridge
+
+            // 4 forward blade faces (verified outward winding)
+            AddFacetedTriangle(verts, tris, tip, w0, w1);
+            AddFacetedTriangle(verts, tris, tip, w1, w2);
+            AddFacetedTriangle(verts, tris, tip, w2, w3);
+            AddFacetedTriangle(verts, tris, tip, w3, w0);
+
+            // 4 swept-back barb undersides (verified outward -Z winding)
+            AddFacetedTriangle(verts, tris, neck, w1, w0);
+            AddFacetedTriangle(verts, tris, neck, w2, w1);
+            AddFacetedTriangle(verts, tris, neck, w3, w2);
+            AddFacetedTriangle(verts, tris, neck, w0, w3);
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_BallistaBoltHeadMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.SetVertices(verts);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            _ballistaBoltHeadMesh = mesh;
+            return _ballistaBoltHeadMesh;
+        }
+
+        private static void AddFacetedTriangle(
+            List<Vector3> verts,
+            List<int> tris,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c)
+        {
+            int idx = verts.Count;
+            verts.Add(a);
+            verts.Add(b);
+            verts.Add(c);
+            tris.Add(idx);
+            tris.Add(idx + 1);
+            tris.Add(idx + 2);
+        }
+
+        private static Material GetOrBuildBallistaBoltHeadMaterial()
+        {
+            if (_ballistaBoltHeadMaterial != null)
+            {
+                return _ballistaBoltHeadMaterial;
+            }
+
+            Shader shader = Shader.Find("Standard")
+                ?? Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Sprites/Default");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_BallistaBoltHeadMat",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", new Color(0.84f, 0.88f, 0.93f, 1.0f));
+            }
+
+            if (mat.HasProperty("_Metallic"))
+            {
+                mat.SetFloat("_Metallic", 0.85f);
+            }
+
+            if (mat.HasProperty("_Glossiness"))
+            {
+                mat.SetFloat("_Glossiness", 0.78f);
+            }
+
+            if (mat.HasProperty("_EmissionColor"))
+            {
+                mat.SetColor("_EmissionColor", new Color(0.28f, 0.32f, 0.38f, 1.0f));
+                mat.EnableKeyword("_EMISSION");
+            }
+
+            _ballistaBoltHeadMaterial = mat;
+            return _ballistaBoltHeadMaterial;
+        }
+
+        private static Mesh GetOrBuildBallistaBoltFletchMesh()
+        {
+            if (_ballistaBoltFletchMesh != null)
+            {
+                return _ballistaBoltFletchMesh;
+            }
+
+            // 4 crossed glowing gold/amber swept-back trapezoid fletching fins (width = 0.24m, double-sided, zero CreatePrimitive).
+            const float rootR = 0.042f;
+            const float halfWidth = 0.12f;
+            const float zLeadRoot = -0.30f;
+            const float zLeadTip = -0.46f;
+            const float zTrailTip = -0.78f;
+            const float zTrailRoot = -0.80f;
+
+            var verts = new Vector3[]
+            {
+                // +X fin
+                new Vector3(rootR, 0f, zLeadRoot),       // 0
+                new Vector3(halfWidth, 0f, zLeadTip),    // 1
+                new Vector3(halfWidth, 0f, zTrailTip),   // 2
+                new Vector3(rootR, 0f, zTrailRoot),      // 3
+                // -X fin
+                new Vector3(-rootR, 0f, zLeadRoot),      // 4
+                new Vector3(-halfWidth, 0f, zLeadTip),   // 5
+                new Vector3(-halfWidth, 0f, zTrailTip),  // 6
+                new Vector3(-rootR, 0f, zTrailRoot),     // 7
+                // +Y fin
+                new Vector3(0f, rootR, zLeadRoot),       // 8
+                new Vector3(0f, halfWidth, zLeadTip),    // 9
+                new Vector3(0f, halfWidth, zTrailTip),   // 10
+                new Vector3(0f, rootR, zTrailRoot),      // 11
+                // -Y fin
+                new Vector3(0f, -rootR, zLeadRoot),      // 12
+                new Vector3(0f, -halfWidth, zLeadTip),   // 13
+                new Vector3(0f, -halfWidth, zTrailTip),  // 14
+                new Vector3(0f, -rootR, zTrailRoot)      // 15
+            };
+
+            var tris = new int[]
+            {
+                // +X fin (both sides)
+                0, 1, 2,  0, 2, 3,
+                0, 2, 1,  0, 3, 2,
+                // -X fin (both sides)
+                4, 5, 6,  4, 6, 7,
+                4, 6, 5,  4, 7, 6,
+                // +Y fin (both sides)
+                8, 9, 10,  8, 10, 11,
+                8, 10, 9,  8, 11, 10,
+                // -Y fin (both sides)
+                12, 13, 14,  12, 14, 15,
+                12, 14, 13,  12, 15, 14
+            };
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_BallistaBoltFletchMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.vertices = verts;
+            mesh.triangles = tris;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            _ballistaBoltFletchMesh = mesh;
+            return _ballistaBoltFletchMesh;
+        }
+
+        private static Material GetOrBuildBallistaBoltGlowMaterial()
+        {
+            if (_ballistaBoltGlowMaterial != null)
+            {
+                return _ballistaBoltGlowMaterial;
+            }
+
+            Shader shader = Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Sprites/Default")
+                ?? Shader.Find("Standard");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_BallistaBoltGlowMat",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", new Color(1.0f, 0.82f, 0.22f, 1.0f));
+            }
+
+            if (mat.HasProperty("_EmissionColor"))
+            {
+                mat.SetColor("_EmissionColor", new Color(1.0f, 0.70f, 0.14f, 1.0f) * 2.2f);
+                mat.EnableKeyword("_EMISSION");
+            }
+
+            _ballistaBoltGlowMaterial = mat;
+            return _ballistaBoltGlowMaterial;
+        }
+
+        private static Material GetOrBuildBallistaBoltTrailMaterial()
+        {
+            if (_ballistaBoltTrailMaterial != null)
+            {
+                return _ballistaBoltTrailMaterial;
+            }
+
+            Shader shader = Shader.Find("Sprites/Default")
+                ?? Shader.Find("Particles/Standard Unlit");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            if (_ballistaBoltTrailTexture == null)
+            {
+                const int w = 32;
+                const int h = 16;
+                var tex = new Texture2D(w, h, TextureFormat.RGBA32, mipChain: false)
+                {
+                    name = "ValheimFlood_BallistaTrailTex",
+                    wrapMode = TextureWrapMode.Clamp,
+                    filterMode = FilterMode.Bilinear,
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                var pixels = new Color[w * h];
+                for (int y = 0; y < h; y++)
+                {
+                    float v = ((y + 0.5f) / h) * 2f - 1f;
+                    float radial = Mathf.Clamp01(1f - (v * v));
+                    for (int x = 0; x < w; x++)
+                    {
+                        float u = (x + 0.5f) / w;
+                        float a = radial * radial * Mathf.Lerp(1.0f, 0.15f, u);
+                        pixels[(y * w) + x] = new Color(1.0f, 0.94f, 0.75f, a);
+                    }
+                }
+
+                tex.SetPixels(pixels);
+                tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+                _ballistaBoltTrailTexture = tex;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_BallistaBoltTrailMat",
+                hideFlags = HideFlags.HideAndDontSave,
+                renderQueue = 3100
+            };
+            if (mat.HasProperty("_MainTex"))
+            {
+                mat.SetTexture("_MainTex", _ballistaBoltTrailTexture);
+            }
+
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", Color.white);
+            }
+
+            _ballistaBoltTrailMaterial = mat;
+            return _ballistaBoltTrailMaterial;
+        }
+
+        private static Mesh GetOrBuildBallistaMuzzlePuffMesh()
+        {
+            if (_ballistaMuzzlePuffMesh != null)
+            {
+                return _ballistaMuzzlePuffMesh;
+            }
+
+            // 3 overlapping compact faceted octahedron release puffs strictly <= 0.19m radius (zero GameObject.CreatePrimitive).
+            var verts = new List<Vector3>(18);
+            var uvs = new List<Vector2>(18);
+            var tris = new List<int>(72);
+
+            AddOctahedronPuffLobe(verts, uvs, tris, new Vector3(0f, 0.01f, 0.04f), 0.13f);
+            AddOctahedronPuffLobe(verts, uvs, tris, new Vector3(0.07f, 0.03f, 0.06f), 0.09f);
+            AddOctahedronPuffLobe(verts, uvs, tris, new Vector3(-0.07f, 0.02f, 0.05f), 0.085f);
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_BallistaMuzzlePuffMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.SetVertices(verts);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            _ballistaMuzzlePuffMesh = mesh;
+            return _ballistaMuzzlePuffMesh;
+        }
+
+        private static void AddOctahedronPuffLobe(
+            List<Vector3> verts,
+            List<Vector2> uvs,
+            List<int> tris,
+            Vector3 center,
+            float radius)
+        {
+            int b = verts.Count;
+            verts.Add(center + new Vector3(0f, radius, 0f));   // 0 top
+            verts.Add(center + new Vector3(0f, -radius, 0f));  // 1 bottom
+            verts.Add(center + new Vector3(radius, 0f, 0f));   // 2 +X
+            verts.Add(center + new Vector3(-radius, 0f, 0f));  // 3 -X
+            verts.Add(center + new Vector3(0f, 0f, radius));   // 4 +Z
+            verts.Add(center + new Vector3(0f, 0f, -radius));  // 5 -Z
+
+            for (int i = 0; i < 6; i++)
+            {
+                uvs.Add(new Vector2(0.5f, 0.5f));
+            }
+
+            // Upper 4 faces
+            tris.Add(b + 0); tris.Add(b + 4); tris.Add(b + 2);
+            tris.Add(b + 0); tris.Add(b + 2); tris.Add(b + 5);
+            tris.Add(b + 0); tris.Add(b + 5); tris.Add(b + 3);
+            tris.Add(b + 0); tris.Add(b + 3); tris.Add(b + 4);
+            // Lower 4 faces
+            tris.Add(b + 1); tris.Add(b + 2); tris.Add(b + 4);
+            tris.Add(b + 1); tris.Add(b + 5); tris.Add(b + 2);
+            tris.Add(b + 1); tris.Add(b + 3); tris.Add(b + 5);
+            tris.Add(b + 1); tris.Add(b + 4); tris.Add(b + 3);
+        }
+
+        private static Material GetOrBuildBallistaMuzzlePuffMaterial()
+        {
+            if (_ballistaMuzzlePuffMaterial != null)
+            {
+                return _ballistaMuzzlePuffMaterial;
+            }
+
+            Shader shader = Shader.Find("Sprites/Default")
+                ?? Shader.Find("Particles/Standard Unlit");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            if (_ballistaMuzzlePuffTexture == null)
+            {
+                const int size = 32;
+                var tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false)
+                {
+                    name = "ValheimFlood_BallistaMuzzlePuffTex",
+                    wrapMode = TextureWrapMode.Clamp,
+                    filterMode = FilterMode.Bilinear,
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                var pixels = new Color[size * size];
+                for (int y = 0; y < size; y++)
+                {
+                    float dy = (((y + 0.5f) / size) * 2f) - 1f;
+                    for (int x = 0; x < size; x++)
+                    {
+                        float dx = (((x + 0.5f) / size) * 2f) - 1f;
+                        float r = Mathf.Sqrt((dx * dx) + (dy * dy));
+                        float a = Mathf.Clamp01(1f - r);
+                        pixels[(y * size) + x] = new Color(1f, 0.96f, 0.88f, a * a);
+                    }
+                }
+
+                tex.SetPixels(pixels);
+                tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+                _ballistaMuzzlePuffTexture = tex;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_BallistaMuzzlePuffMat",
+                hideFlags = HideFlags.HideAndDontSave,
+                renderQueue = 3100
+            };
+            if (mat.HasProperty("_MainTex"))
+            {
+                mat.SetTexture("_MainTex", _ballistaMuzzlePuffTexture);
+            }
+
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", new Color(0.95f, 0.90f, 0.80f, 0.32f));
+            }
+
+            if (mat.HasProperty("_Mode"))
+            {
+                mat.SetFloat("_Mode", 2f);
+            }
+
+            if (mat.HasProperty("_SrcBlend"))
+            {
+                mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            }
+
+            if (mat.HasProperty("_DstBlend"))
+            {
+                mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+            }
+
+            if (mat.HasProperty("_ZWrite"))
+            {
+                mat.SetInt("_ZWrite", 0);
+            }
+
+            mat.EnableKeyword("_ALPHABLEND_ON");
+            _ballistaMuzzlePuffMaterial = mat;
+            return _ballistaMuzzlePuffMaterial;
         }
 
         private static IEnumerator MatchOverFireworksCoroutine(Vector3 center)

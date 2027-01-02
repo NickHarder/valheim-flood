@@ -2094,9 +2094,18 @@ namespace ValheimFlood.Core
 
         public const float SailUnfurledScaleY = 1.0f;
         public const float SailDemastedReefedScaleY = 0.42f;
-        public const float SailIdleBillowAmplitude = 0.018f;
-        public const float SailSailingBillowAmplitude = 0.045f;
+        public const float SailIdleBillowAmplitude = 0.020f;
+        public const float SailSailingBillowAmplitude = 0.18f;
         public const float SailDemastedBillowAmplitude = 0.006f;
+        public const float SailMaxYardarmTrimDeg = 22.0f;
+
+        public const float BallistaRecoilKickbackMeters = 0.24f;
+        public const float BallistaRecoilKickbackSec = 0.05f;
+        public const float BallistaRecoilHoldSec = 0.08f;
+        public const float BallistaRecoilReturnSec = 0.42f;
+        public const float BallistaRecoilTotalDurationSec = 0.55f;
+        public const float BallistaRecoilMuzzlePitchKickDeg = 6.5f;
+        public const float BallistaRecoilBowLimbScaleX = 0.90f;
 
         /// <summary>
         /// Computes vertical sail scale for <c>ValheimFlood_VikingSquareSail</c>.
@@ -2120,6 +2129,109 @@ namespace ValheimFlood.Core
             }
 
             return isShipStopped ? SailIdleBillowAmplitude : SailSailingBillowAmplitude;
+        }
+
+        /// <summary>
+        /// Computes dynamic yardarm wind-and-tack trim yaw (±18°–22° under full sail, relaxed near square when stopped)
+        /// for <c>ValheimFlood_VikingSquareSail</c>.
+        /// </summary>
+        public static float ComputeSailYardarmTrimDeg(
+            bool isShipStopped,
+            bool isFullSpeed,
+            int mastStagesRemaining,
+            float windSignedDeg,
+            float rudderValue)
+        {
+            if (mastStagesRemaining <= 0)
+            {
+                return 0f;
+            }
+
+            float windTrim = windSignedDeg * 0.58f;
+            if (windTrim < -SailMaxYardarmTrimDeg) windTrim = -SailMaxYardarmTrimDeg;
+            else if (windTrim > SailMaxYardarmTrimDeg) windTrim = SailMaxYardarmTrimDeg;
+
+            if (isShipStopped)
+            {
+                return windTrim * 0.22f;
+            }
+
+            float speedScale = isFullSpeed ? 1.0f : 0.68f;
+            float clampedRudder = rudderValue < -1f ? -1f : (rudderValue > 1f ? 1f : rudderValue);
+            float rudderMag = Math.Abs(clampedRudder);
+
+            float straightTrim = windTrim * speedScale;
+            if (Math.Abs(straightTrim) < 12.0f * speedScale)
+            {
+                float tackSign = windTrim < -0.5f ? -1f : 1f;
+                straightTrim = tackSign * (14.0f * speedScale);
+            }
+
+            if (rudderMag > 0.10f)
+            {
+                float blend = (rudderMag - 0.10f) / 0.45f;
+                if (blend > 1f) blend = 1f;
+
+                float windBias = windTrim * 0.14f;
+                if (windBias < -2.0f) windBias = -2.0f;
+                else if (windBias > 2.0f) windBias = 2.0f;
+
+                float helmTrim = (clampedRudder * 20.5f * speedScale) + windBias;
+                float blended = straightTrim + ((helmTrim - straightTrim) * blend);
+                if (blended < -SailMaxYardarmTrimDeg) return -SailMaxYardarmTrimDeg;
+                if (blended > SailMaxYardarmTrimDeg) return SailMaxYardarmTrimDeg;
+                return blended;
+            }
+
+            if (straightTrim < -SailMaxYardarmTrimDeg) return -SailMaxYardarmTrimDeg;
+            if (straightTrim > SailMaxYardarmTrimDeg) return SailMaxYardarmTrimDeg;
+            return straightTrim;
+        }
+
+        /// <summary>
+        /// Computes the 3-phase deck ballista recoil profile:
+        /// fast 0.05s kickback to -0.24m slide / +6.5° upward muzzle pitch / 0.90x bow-limb X-snap,
+        /// 0.08s hold near peak, and smooth 0.42s return to rest (0.55s total).
+        /// </summary>
+        public static void ComputeBallistaRecoilProfile(
+            float elapsedSec,
+            out float recoilSlideMeters,
+            out float muzzlePitchKickDeg,
+            out float bowLimbScaleX)
+        {
+            if (elapsedSec <= 0f || elapsedSec >= BallistaRecoilTotalDurationSec)
+            {
+                recoilSlideMeters = 0f;
+                muzzlePitchKickDeg = 0f;
+                bowLimbScaleX = 1.0f;
+                return;
+            }
+
+            float holdEnd = BallistaRecoilKickbackSec + BallistaRecoilHoldSec;
+            float env;
+            if (elapsedSec < BallistaRecoilKickbackSec)
+            {
+                float u = elapsedSec / BallistaRecoilKickbackSec;
+                float inv = 1f - u;
+                env = 1f - (inv * inv);
+            }
+            else if (elapsedSec <= holdEnd)
+            {
+                float u = (elapsedSec - BallistaRecoilKickbackSec) / BallistaRecoilHoldSec;
+                env = 1.0f - (0.04f * u);
+            }
+            else
+            {
+                float u = (elapsedSec - holdEnd) / BallistaRecoilReturnSec;
+                if (u < 0f) u = 0f;
+                else if (u > 1f) u = 1f;
+                float smooth = u * u * (3f - (2f * u));
+                env = 0.96f * (1f - smooth);
+            }
+
+            recoilSlideMeters = BallistaRecoilKickbackMeters * env;
+            muzzlePitchKickDeg = BallistaRecoilMuzzlePitchKickDeg * env;
+            bowLimbScaleX = 1.0f + ((BallistaRecoilBowLimbScaleX - 1.0f) * env);
         }
 
         /// <summary>

@@ -184,6 +184,9 @@ namespace ValheimFlood.Combat
     {
         private static readonly int ColorId = Shader.PropertyToID("_Color");
         private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+        private static readonly List<FloodRaftPieceHoverable> ActiveInstances = new List<FloodRaftPieceHoverable>(64);
+
+        internal static IReadOnlyList<FloodRaftPieceHoverable> GetActiveInstances() => ActiveInstances;
 
         public string PieceTitle { get; set; } = "Raft Timber";
         public float MaxHp { get; set; } = 250f;
@@ -255,6 +258,24 @@ namespace ValheimFlood.Combat
         {
             _wnt = GetComponent<WearNTear>();
             _mpb = new MaterialPropertyBlock();
+        }
+
+        private void OnEnable()
+        {
+            if (!ActiveInstances.Contains(this))
+            {
+                ActiveInstances.Add(this);
+            }
+        }
+
+        private void OnDisable()
+        {
+            ActiveInstances.Remove(this);
+        }
+
+        private void OnDestroy()
+        {
+            ActiveInstances.Remove(this);
         }
 
         private void Update()
@@ -5923,6 +5944,22 @@ namespace ValheimFlood.Combat
 
         private static void HandleShipSunkServer(int shipTeamId, string attackerPeerId)
         {
+            Ship ship = GetShipForTeam(shipTeamId);
+            if (ship != null && !GUIManager.IsHeadless())
+            {
+                // Spawn the cohesive capsize sink animation BEFORE destroying anchored raft pieces and deck
+                // mounts so every visible deck plank, bulwark wall, railing, and mount clones cleanly onto
+                // the rolling sinkRoot and hides its live renderers (zero detached floating slabs!).
+                FloodShipClass sunkClass = GetTeamShipClass(shipTeamId);
+                bool useBargeHull = ship.transform.Find(FloodCustomModelBuilder.VikingBargeHullObjectName) != null;
+                FloodSpatialAudioVfx.PlayShipCapsizeSinkAnimation(
+                    ZNetScene.instance,
+                    sunkClass,
+                    ship.transform.position,
+                    ship.transform.rotation,
+                    useBargeHull);
+            }
+
             for (int i = MountedCatapults.Count - 1; i >= 0; i--)
             {
                 MountedCatapult mount = MountedCatapults[i];
@@ -5965,30 +6002,34 @@ namespace ValheimFlood.Combat
                 }
             }
 
+            long sessionId = ZDOMan.instance != null ? ZDOMan.GetSessionID() : 0L;
             for (int i = AnchoredCustomRaftPieces.Count - 1; i >= 0; i--)
             {
                 AnchoredCustomRaftPiece raftPiece = AnchoredCustomRaftPieces[i];
                 if (raftPiece == null || raftPiece.TeamId == shipTeamId)
                 {
+                    if (raftPiece != null)
+                    {
+                        if (raftPiece.RootObject != null || (raftPiece.NetView != null && raftPiece.NetView.IsValid()))
+                        {
+                            DestroyNetworkedObject(raftPiece.RootObject, raftPiece.NetView);
+                        }
+                        else if (!raftPiece.ZdoId.IsNone() && ZDOMan.instance != null)
+                        {
+                            ZDO zdo = ZDOMan.instance.GetZDO(raftPiece.ZdoId);
+                            if (zdo != null && zdo.IsValid())
+                            {
+                                FloodBasinManager.DestroyZdoAndDetachInstance(zdo, sessionId);
+                            }
+                        }
+                    }
+
                     AnchoredCustomRaftPieces.RemoveAt(i);
                 }
             }
 
-            Ship ship = GetShipForTeam(shipTeamId);
             if (ship != null)
             {
-                if (!GUIManager.IsHeadless())
-                {
-                    FloodShipClass sunkClass = GetTeamShipClass(shipTeamId);
-                    bool useBargeHull = ship.transform.Find(FloodCustomModelBuilder.VikingBargeHullObjectName) != null;
-                    FloodSpatialAudioVfx.PlayShipCapsizeSinkAnimation(
-                        ZNetScene.instance,
-                        sunkClass,
-                        ship.transform.position,
-                        ship.transform.rotation,
-                        useBargeHull);
-                }
-
                 DestroyDrakkarDeckTorchesOnShip(ship);
                 InvalidateShipSuperstructureCache(ship);
                 FloodCustomModelBuilder.InvalidateHiddenRaftChassisCache(ship);
@@ -5997,6 +6038,319 @@ namespace ValheimFlood.Combat
             }
 
             OnShipSunkServer?.Invoke(shipTeamId, attackerPeerId);
+        }
+
+        /// <summary>
+        /// Clones every visible anchored custom raft piece, bulwark wall, railing, and mounted deck
+        /// object belonging to the sinking ship at <paramref name="worldPos"/> as zero-ZDO children
+        /// of <paramref name="sinkRoot"/> AND immediately hides all live renderers on those original
+        /// objects (and on any live upright ship at that pose) so zero detached flat deck slabs ever
+        /// stay floating horizontally on the water surface while the hull rolls and plunges beneath.
+        /// </summary>
+        internal static int AttachAndHideCapsizeSuperstructure(
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Transform sinkRoot,
+            bool useCustomBargeHull)
+        {
+            if (GUIManager.IsHeadless() || sinkRoot == null)
+            {
+                return 0;
+            }
+
+            const float matchShipRadiusSq = 12.0f * 12.0f;
+            const float footprintHorizRadiusSq = 6.5f * 6.5f;
+            const float footprintVertLimit = 5.5f;
+            const int maxClonedSuperstructure = 24;
+
+            int matchedTeamId = 0;
+            Ship matchedShip = null;
+            float bestShipDistSq = matchShipRadiusSq;
+
+            for (int t = 1; t <= MaxTeams; t++)
+            {
+                Ship candidate = TeamShips[t];
+                if (candidate == null)
+                {
+                    continue;
+                }
+
+                float dSq = (candidate.transform.position - worldPos).sqrMagnitude;
+                if (dSq < bestShipDistSq)
+                {
+                    bestShipDistSq = dSq;
+                    matchedShip = candidate;
+                    matchedTeamId = t;
+                }
+            }
+
+            if (matchedTeamId == 0)
+            {
+                for (int i = 0; i < AnchoredCustomRaftPieces.Count; i++)
+                {
+                    AnchoredCustomRaftPiece rp = AnchoredCustomRaftPieces[i];
+                    if (rp == null)
+                    {
+                        continue;
+                    }
+
+                    Vector3 probePos = rp.ParentShip != null
+                        ? rp.ParentShip.transform.position
+                        : (rp.RootObject != null ? rp.RootObject.transform.position : Vector3.positiveInfinity);
+                    float dSq = (probePos - worldPos).sqrMagnitude;
+                    if (dSq < bestShipDistSq)
+                    {
+                        bestShipDistSq = dSq;
+                        matchedShip = rp.ParentShip;
+                        matchedTeamId = rp.TeamId;
+                    }
+                }
+            }
+
+            if (matchedShip != null && matchedShip.gameObject.activeInHierarchy)
+            {
+                HideAllRenderersAndParticles(matchedShip.gameObject, sinkRoot);
+            }
+
+            var seenIds = new HashSet<int>();
+            var collectedPieces = new List<GameObject>(24);
+
+            void TryCollect(GameObject go)
+            {
+                if (go == null || go.transform.IsChildOf(sinkRoot))
+                {
+                    return;
+                }
+
+                if (seenIds.Add(go.GetInstanceID()))
+                {
+                    collectedPieces.Add(go);
+                }
+            }
+
+            for (int i = 0; i < AnchoredCustomRaftPieces.Count; i++)
+            {
+                AnchoredCustomRaftPiece rp = AnchoredCustomRaftPieces[i];
+                if (rp == null || rp.RootObject == null)
+                {
+                    continue;
+                }
+
+                bool matches = (matchedTeamId > 0 && rp.TeamId == matchedTeamId) ||
+                               (matchedShip != null && rp.ParentShip == matchedShip) ||
+                               IsWithinCapsizeFootprint(rp.RootObject.transform.position, worldPos, footprintHorizRadiusSq, footprintVertLimit);
+                if (matches)
+                {
+                    TryCollect(rp.RootObject);
+                }
+            }
+
+            for (int i = 0; i < MountedDeckPieces.Count; i++)
+            {
+                MountedDeckPiece mp = MountedDeckPieces[i];
+                if (mp == null || mp.RootObject == null)
+                {
+                    continue;
+                }
+
+                bool matches = (matchedTeamId > 0 && mp.TeamId == matchedTeamId) ||
+                               (matchedShip != null && mp.ParentShip == matchedShip) ||
+                               IsWithinCapsizeFootprint(mp.RootObject.transform.position, worldPos, footprintHorizRadiusSq, footprintVertLimit);
+                if (matches)
+                {
+                    TryCollect(mp.RootObject);
+                }
+            }
+
+            for (int i = 0; i < MountedCatapults.Count; i++)
+            {
+                MountedCatapult mc = MountedCatapults[i];
+                if (mc == null || mc.Catapult == null)
+                {
+                    continue;
+                }
+
+                bool matches = (matchedTeamId > 0 && mc.TeamId == matchedTeamId) ||
+                               (matchedShip != null && mc.ParentShip == matchedShip) ||
+                               IsWithinCapsizeFootprint(mc.Catapult.transform.position, worldPos, footprintHorizRadiusSq, footprintVertLimit);
+                if (matches)
+                {
+                    TryCollect(mc.Catapult.gameObject);
+                }
+            }
+
+            for (int i = 0; i < ClientCachedMounts.Count; i++)
+            {
+                ClientCachedMount cm = ClientCachedMounts[i];
+                if (cm == null || cm.NetView == null || !cm.NetView.IsValid())
+                {
+                    continue;
+                }
+
+                bool matches = (matchedTeamId > 0 && cm.TeamId == matchedTeamId) ||
+                               IsWithinCapsizeFootprint(cm.NetView.transform.position, worldPos, footprintHorizRadiusSq, footprintVertLimit);
+                if (matches)
+                {
+                    TryCollect(cm.NetView.gameObject);
+                }
+            }
+
+            // Fallback scan of active FloodRaftPieceHoverable instances covers dedicated remote clients
+            // where server-only AnchoredCustomRaftPieces is empty.
+            IReadOnlyList<FloodRaftPieceHoverable> activeHoverables = FloodRaftPieceHoverable.GetActiveInstances();
+            for (int i = 0; i < activeHoverables.Count; i++)
+            {
+                FloodRaftPieceHoverable hover = activeHoverables[i];
+                if (hover == null)
+                {
+                    continue;
+                }
+
+                if (IsWithinCapsizeFootprint(hover.transform.position, worldPos, footprintHorizRadiusSq, footprintVertLimit))
+                {
+                    TryCollect(hover.gameObject);
+                }
+            }
+
+            if (collectedPieces.Count == 0)
+            {
+                return 0;
+            }
+
+            Quaternion invWorldRot = Quaternion.Inverse(worldRot);
+            int clonedCount = 0;
+
+            for (int i = 0; i < collectedPieces.Count; i++)
+            {
+                GameObject pieceGo = collectedPieces[i];
+                if (pieceGo == null)
+                {
+                    continue;
+                }
+
+                bool visible = HasVisibleNonParticleRenderer(pieceGo);
+                if (visible && clonedCount < maxClonedSuperstructure)
+                {
+                    string cleanName = FloodCatalog.CleanPrefabName(pieceGo.name);
+                    Vector3 relPos = invWorldRot * (pieceGo.transform.position - worldPos);
+                    Quaternion relRot = invWorldRot * pieceGo.transform.rotation;
+
+                    GameObject cloned = null;
+                    if (IsBarrelPontoonPiece(pieceGo))
+                    {
+                        cloned = FloodCustomModelBuilder.CreateBarrelPontoonClusterInstance(
+                            sinkRoot,
+                            relPos,
+                            relRot);
+                    }
+                    else if (string.Equals(cleanName, "piece_shieldgenerator", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cloned = FloodCustomModelBuilder.CreateRunicWardPylonInstance(
+                            sinkRoot,
+                            relPos,
+                            relRot);
+                    }
+                    else if (!(useCustomBargeHull &&
+                               FloodShipwrightMath.ShouldHideOverlappingStarterDeckPlank(cleanName, relPos.y)))
+                    {
+                        cloned = FloodSpatialAudioVfx.SpawnZeroZdoVisualChild(
+                            cleanName,
+                            pieceGo.transform.position,
+                            pieceGo.transform.rotation,
+                            pieceGo.transform.localScale,
+                            sinkRoot);
+                    }
+
+                    if (cloned != null)
+                    {
+                        clonedCount++;
+                    }
+                }
+
+                // Always hide live renderers & particles on every original anchored piece so ZERO
+                // detached flat deck slabs or walls remain floating horizontally on the water surface!
+                HideAllRenderersAndParticles(pieceGo, sinkRoot);
+            }
+
+            return collectedPieces.Count;
+        }
+
+        private static bool IsWithinCapsizeFootprint(
+            Vector3 candidatePos,
+            Vector3 shipPos,
+            float maxHorizSq,
+            float maxVert)
+        {
+            float dx = candidatePos.x - shipPos.x;
+            float dz = candidatePos.z - shipPos.z;
+            float dy = Mathf.Abs(candidatePos.y - shipPos.y);
+            return ((dx * dx) + (dz * dz)) <= maxHorizSq && dy <= maxVert;
+        }
+
+        private static bool HasVisibleNonParticleRenderer(GameObject root)
+        {
+            if (root == null || !root.activeInHierarchy)
+            {
+                return false;
+            }
+
+            Renderer[] renderers = root.GetComponentsInChildren<Renderer>(false);
+            if (renderers == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                Renderer r = renderers[i];
+                if (r != null && r.enabled && !(r is ParticleSystemRenderer))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void HideAllRenderersAndParticles(GameObject root, Transform skipHierarchy)
+        {
+            if (root == null)
+            {
+                return;
+            }
+
+            Renderer[] renderers = root.GetComponentsInChildren<Renderer>(true);
+            if (renderers != null)
+            {
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Renderer r = renderers[i];
+                    if (r == null || (skipHierarchy != null && r.transform.IsChildOf(skipHierarchy)))
+                    {
+                        continue;
+                    }
+
+                    if (r.enabled)
+                    {
+                        r.enabled = false;
+                    }
+                }
+            }
+
+            ParticleSystem[] particles = root.GetComponentsInChildren<ParticleSystem>(true);
+            if (particles != null)
+            {
+                for (int i = 0; i < particles.Length; i++)
+                {
+                    ParticleSystem ps = particles[i];
+                    if (ps == null || (skipHierarchy != null && ps.transform.IsChildOf(skipHierarchy)))
+                    {
+                        continue;
+                    }
+
+                    ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                }
+            }
         }
 
         public static Ship TryGetLiveTeamShip(int teamId)

@@ -3619,21 +3619,29 @@ namespace ValheimFlood.Combat
 
     /// <summary>
     /// Animates the upper <c>BallistaTurretCarriage</c> swivel on <c>ValheimFlood_DeckBallista</c>:
-    /// smooth ±42°/s yaw tracking toward the nearest rival ship/raft/Armada monster, -0.18m recoil
-    /// kickback on fire, and visible bolt projectile launch + bowstring twang SFX.
+    /// smooth ±42°/s yaw tracking toward the nearest rival ship/raft/Armada monster,
+    /// crisp 3-phase -0.24m carriage recoil slide (0.05s kickback, 0.08s hold, 0.42s return)
+    /// with 6.5° upward muzzle pitch kick + 0.90x bow-limb tension-release X-snap, and
+    /// unmistakable harpoon bolt tracer + muzzle release dust puff + bowstring twang SFX.
     /// </summary>
     public sealed class FloodDeckBallistaAnimator : MonoBehaviour
     {
         public const float YawTrackSpeedDegPerSec = 42.0f;
-        public const float RecoilKickbackMeters = 0.18f;
-        public const float RecoilDurationSec = 0.36f;
+        public const float RecoilKickbackMeters = FloodShipwrightMath.BallistaRecoilKickbackMeters;
+        public const float RecoilKickbackDurationSec = FloodShipwrightMath.BallistaRecoilKickbackSec;
+        public const float RecoilHoldDurationSec = FloodShipwrightMath.BallistaRecoilHoldSec;
+        public const float RecoilReturnDurationSec = FloodShipwrightMath.BallistaRecoilReturnSec;
+        public const float RecoilDurationSec = FloodShipwrightMath.BallistaRecoilTotalDurationSec;
+        public const float RecoilMuzzlePitchKickDeg = FloodShipwrightMath.BallistaRecoilMuzzlePitchKickDeg;
+        public const float RecoilBowLimbSnapScaleX = FloodShipwrightMath.BallistaRecoilBowLimbScaleX;
         public const float FireCooldownSec = 3.2f;
 
         private Transform _carriage;
         private Vector3 _carriageRestLocalPos = new Vector3(0f, FloodCustomModelBuilder.BallistaSwivelPivotY, 0f);
         private Ship _parentShip;
         private float _currentLocalYawDeg;
-        private float _recoilTimer;
+        private bool _recoilActive;
+        private float _recoilElapsed;
         private float _cooldownRemaining;
         private float _targetScanTimer;
         private bool _hasTarget;
@@ -3659,10 +3667,12 @@ namespace ValheimFlood.Combat
 
         public void TriggerFireRecoil(Vector3 targetWorldPos, float cooldownSec = FireCooldownSec)
         {
-            _recoilTimer = RecoilDurationSec;
+            _recoilActive = true;
+            _recoilElapsed = 0f;
             _cooldownRemaining = Mathf.Max(0.25f, cooldownSec);
             _trackedTargetWorldPos = targetWorldPos;
             _hasTarget = true;
+            _targetScanTimer = Mathf.Max(_targetScanTimer, RecoilDurationSec + 0.20f);
 
             Vector3 localDir = transform.InverseTransformPoint(targetWorldPos);
             localDir.y = 0f;
@@ -3671,7 +3681,9 @@ namespace ValheimFlood.Combat
                 _currentLocalYawDeg = Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg;
                 if (_carriage != null)
                 {
+                    _carriage.localPosition = _carriageRestLocalPos;
                     _carriage.localRotation = Quaternion.Euler(0f, _currentLocalYawDeg, 0f);
+                    _carriage.localScale = Vector3.one;
                 }
             }
 
@@ -3769,20 +3781,38 @@ namespace ValheimFlood.Combat
             }
 
             _currentLocalYawDeg = Mathf.MoveTowardsAngle(_currentLocalYawDeg, desiredYawDeg, YawTrackSpeedDegPerSec * dt);
-            Quaternion carriageRot = Quaternion.Euler(0f, _currentLocalYawDeg, 0f);
-            _carriage.localRotation = carriageRot;
+            Quaternion yawRot = Quaternion.Euler(0f, _currentLocalYawDeg, 0f);
 
-            if (_recoilTimer > 0f)
+            if (_recoilActive)
             {
-                _recoilTimer = Mathf.Max(0f, _recoilTimer - dt);
-                float t = _recoilTimer / RecoilDurationSec;
-                float kick = RecoilKickbackMeters * (t * t);
-                Vector3 recoilOffset = carriageRot * new Vector3(0f, 0f, -kick);
-                _carriage.localPosition = _carriageRestLocalPos + recoilOffset;
+                _recoilElapsed += dt;
+                if (_recoilElapsed >= RecoilDurationSec)
+                {
+                    _recoilActive = false;
+                    _recoilElapsed = 0f;
+                    _carriage.localPosition = _carriageRestLocalPos;
+                    _carriage.localRotation = yawRot;
+                    _carriage.localScale = Vector3.one;
+                }
+                else
+                {
+                    FloodShipwrightMath.ComputeBallistaRecoilProfile(
+                        _recoilElapsed,
+                        out float kickMeters,
+                        out float pitchKickDeg,
+                        out float bowLimbScaleX);
+
+                    Vector3 recoilOffset = yawRot * new Vector3(0f, 0f, -kickMeters);
+                    _carriage.localPosition = _carriageRestLocalPos + recoilOffset;
+                    _carriage.localRotation = yawRot * Quaternion.Euler(-pitchKickDeg, 0f, 0f);
+                    _carriage.localScale = new Vector3(bowLimbScaleX, 1.0f, 1.0f);
+                }
             }
             else
             {
                 _carriage.localPosition = _carriageRestLocalPos;
+                _carriage.localRotation = yawRot;
+                _carriage.localScale = Vector3.one;
             }
         }
     }
@@ -3894,15 +3924,17 @@ namespace ValheimFlood.Combat
     }
 
     /// <summary>
-    /// Drives living wind-aligned yardarm trim (±12°), gentle idle/sailing billow breathing (Z-puff),
+    /// Drives living wind-aligned yardarm trim (±18°–22°), pronounced active sailing Z-billow
+    /// (1.0f -> 1.18f under <see cref="Ship.Speed.Full"/>), gentle idle breeze breathing when stopped,
     /// and full tall <c>1.0f</c> unfurled height when stopped or sailing on <c>ValheimFlood_VikingSquareSail</c>.
-    /// ONLY reefs down to <c>0.42f</c> Y when <c>MastStagesRemaining == 0</c>.
+    /// ONLY reefs down when <c>MastStagesRemaining == 0</c>.
     /// </summary>
     public sealed class FloodSailWindAnimator : MonoBehaviour
     {
         private Ship _ship;
         private float _currentYardYawDeg;
         private float _currentScaleY = FloodShipwrightMath.SailUnfurledScaleY;
+        private float _currentBillowZ = 1.0f;
 
         private void LateUpdate()
         {
@@ -3918,12 +3950,16 @@ namespace ValheimFlood.Combat
 
             float dt = Mathf.Min(Time.deltaTime, 0.1f);
             bool isStopped = false;
+            bool isFullSpeed = false;
             int mastStages = 3;
-            float targetYardYawDeg = Mathf.Sin(Time.time * 0.7f) * 4.5f;
+            float windSignedDeg = Mathf.Sin(Time.time * 0.7f) * 14.0f;
+            float rudderValue = 0f;
 
             if (_ship != null)
             {
                 isStopped = _ship.m_speed == Ship.Speed.Stop;
+                isFullSpeed = _ship.m_speed == Ship.Speed.Full;
+                rudderValue = _ship.m_rudderValue;
                 if (DrakkarShipEngine.TryGetTeamMastStagesForShip(_ship, out int trackedStages))
                 {
                     mastStages = trackedStages;
@@ -3936,8 +3972,7 @@ namespace ValheimFlood.Combat
                     if (windDir.sqrMagnitude > 0.001f)
                     {
                         Vector3 localWind = _ship.transform.InverseTransformDirection(windDir.normalized);
-                        float signedDeg = Mathf.Atan2(localWind.x, Mathf.Abs(localWind.z) + 0.35f) * Mathf.Rad2Deg;
-                        targetYardYawDeg = Mathf.Clamp(signedDeg * 0.35f, -12.0f, 12.0f);
+                        windSignedDeg = Mathf.Atan2(localWind.x, Mathf.Abs(localWind.z) + 0.35f) * Mathf.Rad2Deg;
                     }
                 }
             }
@@ -3945,15 +3980,31 @@ namespace ValheimFlood.Combat
             bool isDemasted = mastStages <= 0;
             float targetY = FloodShipwrightMath.ComputeSailTargetScaleY(isStopped, mastStages);
             float billowAmp = FloodShipwrightMath.ComputeSailBillowAmplitude(isStopped, mastStages);
-            float desiredYardYaw = isDemasted ? 0f : (isStopped ? targetYardYawDeg * 0.45f : targetYardYawDeg);
+            float desiredYardYaw = FloodShipwrightMath.ComputeSailYardarmTrimDeg(
+                isStopped,
+                isFullSpeed,
+                mastStages,
+                windSignedDeg,
+                rudderValue);
+
+            float targetBillowZ;
+            if (isDemasted || isStopped)
+            {
+                targetBillowZ = 1.0f + (billowAmp * (0.5f + (0.5f * Mathf.Sin(Time.time * 2.25f))));
+            }
+            else
+            {
+                float speedScale = isFullSpeed ? 1.0f : 0.62f;
+                float gust = 0.94f + (0.06f * Mathf.Sin(Time.time * 3.2f));
+                targetBillowZ = 1.0f + (billowAmp * speedScale * gust);
+            }
 
             _currentScaleY = Mathf.Lerp(_currentScaleY, targetY, Mathf.Clamp01(dt * 4.5f));
-            _currentYardYawDeg = Mathf.Lerp(_currentYardYawDeg, desiredYardYaw, Mathf.Clamp01(dt * 3.5f));
-
-            float billowZ = 1.0f + (billowAmp * (0.5f + 0.5f * Mathf.Sin(Time.time * 2.25f)));
+            _currentYardYawDeg = Mathf.Lerp(_currentYardYawDeg, desiredYardYaw, Mathf.Clamp01(dt * 6.5f));
+            _currentBillowZ = Mathf.Lerp(_currentBillowZ, targetBillowZ, Mathf.Clamp01(dt * 7.5f));
 
             transform.localRotation = Quaternion.Euler(0f, _currentYardYawDeg, 0f);
-            transform.localScale = new Vector3(1.0f, _currentScaleY, billowZ);
+            transform.localScale = new Vector3(1.0f, _currentScaleY, _currentBillowZ);
         }
     }
 

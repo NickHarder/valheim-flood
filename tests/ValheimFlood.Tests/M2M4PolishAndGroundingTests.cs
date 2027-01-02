@@ -61,6 +61,56 @@ namespace ValheimFlood.Tests
 
             Assert.True(idleBillow > demastedBillow, "Stopped intact sail must have gentle idle breeze billow.");
             Assert.True(sailBillow > idleBillow, "Sailing vessel must billow fuller than stopped vessel.");
+            Assert.Equal(0.18f, sailBillow, precision: 3);
+
+            // Amplified yardarm trim swings ±18°–22° under full sail while staying relaxed when stopped
+            float stoppedTrim = Math.Abs(FloodShipwrightMath.ComputeSailYardarmTrimDeg(
+                isShipStopped: true, isFullSpeed: false, mastStagesRemaining: 3, windSignedDeg: 25f, rudderValue: -0.95f));
+            float fullStarboardTrim = FloodShipwrightMath.ComputeSailYardarmTrimDeg(
+                isShipStopped: false, isFullSpeed: true, mastStagesRemaining: 3, windSignedDeg: 10f, rudderValue: 0.98f);
+            float fullPortTrim = FloodShipwrightMath.ComputeSailYardarmTrimDeg(
+                isShipStopped: false, isFullSpeed: true, mastStagesRemaining: 3, windSignedDeg: -10f, rudderValue: -0.98f);
+            float demastedTrim = FloodShipwrightMath.ComputeSailYardarmTrimDeg(
+                isShipStopped: false, isFullSpeed: true, mastStagesRemaining: 0, windSignedDeg: 30f, rudderValue: 1.0f);
+
+            Assert.True(stoppedTrim <= 5.5f, $"Stopped yardarm trim should stay relaxed, got {stoppedTrim}");
+            Assert.InRange(fullStarboardTrim, 18.0f, 22.0f);
+            Assert.InRange(fullPortTrim, -22.0f, -18.0f);
+            Assert.Equal(0.0f, demastedTrim, precision: 3);
+        }
+
+        [Fact]
+        public void BallistaRecoilProfile_Hits024mPeakWith65DegPitchAnd090BowSnapThenSettlesCleanly()
+        {
+            // t=0 rest
+            FloodShipwrightMath.ComputeBallistaRecoilProfile(0.0f, out float s0, out float p0, out float x0);
+            Assert.Equal(0.0f, s0, precision: 3);
+            Assert.Equal(0.0f, p0, precision: 3);
+            Assert.Equal(1.0f, x0, precision: 3);
+
+            // t=0.05s peak kickback
+            FloodShipwrightMath.ComputeBallistaRecoilProfile(0.05f, out float sPeak, out float pPeak, out float xPeak);
+            Assert.Equal(0.24f, sPeak, precision: 3);
+            Assert.Equal(6.5f, pPeak, precision: 3);
+            Assert.Equal(0.90f, xPeak, precision: 3);
+
+            // t=0.06s..0.13s brief hold near peak
+            FloodShipwrightMath.ComputeBallistaRecoilProfile(0.06f, out float sHold, out float pHold, out float xHold);
+            Assert.InRange(sHold, 0.225f, 0.24f);
+            Assert.InRange(pHold, 6.1f, 6.5f);
+            Assert.InRange(xHold, 0.90f, 0.906f);
+
+            // t=0.34s mid-return
+            FloodShipwrightMath.ComputeBallistaRecoilProfile(0.34f, out float sMid, out float pMid, out float xMid);
+            Assert.InRange(sMid, 0.08f, 0.16f);
+            Assert.InRange(pMid, 2.0f, 4.5f);
+            Assert.InRange(xMid, 0.93f, 0.97f);
+
+            // t=0.55s cleanly returned to rest
+            FloodShipwrightMath.ComputeBallistaRecoilProfile(0.55f, out float sEnd, out float pEnd, out float xEnd);
+            Assert.Equal(0.0f, sEnd, precision: 3);
+            Assert.Equal(0.0f, pEnd, precision: 3);
+            Assert.Equal(1.0f, xEnd, precision: 3);
         }
 
         [Theory]
@@ -376,7 +426,7 @@ namespace ValheimFlood.Tests
                 }
             }
 
-            // 3. FloodSailWindAnimator delegates to FloodShipwrightMath.ComputeSailTargetScaleY (never squashes stopped ship to 0.42f)
+            // 3. FloodSailWindAnimator delegates to FloodShipwrightMath.ComputeSailTargetScaleY & ComputeSailYardarmTrimDeg (never squashes stopped ship to 0.42f)
             TypeDefinition? sailAnimType = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodSailWindAnimator");
             Assert.NotNull(sailAnimType);
             MethodDefinition? sailLateUpdate = sailAnimType!.Methods.FirstOrDefault(m => m.Name == "LateUpdate");
@@ -386,9 +436,40 @@ namespace ValheimFlood.Tests
                 i => i.Operand is MethodReference mr &&
                      mr.DeclaringType.Name == "FloodShipwrightMath" &&
                      mr.Name == "ComputeSailTargetScaleY");
+            Assert.Contains(
+                sailLateUpdate.Body.Instructions,
+                i => i.Operand is MethodReference mr &&
+                     mr.DeclaringType.Name == "FloodShipwrightMath" &&
+                     mr.Name == "ComputeSailYardarmTrimDeg");
             Assert.DoesNotContain(
                 sailLateUpdate.Body.Instructions,
                 i => i.OpCode == OpCodes.Ldc_R4 && i.Operand is float f && Math.Abs(f - 0.42f) < 0.001f);
+
+            // 3b. FloodDeckBallistaAnimator delegates to ComputeBallistaRecoilProfile, and PlayShipCapsizeSinkAnimation
+            //     attaches & hides anchored superstructure so zero detached deck slabs float on capsize
+            TypeDefinition? ballistaAnimType = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodDeckBallistaAnimator");
+            Assert.NotNull(ballistaAnimType);
+            MethodDefinition? ballistaUpdate = ballistaAnimType!.Methods.FirstOrDefault(m => m.Name == "Update");
+            Assert.NotNull(ballistaUpdate);
+            Assert.Contains(
+                ballistaUpdate!.Body.Instructions,
+                i => i.Operand is MethodReference mr &&
+                     mr.DeclaringType.Name == "FloodShipwrightMath" &&
+                     mr.Name == "ComputeBallistaRecoilProfile");
+
+            TypeDefinition? sfxType = modAssembly.MainModule.GetType("ValheimFlood.Audio.FloodSpatialAudioVfx");
+            Assert.NotNull(sfxType);
+            MethodDefinition? capsizeMethod = sfxType!.Methods.FirstOrDefault(m => m.Name == "PlayShipCapsizeSinkAnimation");
+            Assert.NotNull(capsizeMethod);
+            Assert.Contains(
+                capsizeMethod!.Body.Instructions,
+                i => i.Operand is MethodReference mr &&
+                     mr.DeclaringType.Name == "DrakkarShipEngine" &&
+                     mr.Name == "AttachAndHideCapsizeSuperstructure");
+
+            TypeDefinition? drakkarType = modAssembly.MainModule.GetType("ValheimFlood.Combat.DrakkarShipEngine");
+            Assert.NotNull(drakkarType);
+            Assert.Contains(drakkarType!.Methods, m => m.Name == "AttachAndHideCapsizeSuperstructure");
 
             // 4. FlotsamCrateInteractable wires 3.8m zero-leak MaterialPropertyBlock proximity highlight in Update()
             TypeDefinition? flotsamType = modAssembly.MainModule.GetType("ValheimFlood.Combat.FlotsamCrateInteractable");
