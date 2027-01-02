@@ -424,15 +424,29 @@ namespace ValheimFlood.UI
                 // 2. Compact top-center dark-oak translucent pill (top margin = 6px, total height <= 64px)
                 //    Integrates header + status + optional compact 1-line objective/toast strip with generous sky room.
                 bool hasActiveToast = !string.IsNullOrEmpty(_toastMessage) && Time.unscaledTime <= _toastUntilTime;
+                FloodGameMode activeMode = FloodStateMachine.CurrentMode;
+                FloodPhase activePhase = FloodStateMachine.CurrentPhase;
+                bool showPassiveObjectiveStrip = !hasActiveToast &&
+                    (activePhase == FloodPhase.Build || activePhase == FloodPhase.FloodRise || activePhase == FloodPhase.Fight);
+                if (showPassiveObjectiveStrip)
+                {
+                    string passiveCue = FormatActivePhaseOnboardingStrip(activeMode, activePhase);
+                    if (!string.Equals(ToastContent.text, passiveCue, StringComparison.Ordinal))
+                    {
+                        ToastContent.text = passiveCue;
+                    }
+                }
+
+                bool hasBottomStrip = hasActiveToast || showPassiveObjectiveStrip;
                 float maxPillW = Mathf.Min(680f, vw - 48f);
                 float toastLineH = 0f;
-                if (hasActiveToast)
+                if (hasBottomStrip)
                 {
                     float measuredH = _hudObjectiveStyle.CalcHeight(ToastContent, maxPillW - 28f);
                     toastLineH = Mathf.Clamp(Mathf.Ceil(measuredH), 14f, 18f);
                 }
 
-                float topStackBottom = DrawDiegeticTopHud(vw, hasActiveToast, toastLineH, maxPillW);
+                float topStackBottom = DrawDiegeticTopHud(vw, hasBottomStrip, toastLineH, maxPillW);
 
                 // 3. Compact bottom-center Norse dark-oak & bronze action pill at ComputeUtilityBarY(vh)
                 DrawDiegeticUtilityPrompt(vw, vh);
@@ -594,6 +608,21 @@ namespace ValheimFlood.UI
             }
 
             return pillY + pillH;
+        }
+
+        private static string FormatActivePhaseOnboardingStrip(FloodGameMode mode, FloodPhase phase)
+        {
+            if (phase == FloodPhase.Build &&
+                (mode == FloodGameMode.ClassicFlood ||
+                 mode == FloodGameMode.TeamFlood ||
+                 mode == FloodGameMode.PracticeDockyard))
+            {
+                return "[Right-Click] 11 Raft Pieces  •  [Middle-Click] Refund Gold  •  [N] Shipwright Shop";
+            }
+
+            return NormalizeShopCueLabel(
+                FloodHudObjectiveHelper.FormatPhaseObjectiveCue(mode, phase),
+                mode);
         }
 
         private static void UpdateDiegeticStatusLine(FloodGameMode mode, FloodPhase phase)
@@ -1779,6 +1808,14 @@ namespace ValheimFlood.UI
         // Exact Valheim 1.0 spelling: Sadle (single 'd').
         // -----------------------------------------------------------------
 
+        /// <summary>
+        /// Pure-C# EnemyHud visibility rule: preserves PvE combat monster health bars (Serpent,
+        /// BonemawSerpent, Draugr, Charred, Gjall, FallenValkyrie, Skeleton) in RagnarokArmada,
+        /// Overtime, and active naval battles instead of hiding non-Player creatures.
+        /// </summary>
+        public static bool ShouldShowEnemyHudForCreature(FloodGameMode mode, bool isOvertime, string creatureName)
+            => FloodHudObjectiveHelper.ShouldShowEnemyHudForCreature(mode, isOvertime, creatureName);
+
         [HarmonyPatch(typeof(EnemyHud), nameof(EnemyHud.UpdateHuds), new[] { typeof(Player), typeof(Sadle), typeof(float) })]
         [HarmonyPostfix]
         private static void EnemyHud_UpdateHuds_Postfix(EnemyHud __instance, Player player, Sadle sadle, float dt)
@@ -1787,6 +1824,9 @@ namespace ValheimFlood.UI
             {
                 return;
             }
+
+            FloodGameMode mode = FloodStateMachine.CurrentMode;
+            bool isOvertime = FloodStateMachine.IsSuddenTideOvertime;
 
             foreach (KeyValuePair<Character, EnemyHud.HudData> kvp in __instance.m_huds)
             {
@@ -1797,12 +1837,17 @@ namespace ValheimFlood.UI
                     continue;
                 }
 
-                // Suppress stray ambient wildlife health bars during party matches.
+                // Preserve PvE enemy health bars (Serpent, BonemawSerpent, Draugr, Charred, Gjall,
+                // FallenValkyrie, Skeleton) in RagnarokArmada and Overtime; suppress only harmless ambient fauna.
                 if (!(c is Player))
                 {
-                    if (hud.m_gui.activeSelf)
+                    string creatureName = c.gameObject != null ? c.gameObject.name : c.m_name;
+                    if (!ShouldShowEnemyHudForCreature(mode, isOvertime, creatureName))
                     {
-                        hud.m_gui.SetActive(false);
+                        if (hud.m_gui.activeSelf)
+                        {
+                            hud.m_gui.SetActive(false);
+                        }
                     }
 
                     continue;

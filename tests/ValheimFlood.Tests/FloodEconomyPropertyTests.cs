@@ -146,10 +146,18 @@ namespace ValheimFlood.Tests
                     {
                         string itemId = ShopItemIds[rng.Next(ShopItemIds.Length)];
                         int prevGold = state.PersonalGold;
+                        int prevTeamGold = econ.GetTeamGold(state.TeamId);
                         bool bought = econ.TryPurchaseShopItem(peer, itemId, out ShopItemSpec spec, out _);
                         if (!bought)
                         {
                             Assert.Equal(prevGold, state.PersonalGold);
+                            Assert.Equal(prevTeamGold, econ.GetTeamGold(state.TeamId));
+                        }
+                        else if (mode == FloodGameMode.RagnarokArmada)
+                        {
+                            Assert.Equal(
+                                prevGold + prevTeamGold - spec.CostGold,
+                                state.PersonalGold + econ.GetTeamGold(state.TeamId));
                         }
                         else
                         {

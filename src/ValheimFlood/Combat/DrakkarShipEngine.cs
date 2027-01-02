@@ -56,6 +56,295 @@ namespace ValheimFlood.Combat
     }
 
     /// <summary>
+    /// Valheim 1.0 3-method Hoverable overlay for deck-mounted Broadside Catapults:
+    /// displays live READY vs Auto-Reloading countdown and applies a 3.8m MaterialPropertyBlock
+    /// proximity highlight on catapult renderers.
+    /// </summary>
+    public sealed class FloodCatapultOverlayHoverable : MonoBehaviour, Hoverable
+    {
+        private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+
+        public Catapult Catapult { get; set; }
+        public int TeamId { get; set; }
+        public float ReloadDurationSec { get; set; } = 6.0f;
+        public float ReloadRemainingSec { get; set; }
+
+        private Renderer[] _renderers;
+        private MaterialPropertyBlock _mpb;
+        private bool _highlighted;
+
+        public bool IsReady =>
+            Catapult != null && Catapult.m_loadedItem != null && Catapult.m_armAnimTime <= 0f;
+
+        public string GetHoverText()
+        {
+            if (IsReady)
+            {
+                return "Broadside Catapult — <color=#7DFF8A>READY</color>\n[<color=yellow><b>$KEY_Use</b></color>] Fire (Aims ±22° with Camera)";
+            }
+
+            float rem = Mathf.Max(0.1f, ReloadRemainingSec > 0.05f ? ReloadRemainingSec : 1.0f);
+            return $"Broadside Catapult — <color=#FFD166>Auto-Reloading ({rem:F1}s)</color>";
+        }
+
+        public string GetHoverName()
+        {
+            return "Broadside Catapult";
+        }
+
+        public float GetHoverOffset() => 0.65f;
+
+        private void Awake()
+        {
+            _mpb = new MaterialPropertyBlock();
+            if (Catapult == null)
+            {
+                Catapult = GetComponent<Catapult>() ?? GetComponentInParent<Catapult>();
+            }
+        }
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            if (Catapult == null)
+            {
+                Catapult = GetComponent<Catapult>() ?? GetComponentInParent<Catapult>();
+            }
+
+            if (IsReady)
+            {
+                ReloadRemainingSec = 0f;
+            }
+            else if (ReloadRemainingSec > 0f)
+            {
+                ReloadRemainingSec = Mathf.Max(0f, ReloadRemainingSec - Time.deltaTime);
+            }
+
+            Player local = Player.m_localPlayer;
+            bool inRange = local != null &&
+                           !local.IsDead() &&
+                           (local.transform.position - transform.position).sqrMagnitude <=
+                           FloodCustomModelBuilder.ProximityHighlightDistanceMeters * FloodCustomModelBuilder.ProximityHighlightDistanceMeters;
+
+            if (!inRange && !_highlighted)
+            {
+                return;
+            }
+
+            _highlighted = inRange;
+            if (_renderers == null)
+            {
+                _renderers = GetComponentsInChildren<Renderer>(false);
+            }
+
+            if (_renderers == null || _mpb == null)
+            {
+                return;
+            }
+
+            Color glow = inRange
+                ? (IsReady ? new Color(0.16f, 0.24f, 0.10f, 1f) : new Color(0.24f, 0.16f, 0.05f, 1f))
+                : Color.black;
+
+            for (int i = 0; i < _renderers.Length; i++)
+            {
+                Renderer r = _renderers[i];
+                if (r == null || r is ParticleSystemRenderer)
+                {
+                    continue;
+                }
+
+                r.GetPropertyBlock(_mpb);
+                if (inRange)
+                {
+                    _mpb.SetColor(EmissionColorId, glow);
+                }
+                else
+                {
+                    _mpb.Clear();
+                }
+
+                r.SetPropertyBlock(_mpb);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Valheim 1.0 3-method Hoverable component attached to placed Flood Raft pieces:
+    /// displays "{PieceTitle} ({CurrentHp}/{MaxHp} HP • +{Buoyancy} Buoyancy)" and applies
+    /// a warm amber -> crimson MaterialPropertyBlock damage tint when HP &lt; 65% MaxHp
+    /// plus a subtle 3.8m proximity highlight.
+    /// </summary>
+    public sealed class FloodRaftPieceHoverable : MonoBehaviour, Hoverable
+    {
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
+        private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+
+        public string PieceTitle { get; set; } = "Raft Timber";
+        public float MaxHp { get; set; } = 250f;
+        public float BuoyancyScore { get; set; } = 2.0f;
+        public int PieceId { get; set; }
+
+        private WearNTear _wnt;
+        private Renderer[] _renderers;
+        private MaterialPropertyBlock _mpb;
+        private float _tintTimer;
+        private bool _hasActiveBlock;
+
+        public void Configure(string title, float maxHp, float buoyancy, int pieceId = 0)
+        {
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                PieceTitle = title;
+            }
+
+            if (maxHp > 1f)
+            {
+                MaxHp = maxHp;
+            }
+
+            BuoyancyScore = buoyancy;
+            if (pieceId > 0)
+            {
+                PieceId = pieceId;
+            }
+        }
+
+        public float ResolveCurrentHp()
+        {
+            if (_wnt == null)
+            {
+                _wnt = GetComponent<WearNTear>();
+            }
+
+            if (_wnt != null)
+            {
+                float hp = _wnt.GetHealthPercentage() * Mathf.Max(1f, MaxHp);
+                if (!float.IsNaN(hp) && !float.IsInfinity(hp))
+                {
+                    return Mathf.Clamp(hp, 0f, MaxHp);
+                }
+            }
+
+            return MaxHp;
+        }
+
+        public string GetHoverText()
+        {
+            int cur = Mathf.RoundToInt(ResolveCurrentHp());
+            int max = Mathf.Max(1, Mathf.RoundToInt(MaxHp));
+            string buoyText = BuoyancyScore >= 0f
+                ? $"+{BuoyancyScore:0.#}"
+                : $"{BuoyancyScore:0.#}";
+            return $"{PieceTitle} ({cur}/{max} HP • {buoyText} Buoyancy)";
+        }
+
+        public string GetHoverName()
+        {
+            return PieceTitle;
+        }
+
+        public float GetHoverOffset() => 0.45f;
+
+        private void Awake()
+        {
+            _wnt = GetComponent<WearNTear>();
+            _mpb = new MaterialPropertyBlock();
+        }
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless() || _mpb == null)
+            {
+                return;
+            }
+
+            _tintTimer -= Time.deltaTime;
+            if (_tintTimer > 0f)
+            {
+                return;
+            }
+
+            _tintTimer = 0.16f;
+
+            float hpFrac = MaxHp > 0.01f ? Mathf.Clamp01(ResolveCurrentHp() / MaxHp) : 1f;
+            bool damaged = hpFrac < 0.65f;
+
+            Player local = Player.m_localPlayer;
+            bool inProximity = local != null &&
+                               !local.IsDead() &&
+                               (local.transform.position - transform.position).sqrMagnitude <=
+                               FloodCustomModelBuilder.ProximityHighlightDistanceMeters * FloodCustomModelBuilder.ProximityHighlightDistanceMeters;
+
+            if (!damaged && !inProximity && !_hasActiveBlock)
+            {
+                return;
+            }
+
+            if (_renderers == null)
+            {
+                _renderers = GetComponentsInChildren<Renderer>(false);
+            }
+
+            if (_renderers == null)
+            {
+                return;
+            }
+
+            bool applyBlock = damaged || inProximity;
+            _hasActiveBlock = applyBlock;
+
+            Color tintColor = Color.white;
+            Color emissionColor = Color.black;
+
+            if (damaged)
+            {
+                // Smooth warm amber (at 65% HP) -> deep crimson (at <= 15% HP)
+                float dmgSeverity = Mathf.Clamp01((0.65f - hpFrac) / 0.50f);
+                tintColor = Color.Lerp(
+                    new Color(1.0f, 0.78f, 0.42f, 1.0f),
+                    new Color(0.95f, 0.24f, 0.18f, 1.0f),
+                    dmgSeverity);
+                emissionColor = Color.Lerp(
+                    new Color(0.24f, 0.12f, 0.02f, 1.0f),
+                    new Color(0.45f, 0.05f, 0.04f, 1.0f),
+                    dmgSeverity);
+            }
+
+            if (inProximity)
+            {
+                emissionColor += new Color(0.14f, 0.11f, 0.04f, 1.0f);
+            }
+
+            for (int i = 0; i < _renderers.Length; i++)
+            {
+                Renderer r = _renderers[i];
+                if (r == null || !r.enabled || r is ParticleSystemRenderer)
+                {
+                    continue;
+                }
+
+                r.GetPropertyBlock(_mpb);
+                if (applyBlock)
+                {
+                    _mpb.SetColor(ColorId, tintColor);
+                    _mpb.SetColor(EmissionColorId, emissionColor);
+                }
+                else
+                {
+                    _mpb.Clear();
+                }
+
+                r.SetPropertyBlock(_mpb);
+            }
+        }
+    }
+
+    /// <summary>
     /// Server-authoritative &amp; client-synced Drakkar Ship Wars engine:
     /// - Spawns Red Ravens (team 1) and Blue Wolves (team 2) Ashlands Drakkar or Karve ships.
     /// - Syncs ocean center &amp; team deck spawn coordinates across remote/dedicated clients.
@@ -130,6 +419,8 @@ namespace ValheimFlood.Combat
             public Quaternion LocalRotation;
             public float ReloadTimer;
             public float RecoilTimer;
+            public float PlayerTraverseYawDeg;
+            public FloodCatapultOverlayHoverable OverlayHover;
             public bool CollisionIgnored;
         }
 
@@ -191,6 +482,8 @@ namespace ValheimFlood.Combat
             public bool SyncedPoseOnly;
             public bool CollisionIgnored;
             public float RecoilTimer;
+            public float PlayerTraverseYawDeg;
+            public FloodCatapultOverlayHoverable OverlayHover;
         }
 
         private struct AiControlState
@@ -475,6 +768,8 @@ namespace ValheimFlood.Combat
                 return;
             }
 
+            AttachRaftPieceHoverable(pieceGo, pieceId: 0);
+
             if (IsBarrelPontoonPiece(pieceGo))
             {
                 bool toggledBarrelRaft = false;
@@ -495,11 +790,19 @@ namespace ValheimFlood.Combat
                 return;
             }
 
-            // When corewood_barge / Dragon-Prow Log-Raft mounts flood_viking_barge_hull + flood_viking_square_sail,
-            // suppress ALL renderers & particles on anchored custom raft pieces (wood_*, piece_*, stair, pole,
-            // raft marker, etc.) while keeping colliders/WearNTear intact so zero stray planks or quads poke out.
+            string cleanName = FloodCatalog.CleanPrefabName(pieceGo.name);
+            if (string.Equals(cleanName, "piece_shieldgenerator", StringComparison.OrdinalIgnoreCase))
+            {
+                FloodCustomModelBuilder.EnsureRunicWardVisualOnPiece(pieceGo);
+                return;
+            }
+
+            // Keep all player-built wood_*/darkwood_*/piece_* walls, stairs, railings, chests, bunkers,
+            // and turrets 100% visible! Only hide overlapping flat starter deck planks (localY <= 0.25f
+            // floor prefabs like wood_floor) when flood_viking_barge_hull is mounted.
             bool hasBargeHull = ship.transform.Find(FloodCustomModelBuilder.VikingBargeHullObjectName) != null;
-            if (hasBargeHull && IsStarterRawWoodPlankPiece(pieceGo))
+            float localY = ship.transform.InverseTransformPoint(pieceGo.transform.position).y;
+            if (hasBargeHull && FloodShipwrightMath.ShouldHideOverlappingStarterDeckPlank(cleanName, localY))
             {
                 Transform pieceRoot = pieceGo.transform;
                 Renderer[] renderers = pieceGo.GetComponentsInChildren<Renderer>(true);
@@ -528,6 +831,31 @@ namespace ValheimFlood.Combat
                     }
                 }
             }
+        }
+
+        internal static FloodRaftPieceHoverable AttachRaftPieceHoverable(GameObject pieceGo, int pieceId)
+        {
+            if (GUIManager.IsHeadless() || pieceGo == null)
+            {
+                return null;
+            }
+
+            string clean = FloodCatalog.CleanPrefabName(pieceGo.name);
+            FloodCatalog.TryGetRaftPiece(clean, out RaftPieceSpec spec);
+            string title = spec != null && !string.IsNullOrWhiteSpace(spec.DisplayName)
+                ? spec.DisplayName
+                : (!string.IsNullOrWhiteSpace(clean) ? clean : "Raft Piece");
+            float maxHp = spec != null && spec.MaxHp > 0f ? spec.MaxHp : 250f;
+            float buoyancy = spec != null ? spec.BuoyancyScore : 1.0f;
+
+            FloodRaftPieceHoverable hover = pieceGo.GetComponent<FloodRaftPieceHoverable>();
+            if (hover == null)
+            {
+                hover = pieceGo.AddComponent<FloodRaftPieceHoverable>();
+            }
+
+            hover.Configure(title, maxHp, buoyancy, pieceId);
+            return hover;
         }
 
         internal static void InvalidateShipSuperstructureCache(Ship ship)
@@ -870,7 +1198,7 @@ namespace ValheimFlood.Combat
         /// and its <c>"[E] Add bones"</c> switch prompt while preserving the underlying
         /// <see cref="ShieldGenerator"/> gameplay projectile barrier component intact.
         /// </summary>
-        private static void HideVanillaShieldGeneratorVisualsForWard(GameObject wardRoot)
+        internal static void HideVanillaShieldGeneratorVisualsForWard(GameObject wardRoot)
         {
             if (GUIManager.IsHeadless() || wardRoot == null)
             {
@@ -1737,7 +2065,7 @@ namespace ValheimFlood.Combat
             return toDestroy.Count;
         }
 
-        private static Vector3 GetDeckSpawnLocalOffset(FloodShipClass shipClass)
+        public static Vector3 GetDeckSpawnLocalOffset(FloodShipClass shipClass)
         {
             switch (shipClass)
             {
@@ -2525,7 +2853,7 @@ namespace ValheimFlood.Combat
                     mount.CollisionIgnored = ApplyCollisionIgnoreIfReady(mount.ParentShip, mount.Catapult.gameObject);
                 }
 
-                ComputeCatapultRecoilPose(shipTr, mount.LocalPosition, mount.LocalRotation, mount.RecoilTimer, out Vector3 worldPos, out Quaternion worldRot);
+                ComputeCatapultRecoilPose(shipTr, mount.LocalPosition, mount.LocalRotation, mount.RecoilTimer, out Vector3 worldPos, out Quaternion worldRot, mount.PlayerTraverseYawDeg);
                 EnsureKinematicMountLocked(mount.Body, mount.SyncTransform, disableGravity: true);
                 mount.Catapult.transform.SetPositionAndRotation(worldPos, worldRot);
 
@@ -3021,7 +3349,7 @@ namespace ValheimFlood.Combat
                 }
 
                 Transform shipTr = mount.ParentShip.transform;
-                ComputeCatapultRecoilPose(shipTr, mount.LocalPosition, mount.LocalRotation, mount.RecoilTimer, out Vector3 worldPos, out Quaternion worldRot);
+                ComputeCatapultRecoilPose(shipTr, mount.LocalPosition, mount.LocalRotation, mount.RecoilTimer, out Vector3 worldPos, out Quaternion worldRot, mount.PlayerTraverseYawDeg);
 
                 EnsureKinematicMountLocked(mount.Body, mount.SyncTransform, disableGravity: true);
 
@@ -3303,6 +3631,31 @@ namespace ValheimFlood.Combat
 
             if (IsValidTeam(state.TeamId))
             {
+                ShipZoneState prevState = GetStateForTeam(state.TeamId);
+                bool wasSunk = prevState != null && prevState.IsSunk;
+
+                if (!wasSunk &&
+                    state.IsSunk &&
+                    !GUIManager.IsHeadless() &&
+                    (ZNet.instance == null || !ZNet.instance.IsServer()))
+                {
+                    Ship liveShip = ResolveLiveShipForTeam(state.TeamId);
+                    Vector3 sinkPos = liveShip != null
+                        ? liveShip.transform.position
+                        : new Vector3(state.ShipPosX, state.ShipPosY, state.ShipPosZ);
+                    Quaternion sinkRot = liveShip != null
+                        ? liveShip.transform.rotation
+                        : Quaternion.identity;
+                    bool useBargeHull = liveShip != null &&
+                                        liveShip.transform.Find(FloodCustomModelBuilder.VikingBargeHullObjectName) != null;
+                    FloodSpatialAudioVfx.PlayShipCapsizeSinkAnimation(
+                        ZNetScene.instance,
+                        state.ShipClass,
+                        sinkPos,
+                        sinkRot,
+                        useBargeHull);
+                }
+
                 SetStateForTeam(state.TeamId, state);
                 TeamShipClasses[state.TeamId] = state.ShipClass;
                 if (isCoastalFlood)
@@ -3889,12 +4242,17 @@ namespace ValheimFlood.Combat
             Quaternion localRot,
             float recoilTimer,
             out Vector3 worldPos,
-            out Quaternion worldRot)
+            out Quaternion worldRot,
+            float traverseYawDeg = 0f)
         {
+            Quaternion aimedLocalRot = Mathf.Abs(traverseYawDeg) > 0.01f
+                ? localRot * Quaternion.Euler(0f, Mathf.Clamp(traverseYawDeg, -22.0f, 22.0f), 0f)
+                : localRot;
+
             if (recoilTimer <= 0.0001f)
             {
                 worldPos = shipTr.TransformPoint(localPos);
-                worldRot = shipTr.rotation * localRot;
+                worldRot = shipTr.rotation * aimedLocalRot;
                 return;
             }
 
@@ -3911,10 +4269,81 @@ namespace ValheimFlood.Combat
                 factor = (1f - returnT) * (1f - returnT);
             }
 
-            Vector3 kickLocal = localRot * new Vector3(0f, 0f, -CatapultRecoilDistanceMeters * factor);
+            Vector3 kickLocal = aimedLocalRot * new Vector3(0f, 0f, -CatapultRecoilDistanceMeters * factor);
             Quaternion hopLocal = Quaternion.Euler(-CatapultMuzzleHopDegrees * factor, 0f, 0f);
             worldPos = shipTr.TransformPoint(localPos + kickLocal);
-            worldRot = shipTr.rotation * (localRot * hopLocal);
+            worldRot = shipTr.rotation * (aimedLocalRot * hopLocal);
+        }
+
+        private static float UpdateCatapultPlayerCameraTraverse(
+            Ship parentShip,
+            Vector3 localPos,
+            Quaternion localRot,
+            int teamId,
+            float currentTraverseDeg,
+            float dt)
+        {
+            if (GUIManager.IsHeadless() || parentShip == null || Player.m_localPlayer == null || Player.m_localPlayer.IsDead())
+            {
+                return currentTraverseDeg;
+            }
+
+            int localTeam = FloodStateMachine.LocalTeamId > 0
+                ? FloodStateMachine.LocalTeamId
+                : (FloodBuildAndShopService.LocalTeamId > 0 ? FloodBuildAndShopService.LocalTeamId : 1);
+            if (teamId > 0 && localTeam > 0 && teamId != localTeam && !IsSingleFlagshipMode)
+            {
+                return currentTraverseDeg;
+            }
+
+            Vector3 catWorldPos = parentShip.transform.TransformPoint(localPos);
+            Vector3 toPlayer = Player.m_localPlayer.transform.position - catWorldPos;
+            if (toPlayer.sqrMagnitude > 3.8f * 3.8f)
+            {
+                return Mathf.MoveTowards(currentTraverseDeg, 0f, 25f * dt);
+            }
+
+            Vector3 lookDir = Player.m_localPlayer.GetLookDir();
+            lookDir.y = 0f;
+            if (lookDir.sqrMagnitude < 0.001f)
+            {
+                return currentTraverseDeg;
+            }
+
+            Vector3 baseForward = (parentShip.transform.rotation * localRot) * Vector3.forward;
+            baseForward.y = 0f;
+            if (baseForward.sqrMagnitude < 0.001f)
+            {
+                return currentTraverseDeg;
+            }
+
+            float signedAngle = Vector3.SignedAngle(baseForward.normalized, lookDir.normalized, Vector3.up);
+            // Only traverse while the player is generally facing the catapult's broadside hemisphere.
+            if (Mathf.Abs(signedAngle) > 85f)
+            {
+                return currentTraverseDeg;
+            }
+
+            float targetYaw = Mathf.Clamp(signedAngle, -22.0f, 22.0f);
+            return Mathf.MoveTowards(currentTraverseDeg, targetYaw, 65f * dt);
+        }
+
+        [HarmonyPatch(typeof(Switch), nameof(Switch.GetHoverText), new Type[0])]
+        [HarmonyPostfix]
+        private static void Switch_GetHoverText_Postfix(Switch __instance, ref string __result)
+        {
+            if (GUIManager.IsHeadless() ||
+                (!IsDrakkarMatchActive && !IsCoastalSailingActive) ||
+                __instance == null)
+            {
+                return;
+            }
+
+            FloodCatapultOverlayHoverable overlay = __instance.GetComponentInParent<FloodCatapultOverlayHoverable>();
+            if (overlay != null)
+            {
+                __result = overlay.GetHoverText();
+            }
         }
 
         private static void TagCatapultProjectile(Projectile proj, int shipTeam)
@@ -4007,7 +4436,15 @@ namespace ValheimFlood.Combat
                     mount.RecoilTimer = Mathf.Max(0f, mount.RecoilTimer - dt);
                 }
 
-                ComputeCatapultRecoilPose(shipTr, mount.LocalPosition, mount.LocalRotation, mount.RecoilTimer, out Vector3 worldPos, out Quaternion worldRot);
+                mount.PlayerTraverseYawDeg = UpdateCatapultPlayerCameraTraverse(
+                    ship,
+                    mount.LocalPosition,
+                    mount.LocalRotation,
+                    mount.TeamId,
+                    mount.PlayerTraverseYawDeg,
+                    dt);
+
+                ComputeCatapultRecoilPose(shipTr, mount.LocalPosition, mount.LocalRotation, mount.RecoilTimer, out Vector3 worldPos, out Quaternion worldRot, mount.PlayerTraverseYawDeg);
                 EnsureKinematicMountLocked(mount.Body, mount.SyncTransform, disableGravity: true);
 
                 mount.Catapult.transform.SetPositionAndRotation(worldPos, worldRot);
@@ -4072,7 +4509,8 @@ namespace ValheimFlood.Combat
                     raftPiece.CollisionIgnored = ApplyCollisionIgnoreIfReady(ship, raftPiece.RootObject);
                 }
 
-                if (hasBargeHull && IsStarterRawWoodPlankPiece(raftPiece.RootObject))
+                if (hasBargeHull &&
+                    FloodShipwrightMath.ShouldHideOverlappingStarterDeckPlank(raftPiece.RootObject.name, raftPiece.LocalPosition.y))
                 {
                     if (raftPiece.CachedRenderers == null)
                     {
@@ -4139,7 +4577,14 @@ namespace ValheimFlood.Combat
                 Quaternion worldRot;
                 if (!cached.IsPowderKeg)
                 {
-                    ComputeCatapultRecoilPose(shipTr, cached.LocalPosition, cached.LocalRotation, cached.RecoilTimer, out worldPos, out worldRot);
+                    cached.PlayerTraverseYawDeg = UpdateCatapultPlayerCameraTraverse(
+                        ship,
+                        cached.LocalPosition,
+                        cached.LocalRotation,
+                        cached.TeamId,
+                        cached.PlayerTraverseYawDeg,
+                        dt);
+                    ComputeCatapultRecoilPose(shipTr, cached.LocalPosition, cached.LocalRotation, cached.RecoilTimer, out worldPos, out worldRot, cached.PlayerTraverseYawDeg);
                 }
                 else
                 {
@@ -4250,11 +4695,24 @@ namespace ValheimFlood.Combat
                     bool collisionIgnored = ApplyCollisionIgnoreIfReady(teamShip, nview.gameObject);
 
                     existingRecoils.TryGetValue(nview, out float savedRecoil);
+                    Catapult catComp = nview.GetComponent<Catapult>();
+                    FloodCatapultOverlayHoverable overlayHover = nview.GetComponent<FloodCatapultOverlayHoverable>();
+                    if (!GUIManager.IsHeadless() && overlayHover == null)
+                    {
+                        overlayHover = nview.gameObject.AddComponent<FloodCatapultOverlayHoverable>();
+                    }
+
+                    if (overlayHover != null)
+                    {
+                        overlayHover.Catapult = catComp;
+                        overlayHover.TeamId = teamId;
+                    }
+
                     ClientCachedMounts.Add(new ClientCachedMount
                     {
                         TeamId = teamId,
                         NetView = nview,
-                        Catapult = nview.GetComponent<Catapult>(),
+                        Catapult = catComp,
                         Body = rb,
                         SyncTransform = zsync,
                         LocalPosition = catOffsets[clampedIdx],
@@ -4262,7 +4720,8 @@ namespace ValheimFlood.Combat
                         IsPowderKeg = false,
                         SyncedPoseOnly = false,
                         CollisionIgnored = collisionIgnored,
-                        RecoilTimer = savedRecoil
+                        RecoilTimer = savedRecoil,
+                        OverlayHover = overlayHover
                     });
                 }
                 else if (zdo.GetBool(FloodZdoKeys.PowderKeg, false))
@@ -5153,6 +5612,15 @@ namespace ValheimFlood.Combat
                 }
             }
 
+            FloodCatapultOverlayHoverable overlayHover = null;
+            if (!GUIManager.IsHeadless())
+            {
+                overlayHover = catGo.GetComponent<FloodCatapultOverlayHoverable>()
+                    ?? catGo.AddComponent<FloodCatapultOverlayHoverable>();
+                overlayHover.Catapult = cat;
+                overlayHover.TeamId = teamId;
+            }
+
             var mount = new MountedCatapult
             {
                 TeamId = teamId,
@@ -5164,6 +5632,7 @@ namespace ValheimFlood.Combat
                 LocalPosition = localOffset,
                 LocalRotation = localRot,
                 ReloadTimer = 0f,
+                OverlayHover = overlayHover,
                 CollisionIgnored = collisionIgnored
             };
 
@@ -5270,18 +5739,41 @@ namespace ValheimFlood.Combat
             if (cat.m_loadedItem != null)
             {
                 mount.ReloadTimer = 0f;
+                if (mount.OverlayHover != null)
+                {
+                    mount.OverlayHover.ReloadRemainingSec = 0f;
+                    mount.OverlayHover.ReloadDurationSec = reloadSec;
+                }
+
                 return;
             }
 
             if (cat.m_armAnimTime > 0f)
             {
+                if (mount.OverlayHover != null)
+                {
+                    mount.OverlayHover.ReloadDurationSec = reloadSec;
+                    mount.OverlayHover.ReloadRemainingSec = reloadSec;
+                }
+
                 return;
             }
 
             mount.ReloadTimer += dt;
+            if (mount.OverlayHover != null)
+            {
+                mount.OverlayHover.ReloadDurationSec = reloadSec;
+                mount.OverlayHover.ReloadRemainingSec = Mathf.Max(0f, reloadSec - mount.ReloadTimer);
+            }
+
             if (mount.ReloadTimer >= reloadSec)
             {
                 mount.ReloadTimer = 0f;
+                if (mount.OverlayHover != null)
+                {
+                    mount.OverlayHover.ReloadRemainingSec = 0f;
+                }
+
                 TryLoadBombSiege(mount);
             }
         }
@@ -5473,6 +5965,18 @@ namespace ValheimFlood.Combat
             Ship ship = GetShipForTeam(shipTeamId);
             if (ship != null)
             {
+                if (!GUIManager.IsHeadless())
+                {
+                    FloodShipClass sunkClass = GetTeamShipClass(shipTeamId);
+                    bool useBargeHull = ship.transform.Find(FloodCustomModelBuilder.VikingBargeHullObjectName) != null;
+                    FloodSpatialAudioVfx.PlayShipCapsizeSinkAnimation(
+                        ZNetScene.instance,
+                        sunkClass,
+                        ship.transform.position,
+                        ship.transform.rotation,
+                        useBargeHull);
+                }
+
                 DestroyDrakkarDeckTorchesOnShip(ship);
                 InvalidateShipSuperstructureCache(ship);
                 FloodCustomModelBuilder.InvalidateHiddenRaftChassisCache(ship);
@@ -5481,6 +5985,176 @@ namespace ValheimFlood.Combat
             }
 
             OnShipSunkServer?.Invoke(shipTeamId, attackerPeerId);
+        }
+
+        public static Ship TryGetLiveTeamShip(int teamId)
+        {
+            return ResolveLiveShipForTeam(teamId);
+        }
+
+        internal static bool TryGetShipTeamForInstance(Ship ship, out int teamId)
+        {
+            teamId = 0;
+            if (ship == null)
+            {
+                return false;
+            }
+
+            for (int t = 1; t <= MaxTeams; t++)
+            {
+                if (TeamShips[t] == ship)
+                {
+                    teamId = t;
+                    return true;
+                }
+            }
+
+            if (ship.m_nview != null && ship.m_nview.IsValid())
+            {
+                ZDO zdo = ship.m_nview.GetZDO();
+                if (zdo != null)
+                {
+                    int zdoTeam = zdo.GetInt(FloodZdoKeys.ShipTeam, 0);
+                    if (IsValidTeam(zdoTeam))
+                    {
+                        teamId = zdoTeam;
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        public static bool TryGetTeamMastStagesForShip(Ship ship, out int mastStages)
+        {
+            mastStages = 2;
+            if (!TryGetShipTeamForInstance(ship, out int teamId))
+            {
+                return false;
+            }
+
+            ShipZoneState state = GetStateForTeam(teamId);
+            if (state == null)
+            {
+                return false;
+            }
+
+            mastStages = state.MastStagesRemaining;
+            return true;
+        }
+
+        internal static void NotifyTeamDeckBallistaFired(int teamId, Vector3 targetWorldPos, float cooldownSec = 3.2f)
+        {
+            if (GUIManager.IsHeadless() || !IsValidTeam(teamId))
+            {
+                return;
+            }
+
+            Ship ship = ResolveLiveShipForTeam(teamId);
+            if (ship == null)
+            {
+                return;
+            }
+
+            Transform ballistaTr = ship.transform.Find(FloodCustomModelBuilder.DeckBallistaObjectName);
+            FloodDeckBallistaAnimator anim = ballistaTr != null ? ballistaTr.GetComponent<FloodDeckBallistaAnimator>() : null;
+            if (anim != null)
+            {
+                anim.TriggerFireRecoil(targetWorldPos, cooldownSec);
+            }
+        }
+
+        internal static void CopyMountedShipwrightTurretsServer(
+            List<(int TeamId, Ship ParentShip, GameObject RootObject, Vector3 LocalPos)> dest)
+        {
+            if (dest == null)
+            {
+                return;
+            }
+
+            dest.Clear();
+            for (int i = 0; i < MountedDeckPieces.Count; i++)
+            {
+                MountedDeckPiece mount = MountedDeckPieces[i];
+                if (mount == null ||
+                    mount.ParentShip == null ||
+                    !string.Equals(mount.MountId, "turret", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                dest.Add((mount.TeamId, mount.ParentShip, mount.RootObject, mount.LocalPosition));
+            }
+        }
+
+        public static bool TryFindNearestBallistaTargetClient(
+            Ship ownerShip,
+            Vector3 originWorldPos,
+            float maxRangeMeters,
+            out Vector3 targetWorldPos)
+        {
+            targetWorldPos = Vector3.zero;
+            int ownerTeam = 0;
+            TryGetShipTeamForInstance(ownerShip, out ownerTeam);
+
+            float bestDistSq = maxRangeMeters * maxRangeMeters;
+            bool found = false;
+
+            // 1. Live PvE Armada / Overtime monsters
+            List<Character> chars = Character.GetAllCharacters();
+            if (chars != null)
+            {
+                for (int i = 0; i < chars.Count; i++)
+                {
+                    Character c = chars[i];
+                    if (c == null || c is Player || c.IsDead() || c.GetHealth() <= 0.05f)
+                    {
+                        continue;
+                    }
+
+                    Vector3 pos = c.GetCenterPoint();
+                    float dSq = (pos - originWorldPos).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        targetWorldPos = pos;
+                        found = true;
+                    }
+                }
+            }
+
+            // 2. Rival live ships
+            for (int t = 1; t <= MaxTeams; t++)
+            {
+                if (ownerTeam > 0 && t == ownerTeam)
+                {
+                    continue;
+                }
+
+                ShipZoneState st = GetStateForTeam(t);
+                if (st != null && st.IsSunk)
+                {
+                    continue;
+                }
+
+                Ship rival = ResolveLiveShipForTeam(t);
+                if (rival == null || rival == ownerShip)
+                {
+                    continue;
+                }
+
+                Vector3 pos = rival.transform.position + new Vector3(0f, 1.3f, 0f);
+                float dSq = (pos - originWorldPos).sqrMagnitude;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    targetWorldPos = pos;
+                    found = true;
+                }
+            }
+
+            return found;
         }
 
         private static void CheckShipBoundariesAndIntegrity(int teamId, Ship ship, ShipZoneState state)

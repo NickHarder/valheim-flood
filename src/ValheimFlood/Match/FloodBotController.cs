@@ -81,8 +81,13 @@ namespace ValheimFlood.Match
             public float CatapultReloadTimer;
             public float BosunPatrolPhase;
 
-            // Drakkar crew local anchor offset
+            // Drakkar crew local anchor offset & ship-local motion tracking (zero moonwalk!)
             public Vector3 ShipLocalOffset;
+            public bool HasPrevShipLocalPos;
+            public Vector3 PrevShipLocalPos;
+            public float BuildPatrolPhase;
+            public float BuildHammerCycleTimer;
+            public int CombatWeaponHash;
 
             // Grounded & Naval Bot AI 3.0 navigation state (zero Queue<T>)
             public Vector3 StuckCheckAnchorPos;
@@ -964,6 +969,10 @@ namespace ValheimFlood.Match
                 bool staggered = (state.ActionFlags & FloodBotSyncEntry.FlagStaggered) != 0;
                 bool waveRoar = (state.ActionFlags & FloodBotSyncEntry.FlagWaveRoar) != 0;
 
+                Ship teamShip = DrakkarShipEngine.TryGetLiveTeamShip(state.TeamId);
+                Transform shipTr = teamShip != null ? teamShip.transform : null;
+                bool isHelmsman = state.Role == RoleDrakkarHelmsman;
+
                 state.Proxy.ApplyPose(
                     state.TargetPos,
                     state.YawDeg,
@@ -976,7 +985,9 @@ namespace ValheimFlood.Match
                     grappling,
                     staggered,
                     waveRoar,
-                    dt);
+                    dt,
+                    shipTr,
+                    isHelmsman);
             }
         }
 
@@ -1294,7 +1305,45 @@ namespace ValheimFlood.Match
 
                 if (hasDeckAnchor && !bot.OnBasaltPad)
                 {
-                    bot.TargetPos = anchorPos;
+                    if (phase == FloodPhase.Build)
+                    {
+                        // Build-Phase AI Jarls patrol their raft footprint swinging a Hammer!
+                        if (bot.CombatWeaponHash == 0)
+                        {
+                            bot.CombatWeaponHash = bot.WeaponHash;
+                        }
+
+                        bot.WeaponHash = VikingVisualCloneFactory.SafeHashOrZero("Hammer", "AxeBronze");
+                        bot.BuildPatrolPhase += dt * (0.72f + (0.08f * bot.Index));
+                        float patrolRadius = hasShipwrightHull ? 1.15f : 1.45f;
+                        Vector3 patrolOffset = new Vector3(
+                            Mathf.Cos(bot.BuildPatrolPhase) * patrolRadius,
+                            0f,
+                            Mathf.Sin(bot.BuildPatrolPhase) * patrolRadius);
+                        bot.TargetPos = anchorPos + patrolOffset;
+
+                        bot.BuildHammerCycleTimer += dt;
+                        if (bot.BuildHammerCycleTimer >= 2.2f)
+                        {
+                            bot.BuildHammerCycleTimer = 0f;
+                            bot.RepairChannelRemaining = 0.75f;
+                        }
+                        else if (bot.RepairChannelRemaining > 0f)
+                        {
+                            bot.RepairChannelRemaining = Mathf.Max(0f, bot.RepairChannelRemaining - dt);
+                        }
+                    }
+                    else
+                    {
+                        if (bot.CombatWeaponHash != 0)
+                        {
+                            bot.WeaponHash = bot.CombatWeaponHash;
+                            bot.CombatWeaponHash = 0;
+                        }
+
+                        bot.RepairChannelRemaining = 0f;
+                        bot.TargetPos = anchorPos;
+                    }
                 }
                 else if (bot.OnBasaltPad)
                 {
@@ -1992,6 +2041,7 @@ namespace ValheimFlood.Match
             {
                 bot.InWater = true;
                 bot.IsSwimming = triggerInWaterAnim;
+                bot.HasPrevShipLocalPos = false;
                 Vector3 prev = bot.Pos;
                 Vector3 swum = StepWithWhiskerAndUnwedge(bot, shipDeckAnchor, 3.2f, dt);
                 swum.y = swimClampedY;
@@ -2031,10 +2081,30 @@ namespace ValheimFlood.Match
                     shipDeckAnchor.z);
             }
 
-            float moveSpeed = dt > 0.0001f ? HorizontalDistance(prevPos, bot.Pos) / dt : 0f;
-            bot.Speed = bot.Role == RoleDrakkarBosun && bot.RepairChannelRemaining <= 0f
-                ? Mathf.Clamp(Mathf.Max(moveSpeed, 1.2f), 0f, 5f)
-                : Mathf.Clamp(moveSpeed, 0f, 5f);
+            // Compute bot.Speed in ship-local space when aboard a Ship so standing Helmsmen/Gunners
+            // report 0f speed instead of moonwalking/sprinting in place at 5.0 m/s!
+            Ship liveShip = DrakkarShipEngine.TryGetLiveTeamShip(bot.TeamId);
+            if (liveShip != null)
+            {
+                Vector3 currLocal = liveShip.transform.InverseTransformPoint(bot.Pos);
+                float localSpeed = 0f;
+                if (bot.HasPrevShipLocalPos && dt > 0.0001f)
+                {
+                    Vector3 localDelta = currLocal - bot.PrevShipLocalPos;
+                    localDelta.y = 0f;
+                    localSpeed = localDelta.magnitude / dt;
+                }
+
+                bot.PrevShipLocalPos = currLocal;
+                bot.HasPrevShipLocalPos = true;
+                bot.Speed = localSpeed < 0.15f ? 0f : Mathf.Clamp(localSpeed, 0f, 5f);
+            }
+            else
+            {
+                bot.HasPrevShipLocalPos = false;
+                float moveSpeed = dt > 0.0001f ? HorizontalDistance(prevPos, bot.Pos) / dt : 0f;
+                bot.Speed = moveSpeed < 0.15f ? 0f : Mathf.Clamp(moveSpeed, 0f, 5f);
+            }
         }
 
         private static float SampleDualLayerVerticalSnap(

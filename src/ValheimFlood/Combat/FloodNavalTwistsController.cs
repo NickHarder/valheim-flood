@@ -259,6 +259,64 @@ namespace ValheimFlood.Combat
             _broadcastBannerCallback = null;
         }
 
+        public static void SetServerCallbacks(
+            Action<int, int, int> awardTeamGoldAndBasaltCallback,
+            Action<string, string, string, float> broadcastBannerCallback)
+        {
+            _awardTeamGoldAndBasaltCallback = awardTeamGoldAndBasaltCallback;
+            _broadcastBannerCallback = broadcastBannerCallback;
+        }
+
+        public static void RegisterExternalFlotsamCrateServer(
+            GameObject go,
+            ZNetView nview,
+            FlotsamCrateInteractable interactable,
+            int crateId)
+        {
+            if (go == null)
+            {
+                return;
+            }
+
+            ZDOID zdoId = nview != null && nview.IsValid() ? nview.GetZDO().m_uid : ZDOID.None;
+            for (int i = 0; i < ActiveFlotsamCrates.Count; i++)
+            {
+                ActiveFlotsamCrate existing = ActiveFlotsamCrates[i];
+                if (existing != null && (existing.Root == go || (!zdoId.IsNone() && existing.ZdoId == zdoId)))
+                {
+                    return;
+                }
+            }
+
+            ActiveFlotsamCrates.Add(new ActiveFlotsamCrate
+            {
+                CrateId = crateId,
+                Root = go,
+                NetView = nview,
+                ZdoId = zdoId,
+                Interactable = interactable,
+                BasePosition = go.transform.position,
+                UseBuoyantBob = false,
+                SpawnTime = Time.time
+            });
+        }
+
+        public static void RegisterExternalLeviathanServer(
+            Leviathan lev,
+            MineRock mineRock,
+            ZNetView nview)
+        {
+            _activeLeviathan = lev;
+            _activeLeviathanMineRock = mineRock;
+            _activeLeviathanNetView = nview;
+            _leviathanSpawnedThisRound = true;
+            _leviathanAwakened = false;
+            _leviathanDiving = false;
+            _leviathanIsSkyBasinMode = false;
+            _leviathanDiveCountdown = 0f;
+            _leviathanCleanupTimer = 0f;
+        }
+
         public static void TickServer(
             float dt,
             FloodGameMode mode,

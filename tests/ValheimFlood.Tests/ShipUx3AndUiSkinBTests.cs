@@ -1022,6 +1022,191 @@ namespace ValheimFlood.Tests
             Assert.Contains(hudType!.Methods, m => m.Name == "DrawArmadaFlagshipHullBar");
         }
 
+        [Fact]
+        public void Round11ShipAnimationsInteractablesEconomyAndArmadaSwarmTests()
+        {
+            // 1. RagnarokArmada Team Treasury spendability in FloodEconomyEngine
+            var econ = new FloodEconomyEngine();
+            econ.InitializeMatch(FloodGameMode.RagnarokArmada, new ValheimFlood.Config.FloodBalanceData { StartingGold = 100 });
+            PlayerMatchState viking = econ.RegisterPlayer("Steam_76561198000099991", "Captain Astrid", teamId: 1);
+            econ.TeamTreasuries[1] = 300;
+
+            Assert.Equal(100, viking.PersonalGold);
+            Assert.Equal(300, econ.GetTeamGold(1));
+
+            // Purchase 220g Huntsman Bow: drains 100g PersonalGold first, then 120g from TeamTreasury -> 180g remaining
+            Assert.True(econ.TryPurchaseShopItem(viking.PeerId, "bow_huntsman", out ShopItemSpec bow, out _));
+            Assert.Equal(220, bow.CostGold);
+            Assert.Equal(0, viking.PersonalGold);
+            Assert.Equal(180, econ.GetTeamGold(1));
+
+            // Purchase 520g Arbalest with only 180g available: fails atomically without mutating balances
+            Assert.False(econ.TryPurchaseShopItem(viking.PeerId, "crossbow_arbalest", out _, out string failReason));
+            Assert.False(string.IsNullOrWhiteSpace(failReason));
+            Assert.Equal(0, viking.PersonalGold);
+            Assert.Equal(180, econ.GetTeamGold(1));
+
+            // 2. Ship-local [P] repair check & overlapping starter floor visibility guard
+            Assert.True(FloodShipwrightMath.IsLocalRepairWithinMoveLimit(0.5f, 1.5f, -1.0f, 0.5f, 1.5f, -1.0f, 2.0f));
+            Assert.True(FloodShipwrightMath.IsLocalRepairWithinMoveLimit(0f, 0f, 0f, 1.9f, 0f, 0f, 2.0f));
+            Assert.False(FloodShipwrightMath.IsLocalRepairWithinMoveLimit(0f, 0f, 0f, 2.5f, 0f, 0f, 2.0f));
+
+            Assert.True(FloodShipwrightMath.ShouldHideOverlappingStarterDeckPlank("wood_floor", 0.15f));
+            Assert.False(FloodShipwrightMath.ShouldHideOverlappingStarterDeckPlank("wood_floor", 0.85f));
+            Assert.False(FloodShipwrightMath.ShouldHideOverlappingStarterDeckPlank("wood_wall", 0.10f));
+            Assert.False(FloodShipwrightMath.ShouldHideOverlappingStarterDeckPlank("darkwood_wall", 0.10f));
+            Assert.False(FloodShipwrightMath.ShouldHideOverlappingStarterDeckPlank("wood_stair", 0.05f));
+            Assert.False(FloodShipwrightMath.ShouldHideOverlappingStarterDeckPlank("piece_chest_wood", 0.05f));
+            Assert.False(FloodShipwrightMath.ShouldHideOverlappingStarterDeckPlank("piece_turret", 0.10f));
+
+            // 3. Armada deck bounds clamping for all 4 hull classes + Wave 1/2 Skeleton vanguard
+            RagnarokArmadaDirector.ClampArmadaDeckSpawnLocalOffset(FloodShipClass.Drakkar, 8.0f, -12.0f, out float dx, out float dy, out float dz);
+            Assert.Equal(1.70f, dx, precision: 3);
+            Assert.Equal(3.45f, dy, precision: 3);
+            Assert.Equal(-4.20f, dz, precision: 3);
+
+            RagnarokArmadaDirector.ClampArmadaDeckSpawnLocalOffset(FloodShipClass.Longship, -5.0f, 9.0f, out float lx, out float ly, out float lz);
+            Assert.Equal(-1.30f, lx, precision: 3);
+            Assert.Equal(1.75f, ly, precision: 3);
+            Assert.Equal(3.60f, lz, precision: 3);
+
+            RagnarokArmadaDirector.ClampArmadaDeckSpawnLocalOffset(FloodShipClass.Karve, 3.0f, -4.0f, out float kx, out float ky, out float kz);
+            Assert.Equal(0.85f, kx, precision: 3);
+            Assert.Equal(1.35f, ky, precision: 3);
+            Assert.Equal(-2.00f, kz, precision: 3);
+
+            RagnarokArmadaDirector.ClampArmadaDeckSpawnLocalOffset(FloodShipClass.Raft, -3.0f, 5.0f, out float rx, out float ry, out float rz);
+            Assert.Equal(-1.10f, rx, precision: 3);
+            Assert.Equal(0.95f, ry, precision: 3);
+            Assert.Equal(1.30f, rz, precision: 3);
+
+            ArmadaWaveSpec wave1 = RagnarokArmadaDirector.BuildWaveSpec(1, crewSize: 4);
+            ArmadaWaveSpec wave2 = RagnarokArmadaDirector.BuildWaveSpec(2, crewSize: 4);
+            Assert.Contains(wave1.Spawns, s => s.PrefabName == "Skeleton" && s.Count > 0);
+            Assert.Contains(wave2.Spawns, s => s.PrefabName == "Skeleton" && s.Count > 0);
+
+            // 3b. EnemyHud preserves PvE monster health bars in RagnarokArmada and Overtime
+            string[] armadaMonsters = { "Serpent", "BonemawSerpent", "Draugr", "Charred_Melee", "Gjall", "FallenValkyrie", "Skeleton" };
+            foreach (string monster in armadaMonsters)
+            {
+                Assert.True(FloodHudObjectiveHelper.ShouldShowEnemyHudForCreature(FloodGameMode.RagnarokArmada, false, monster));
+                Assert.True(FloodHudObjectiveHelper.ShouldShowEnemyHudForCreature(FloodGameMode.ClassicFlood, true, monster));
+                Assert.True(FloodHudObjectiveHelper.ShouldShowEnemyHudForCreature(FloodGameMode.DrakkarWars, false, monster));
+            }
+            Assert.False(FloodHudObjectiveHelper.ShouldShowEnemyHudForCreature(FloodGameMode.ClassicFlood, false, "Deer(Clone)"));
+
+            // 4. Mono.Cecil 0.11.6 static audit: 3-method Hoverables, Ballista Animator, EnemyHud PvE preservation,
+            //    ship-local repair, zero Queue<T>, zero CreatePrimitive outside DynamicWaterController.
+            var (modPath, managedDir) = HookCheckTests.LocateArtifacts();
+            using var resolver = new DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(managedDir);
+            resolver.AddSearchDirectory(Path.GetDirectoryName(modPath)!);
+
+            using var modAssembly = AssemblyDefinition.ReadAssembly(
+                modPath,
+                new ReaderParameters { AssemblyResolver = resolver, ReadSymbols = false });
+
+            // 4a. Ballista animator & sail/rudder/ward behaviours present
+            TypeDefinition? ballistaAnimType = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodDeckBallistaAnimator");
+            Assert.NotNull(ballistaAnimType);
+            Assert.Contains(ballistaAnimType!.Methods, m => m.Name == "TriggerFireRecoil");
+            Assert.Contains(ballistaAnimType.Methods, m => m.Name == "TryManualFire");
+
+            TypeDefinition? sailAnimType = modAssembly.MainModule.GetType("ValheimFlood.Combat.FloodSailWindAnimator");
+            Assert.NotNull(sailAnimType);
+
+            // 4b. Every custom Hoverable implements all 3 Valheim 1.0 Hoverable methods
+            string[] round11Hoverables =
+            {
+                "ValheimFlood.Combat.FloodBallistaHoverable",
+                "ValheimFlood.Combat.FloodRunicWardHoverable",
+                "ValheimFlood.Combat.FloodBargeRudderBehaviour",
+                "ValheimFlood.Combat.FloodCatapultOverlayHoverable",
+                "ValheimFlood.Combat.FloodRaftPieceHoverable"
+            };
+            foreach (string typeFullName in round11Hoverables)
+            {
+                TypeDefinition? t = modAssembly.MainModule.GetType(typeFullName);
+                Assert.True(t != null, $"Missing Hoverable type '{typeFullName}'.");
+                Assert.Contains(t!.Interfaces, iface => iface.InterfaceType.Name == "Hoverable");
+                Assert.Contains(t.Methods, m => m.Name == "GetHoverText" && m.Parameters.Count == 0);
+                Assert.Contains(t.Methods, m => m.Name == "GetHoverName" && m.Parameters.Count == 0);
+                Assert.Contains(t.Methods, m => m.Name == "GetHoverOffset" && m.Parameters.Count == 0);
+            }
+
+            // 4c. EnemyHud preserves PvE monster health bars via ShouldShowEnemyHudForCreature
+            TypeDefinition? hudType = modAssembly.MainModule.GetType("ValheimFlood.UI.FloodHudOverlay");
+            Assert.NotNull(hudType);
+            Assert.Contains(hudType!.Methods, m => m.Name == "ShouldShowEnemyHudForCreature");
+            MethodDefinition? enemyHudPostfix = hudType.Methods.FirstOrDefault(m => m.Name == "EnemyHud_UpdateHuds_Postfix");
+            Assert.NotNull(enemyHudPostfix);
+            Assert.Contains(
+                enemyHudPostfix!.Body.Instructions,
+                i => i.Operand is MethodReference mr && mr.Name == "ShouldShowEnemyHudForCreature");
+
+            // 4d. Ship-local [P] repair uses InverseTransformPoint + IsLocalRepairWithinMoveLimit
+            TypeDefinition? smType = modAssembly.MainModule.GetType("ValheimFlood.Match.FloodStateMachine");
+            Assert.NotNull(smType);
+            MethodDefinition? tickRepair = smType!.Methods.FirstOrDefault(m => m.Name == "TickLocalPlankRepairChannel");
+            Assert.NotNull(tickRepair);
+            Assert.Contains(
+                tickRepair!.Body.Instructions,
+                i => i.Operand is MethodReference mr && mr.Name == "InverseTransformPoint");
+            Assert.Contains(
+                tickRepair.Body.Instructions,
+                i => i.Operand is MethodReference mr && mr.Name == "IsLocalRepairWithinMoveLimit");
+
+            // 4e. Ship capsize sink animation wired in FloodSpatialAudioVfx & DrakkarShipEngine
+            TypeDefinition? sfxType = modAssembly.MainModule.GetType("ValheimFlood.Audio.FloodSpatialAudioVfx");
+            Assert.NotNull(sfxType);
+            Assert.Contains(sfxType!.Methods, m => m.Name == "PlayShipCapsizeSinkAnimation");
+            Assert.Contains(sfxType.Methods, m => m.Name == "PlayBallistaBoltLaunch");
+
+            // 4f. ZERO System.Collections.Generic.Queue<T> anywhere in ValheimFlood.dll & ZERO CreatePrimitive outside DynamicWaterController
+            var queueUsages = new List<string>();
+            var forbiddenPrimitives = new List<string>();
+            foreach (TypeDefinition type in EnumerateAllTypes(modAssembly.MainModule.Types))
+            {
+                TypeDefinition outermost = GetOutermostType(type);
+                foreach (FieldDefinition field in type.Fields)
+                {
+                    if (field.FieldType.FullName.Contains("System.Collections.Generic.Queue`1", StringComparison.Ordinal))
+                    {
+                        queueUsages.Add($"{type.FullName}.{field.Name}");
+                    }
+                }
+
+                foreach (MethodDefinition method in type.Methods)
+                {
+                    if (!method.HasBody)
+                    {
+                        continue;
+                    }
+
+                    foreach (var instr in method.Body.Instructions)
+                    {
+                        if (instr.Operand is MethodReference mr)
+                        {
+                            if (mr.DeclaringType.FullName.Contains("System.Collections.Generic.Queue`1", StringComparison.Ordinal))
+                            {
+                                queueUsages.Add($"{type.FullName}::{method.Name}");
+                            }
+
+                            if (mr.DeclaringType.Name == "GameObject" &&
+                                mr.Name == "CreatePrimitive" &&
+                                !string.Equals(outermost.FullName, "ValheimFlood.Arena.DynamicWaterController", StringComparison.Ordinal))
+                            {
+                                forbiddenPrimitives.Add($"{outermost.FullName}::{type.Name}.{method.Name}");
+                            }
+                        }
+                    }
+                }
+            }
+
+            Assert.Empty(queueUsages);
+            Assert.Empty(forbiddenPrimitives);
+        }
+
         private static IEnumerable<TypeDefinition> EnumerateAllTypes(IEnumerable<TypeDefinition> types)
         {
             foreach (TypeDefinition type in types)

@@ -257,13 +257,23 @@ namespace ValheimFlood.Core
                 return false;
             }
 
-            if (player.PersonalGold < item.CostGold)
+            int teamTreasury = CurrentMode == FloodGameMode.RagnarokArmada
+                ? GetTeamGold(player.TeamId)
+                : 0;
+            int totalSpendable = player.PersonalGold + teamTreasury;
+            if (totalSpendable < item.CostGold)
             {
-                reason = $"Insufficient Gold for '{item.DisplayName}' (need {item.CostGold}g, have {player.PersonalGold}g).";
+                reason = $"Insufficient Gold for '{item.DisplayName}' (need {item.CostGold}g, have {totalSpendable}g).";
                 return false;
             }
 
-            player.PersonalGold -= item.CostGold;
+            int fromPersonal = Math.Min(player.PersonalGold, item.CostGold);
+            int fromTeam = item.CostGold - fromPersonal;
+            player.PersonalGold -= fromPersonal;
+            if (fromTeam > 0)
+            {
+                TeamTreasuries[player.TeamId] = teamTreasury - fromTeam;
+            }
 
             if (item.IsConsumable)
             {

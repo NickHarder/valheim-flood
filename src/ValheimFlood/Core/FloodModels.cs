@@ -1977,6 +1977,49 @@ namespace ValheimFlood.Core
 
             return result;
         }
+
+        /// <summary>
+        /// Returns true ONLY for overlapping flat starter deck planks (<c>localY &lt;= 0.25f</c> floor prefabs
+        /// like <c>wood_floor</c>) so elevated/structural player-built walls, stairs, railings, chests,
+        /// bunkers, and turrets remain 100% visible when <c>flood_viking_barge_hull</c> is mounted.
+        /// </summary>
+        public static bool ShouldHideOverlappingStarterDeckPlank(string prefabName, float localY)
+        {
+            if (localY > 0.25f || string.IsNullOrWhiteSpace(prefabName))
+            {
+                return false;
+            }
+
+            string clean = FloodCatalog.CleanPrefabName(prefabName);
+            if (string.IsNullOrEmpty(clean))
+            {
+                return false;
+            }
+
+            return string.Equals(clean, "wood_floor", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(clean, "wood_floor_1x1", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(clean, "raft_floor", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Ship-local displacement check for [P] Deck Plank Repair so standing still on a moving
+        /// sailing ship never aborts the channel.
+        /// </summary>
+        public static bool IsLocalRepairWithinMoveLimit(
+            float startLocalX,
+            float startLocalY,
+            float startLocalZ,
+            float currentLocalX,
+            float currentLocalY,
+            float currentLocalZ,
+            float maxMoveMeters = 2.0f)
+        {
+            float dx = currentLocalX - startLocalX;
+            float dy = currentLocalY - startLocalY;
+            float dz = currentLocalZ - startLocalZ;
+            float limit = maxMoveMeters > 0.05f ? maxMoveMeters : 2.0f;
+            return ((dx * dx) + (dy * dy) + (dz * dz)) <= (limit * limit);
+        }
     }
 
     public readonly struct ExteriorGunwaleShieldPlacement
@@ -2104,6 +2147,32 @@ namespace ValheimFlood.Core
     {
         public static float ComputeUtilityBarY(float viewportHeight) => viewportHeight - 92f;
 
+        /// <summary>
+        /// Pure-C# EnemyHud visibility rule: preserves PvE combat monster health bars (Serpent,
+        /// BonemawSerpent, Draugr, Charred, Gjall, FallenValkyrie, Skeleton) in RagnarokArmada,
+        /// Overtime, and active naval battles instead of hiding non-Player creatures.
+        /// </summary>
+        public static bool ShouldShowEnemyHudForCreature(FloodGameMode mode, bool isOvertime, string creatureName)
+        {
+            if (mode == FloodGameMode.RagnarokArmada || isOvertime)
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(creatureName))
+            {
+                return true;
+            }
+
+            return creatureName.IndexOf("Deer", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   creatureName.IndexOf("Boar", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   creatureName.IndexOf("Neck", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   creatureName.IndexOf("Seagull", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   creatureName.IndexOf("Crow", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   creatureName.IndexOf("Hare", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   creatureName.IndexOf("Hen", StringComparison.OrdinalIgnoreCase) < 0;
+        }
+
         public static string FormatFloodBuoyancyStatus(
             int pieceCount,
             int netBuoyancyDeci,
@@ -2174,7 +2243,7 @@ namespace ValheimFlood.Core
                         case FloodPhase.Lobby:
                             return "TEAM FLOOD — Co-op raft teams! Coordinate hull & walls, or open [N] for Starter Raft blueprints!";
                         case FloodPhase.Build:
-                            return "TEAM BUILD PHASE — Spend Gold with your Hammer to build a buoyant team raft! Press [N] for the Armory Shop!";
+                            return "TEAM BUILD — Hammer [Right-Click] 11 Raft Pieces • [Middle-Click] Refund Gold • [N] Shipwright";
                         case FloodPhase.FloodRise:
                             return "FLOODING — Board your team's raft before the harbor surges! Ready [P] Basalt Bomb!";
                         case FloodPhase.Fight:
@@ -2193,7 +2262,7 @@ namespace ValheimFlood.Core
                         case FloodPhase.Lobby:
                             return "PRACTICE DOCKYARD — Solo / Bot raft drill! Open [N] for 1-click Starter Rafts & test designs!";
                         case FloodPhase.Build:
-                            return "PRACTICE BUILD — Build with your Hammer or [N] Starter Rafts vs AI bots! Type /flood ready to launch!";
+                            return "PRACTICE BUILD — Hammer [Right-Click] 11 Raft Pieces • [Middle-Click] Refund • [N] Shipwright";
                         case FloodPhase.FloodRise:
                             return "PRACTICE FLOODING — Watch your Buoyancy Monitor! Board your raft & ready [P] Basalt Bomb!";
                         case FloodPhase.Fight:
@@ -2212,7 +2281,7 @@ namespace ValheimFlood.Core
                         case FloodPhase.Lobby:
                             return "CLASSIC FLOOD — Free-for-all raft survival! Press [N] for Haldor Shop & ready your Hammer!";
                         case FloodPhase.Build:
-                            return "BUILD PHASE — Spend Gold with your Hammer to build a buoyant raft! Press [N] for the Armory Shop!";
+                            return "BUILD — Hammer [Right-Click] 11 Raft Pieces • [Middle-Click] Refund Gold • [N] Shipwright Shop";
                         case FloodPhase.FloodRise:
                             return "FLOODING — Get aboard your raft now! Keep Net Buoyancy green & ready [P] Basalt Bomb!";
                         case FloodPhase.Fight:

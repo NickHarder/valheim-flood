@@ -368,11 +368,12 @@ namespace ValheimFlood.Core
                 case 1:
                 {
                     int serpents = Math.Min(5, 2 + (crew / 2));
+                    int skelVanguard = Math.Min(4, 1 + (crew / 2));
                     return new ArmadaWaveSpec
                     {
                         WaveNumber = 1,
                         Title = "Wave 1: Jormungandr's Scouts",
-                        Subtitle = "Sea Serpents surround the hull — salvage Supply Flotsam!",
+                        Subtitle = "Sea Serpents & Skeleton raiders strike — salvage Supply Flotsam!",
                         WaveDurationSec = DefaultWave1DurationSec,
                         TeamGoldBounty = 150,
                         PersonalGoldBounty = 75,
@@ -387,6 +388,13 @@ namespace ValheimFlood.Core
                                 Count = serpents,
                                 Kind = ArmadaEnemyKind.SeaMonster,
                                 SpawnOnSkiff = false
+                            },
+                            new ArmadaSpawnEntry
+                            {
+                                PrefabName = "Skeleton",
+                                Count = skelVanguard,
+                                Kind = ArmadaEnemyKind.DeckBoarder,
+                                SpawnOnSkiff = false
                             }
                         }
                     };
@@ -396,11 +404,12 @@ namespace ValheimFlood.Core
                 {
                     int draugr = Math.Min(8, 3 + crew);
                     int draugrRanged = Math.Min(5, 2 + (crew / 2));
+                    int skelRaiders = Math.Min(4, 2 + (crew / 2));
                     return new ArmadaWaveSpec
                     {
                         WaveNumber = 2,
                         Title = "Wave 2: Draugr Raider Flotilla",
-                        Subtitle = "Repel Draugr deck boarders through Odin's Wind Squall!",
+                        Subtitle = "Repel Draugr & Skeleton deck boarders through Odin's Wind Squall!",
                         WaveDurationSec = DefaultWave2DurationSec,
                         TeamGoldBounty = 200,
                         PersonalGoldBounty = 100,
@@ -420,6 +429,13 @@ namespace ValheimFlood.Core
                             {
                                 PrefabName = "Draugr_Ranged",
                                 Count = draugrRanged,
+                                Kind = ArmadaEnemyKind.DeckBoarder,
+                                SpawnOnSkiff = true
+                            },
+                            new ArmadaSpawnEntry
+                            {
+                                PrefabName = "Skeleton",
+                                Count = skelRaiders,
                                 Kind = ArmadaEnemyKind.DeckBoarder,
                                 SpawnOnSkiff = true
                             }
@@ -581,6 +597,49 @@ namespace ValheimFlood.Core
             result.OutcomeBanner = survivedTimer
                 ? "RAGNAROK SURVIVED! The Flagship weathered all 5 mythic waves!"
                 : "RAGNAROK ARMADA VANQUISHED! All 5 mythic waves defeated!";
+        }
+
+        /// <summary>
+        /// Pure-C# per-hull clamped walkable deck local coordinates for RagnarokArmada boarders.
+        /// Guarantees boarders always land on upper open decks (never inside lower Drakkar hold or off Karve/Raft rails).
+        /// </summary>
+        public static void ClampArmadaDeckSpawnLocalOffset(
+            FloodShipClass hullKind,
+            float rawLocalX,
+            float rawLocalZ,
+            out float clampedX,
+            out float deckY,
+            out float clampedZ)
+        {
+            float halfX;
+            float halfZ;
+
+            switch (hullKind)
+            {
+                case FloodShipClass.Raft:
+                    deckY = 0.95f;
+                    halfX = 1.10f;
+                    halfZ = 1.30f;
+                    break;
+                case FloodShipClass.Karve:
+                    deckY = 1.35f;
+                    halfX = 0.85f;
+                    halfZ = 2.00f;
+                    break;
+                case FloodShipClass.Longship:
+                    deckY = 1.75f;
+                    halfX = 1.30f;
+                    halfZ = 3.60f;
+                    break;
+                default:
+                    deckY = 3.45f;
+                    halfX = 1.70f;
+                    halfZ = 4.20f;
+                    break;
+            }
+
+            clampedX = ClampFloat(rawLocalX, -halfX, halfX, 0f);
+            clampedZ = ClampFloat(rawLocalZ, -halfZ, halfZ, 0f);
         }
 
         private static float ClampFloat(float value, float min, float max, float fallback)

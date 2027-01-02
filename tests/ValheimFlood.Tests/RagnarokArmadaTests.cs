@@ -18,6 +18,7 @@ namespace ValheimFlood.Tests
         private static readonly HashSet<string> VerifiedValheim10ArmadaPrefabs = new HashSet<string>(StringComparer.Ordinal)
         {
             "Serpent",
+            "Skeleton",
             "Draugr",
             "Draugr_Ranged",
             "BonemawSerpent",

@@ -7,6 +7,7 @@ using System.Reflection;
 using Jotunn.Managers;
 using UnityEngine;
 using UnityEngine.Rendering;
+using ValheimFlood.Audio;
 using ValheimFlood.Core;
 
 namespace ValheimFlood.Combat
@@ -30,9 +31,14 @@ namespace ValheimFlood.Combat
     {
         public const string DragonProwObjectName = "ValheimFlood_DragonProwFigurehead";
         public const string VikingBargeHullObjectName = "ValheimFlood_VikingBargeHull";
+        public const string BargeSteeringRudderObjectName = "ValheimFlood_BargeSteeringRudder";
         public const string VikingSquareSailObjectName = "ValheimFlood_VikingSquareSail";
         public const string DeckBallistaObjectName = "ValheimFlood_DeckBallista";
+        public const string BallistaCarriageObjectName = "BallistaTurretCarriage";
         public const string DeckBallistaPedestalObjectName = "ValheimFlood_DeckBallistaPedestal";
+        public const float ProximityHighlightDistanceMeters = 3.8f;
+        public const float BallistaSplitCentroidY = 0.56f;
+        public const float BallistaSwivelPivotY = 0.64f;
         public const string RunicWardPylonObjectName = "ValheimFlood_RunicWardPylon";
         public const string RunicWardDomeObjectName = "ValheimFlood_RunicWardDome";
         public const string RunicWardFresnelRimObjectName = "ValheimFlood_RunicWardFresnelRim";
@@ -303,7 +309,17 @@ namespace ValheimFlood.Combat
         private static Material _runicWardDeckRingMaterial;
         private static Mesh _ballistaPedestalMesh;
         private static Material _ballistaPedestalMaterial;
+        private static Mesh _ballistaBaseMesh;
+        private static Mesh _ballistaCarriageMesh;
+        private static Mesh _bargeRudderMesh;
+        private static Material _bargeRudderMaterial;
         private static readonly HashSet<int> _hiddenVanillaRaftShipIds = new HashSet<int>();
+
+        /// <summary>
+        /// Optional callback wired by FloodStateMachine / DrakkarShipEngine so manual [E] ballista
+        /// clicks route authoritative damage on server. Args: (ship, worldMuzzlePos, worldTargetPos).
+        /// </summary>
+        public static Action<Ship, Vector3, Vector3> OnManualBallistaFireRequested;
 
         internal static void InvalidateHiddenRaftChassisCache(Ship ship)
         {
@@ -433,12 +449,133 @@ namespace ValheimFlood.Combat
             Quaternion? localRot = null,
             string objectName = VikingBargeHullObjectName)
         {
-            return CreateAssetInstance(
+            GameObject hullGo = CreateAssetInstance(
                 VikingBargeHullAsset,
                 parent,
                 localPos ?? Vector3.zero,
                 localRot ?? Quaternion.identity,
                 string.IsNullOrWhiteSpace(objectName) ? VikingBargeHullObjectName : objectName);
+
+            if (hullGo != null)
+            {
+                EnsureBargeSteeringRudderChild(hullGo.transform);
+            }
+
+            return hullGo;
+        }
+
+        private static GameObject EnsureBargeSteeringRudderChild(Transform hullParent)
+        {
+            if (GUIManager.IsHeadless() || hullParent == null)
+            {
+                return null;
+            }
+
+            Transform existing = hullParent.Find(BargeSteeringRudderObjectName);
+            if (existing != null)
+            {
+                return existing.gameObject;
+            }
+
+            Mesh rudderMesh = GetOrBuildBargeRudderMesh();
+            Material rudderMat = GetOrBuildBargeRudderMaterial();
+            if (rudderMesh == null || rudderMat == null)
+            {
+                return null;
+            }
+
+            var rudderGo = new GameObject(BargeSteeringRudderObjectName)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            rudderGo.layer = ResolvePieceLayer();
+            rudderGo.transform.SetParent(hullParent, false);
+            rudderGo.transform.localPosition = new Vector3(0f, 0.36f, -1.98f);
+            rudderGo.transform.localRotation = Quaternion.identity;
+            rudderGo.transform.localScale = Vector3.one;
+
+            MeshFilter mf = rudderGo.AddComponent<MeshFilter>();
+            mf.sharedMesh = rudderMesh;
+
+            MeshRenderer mr = rudderGo.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = rudderMat;
+            mr.shadowCastingMode = ShadowCastingMode.On;
+            mr.receiveShadows = true;
+
+            BoxCollider col = rudderGo.AddComponent<BoxCollider>();
+            col.center = new Vector3(0f, 0.12f, -0.18f);
+            col.size = new Vector3(0.42f, 0.78f, 1.35f);
+            col.isTrigger = true;
+
+            FloodBargeRudderBehaviour rudderBehaviour = rudderGo.AddComponent<FloodBargeRudderBehaviour>();
+            rudderBehaviour.Initialize(mr);
+
+            return rudderGo;
+        }
+
+        private static Mesh GetOrBuildBargeRudderMesh()
+        {
+            if (_bargeRudderMesh != null)
+            {
+                return _bargeRudderMesh;
+            }
+
+            var vertices = new List<Vector3>(168);
+            var normals = new List<Vector3>(168);
+            var uvs = new List<Vector2>(168);
+            var triangles = new List<int>(252);
+
+            // Stern oak rudder post & swivel socket
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(0f, 0.12f, 0.02f), new Vector3(0.18f, 0.42f, 0.18f));
+            // Forward tiller handle bar extending over the stern deck for the helmsman (+Z)
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(0f, 0.36f, 0.46f), new Vector3(0.09f, 0.09f, 0.96f));
+            // Iron-banded grip pommel
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(0f, 0.36f, 0.94f), new Vector3(0.12f, 0.12f, 0.12f));
+            // Aft rudder oar loom sloping down behind the transom (-Z, -Y)
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(0f, -0.12f, -0.42f), new Vector3(0.09f, 0.14f, 0.88f));
+            // Wide dark-oak steering oar blade dipping into the wake
+            AddPedestalTimberBox(vertices, normals, uvs, triangles, new Vector3(0f, -0.48f, -0.92f), new Vector3(0.07f, 0.72f, 0.46f));
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_BargeSteeringRudderMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.SetVertices(vertices);
+            mesh.SetNormals(normals);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(triangles, 0);
+            mesh.RecalculateBounds();
+            mesh.RecalculateTangents();
+            _bargeRudderMesh = mesh;
+            return _bargeRudderMesh;
+        }
+
+        private static Material GetOrBuildBargeRudderMaterial()
+        {
+            if (_bargeRudderMaterial != null)
+            {
+                return _bargeRudderMaterial;
+            }
+
+            Material baseMat = GetOrBuildBallistaTimberPedestalMaterial();
+            if (baseMat == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(baseMat)
+            {
+                name = "ValheimFlood_BargeSteeringRudderMat",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", new Color(0.54f, 0.38f, 0.24f, 1.0f));
+            }
+
+            _bargeRudderMaterial = mat;
+            return _bargeRudderMaterial;
         }
 
         public static GameObject EnsureVikingBargeHullMountedOnShip(Ship ship)
@@ -483,12 +620,19 @@ namespace ValheimFlood.Combat
             Quaternion? localRot = null,
             string objectName = VikingSquareSailObjectName)
         {
-            return CreateAssetInstance(
+            GameObject sailGo = CreateAssetInstance(
                 VikingSquareSailAsset,
                 parent,
                 localPos ?? Vector3.zero,
                 localRot ?? Quaternion.identity,
                 string.IsNullOrWhiteSpace(objectName) ? VikingSquareSailObjectName : objectName);
+
+            if (sailGo != null && sailGo.GetComponent<FloodSailWindAnimator>() == null)
+            {
+                sailGo.AddComponent<FloodSailWindAnimator>();
+            }
+
+            return sailGo;
         }
 
         public static GameObject EnsureVikingSquareSailMountedOnShip(Ship ship)
@@ -675,12 +819,325 @@ namespace ValheimFlood.Combat
             Quaternion? localRot = null,
             string objectName = DeckBallistaObjectName)
         {
-            return CreateAssetInstance(
-                DeckBallistaAsset,
-                parent,
-                localPos ?? Vector3.zero,
-                localRot ?? Quaternion.identity,
-                string.IsNullOrWhiteSpace(objectName) ? DeckBallistaObjectName : objectName);
+            if (GUIManager.IsHeadless())
+            {
+                return null;
+            }
+
+            EnsureDeckBallistaPartitionedMeshes();
+            Material mat = GetOrBuildAssetMaterial(DeckBallistaAsset);
+            Mesh baseMesh = _ballistaBaseMesh != null ? _ballistaBaseMesh : GetOrBuildAssetMesh(DeckBallistaAsset);
+            if (baseMesh == null || mat == null)
+            {
+                return null;
+            }
+
+            var rootGo = new GameObject(string.IsNullOrWhiteSpace(objectName) ? DeckBallistaObjectName : objectName)
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            rootGo.layer = ResolvePieceLayer();
+
+            MeshFilter rootMf = rootGo.AddComponent<MeshFilter>();
+            rootMf.sharedMesh = baseMesh;
+
+            MeshRenderer rootMr = rootGo.AddComponent<MeshRenderer>();
+            rootMr.sharedMaterial = mat;
+            rootMr.shadowCastingMode = ShadowCastingMode.On;
+            rootMr.receiveShadows = true;
+
+            if (parent != null)
+            {
+                rootGo.transform.SetParent(parent, false);
+                rootGo.transform.localPosition = localPos ?? Vector3.zero;
+                rootGo.transform.localRotation = localRot ?? Quaternion.identity;
+                rootGo.transform.localScale = Vector3.one;
+            }
+            else
+            {
+                rootGo.transform.SetPositionAndRotation(localPos ?? Vector3.zero, localRot ?? Quaternion.identity);
+                rootGo.transform.localScale = Vector3.one;
+            }
+
+            Transform carriageTransform = null;
+            MeshRenderer carriageMr = null;
+            if (_ballistaCarriageMesh != null)
+            {
+                var carriageGo = new GameObject(BallistaCarriageObjectName)
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                carriageGo.layer = ResolvePieceLayer();
+                carriageGo.transform.SetParent(rootGo.transform, false);
+                carriageGo.transform.localPosition = new Vector3(0f, BallistaSwivelPivotY, 0f);
+                carriageGo.transform.localRotation = Quaternion.identity;
+                carriageGo.transform.localScale = Vector3.one;
+
+                MeshFilter carriageMf = carriageGo.AddComponent<MeshFilter>();
+                carriageMf.sharedMesh = _ballistaCarriageMesh;
+
+                carriageMr = carriageGo.AddComponent<MeshRenderer>();
+                carriageMr.sharedMaterial = mat;
+                carriageMr.shadowCastingMode = ShadowCastingMode.On;
+                carriageMr.receiveShadows = true;
+
+                carriageTransform = carriageGo.transform;
+            }
+
+            BoxCollider hoverCol = rootGo.AddComponent<BoxCollider>();
+            hoverCol.center = new Vector3(0f, 0.72f, 0f);
+            hoverCol.size = new Vector3(1.15f, 1.25f, 1.35f);
+            hoverCol.isTrigger = true;
+
+            FloodDeckBallistaAnimator animator = rootGo.AddComponent<FloodDeckBallistaAnimator>();
+            animator.Initialize(carriageTransform, new Vector3(0f, BallistaSwivelPivotY, 0f));
+
+            FloodBallistaHoverable hoverable = rootGo.AddComponent<FloodBallistaHoverable>();
+            hoverable.Initialize(animator, rootMr, carriageMr);
+
+            return rootGo;
+        }
+
+        private static void EnsureDeckBallistaPartitionedMeshes()
+        {
+            if (GUIManager.IsHeadless() || (_ballistaBaseMesh != null && _ballistaCarriageMesh != null))
+            {
+                return;
+            }
+
+            string objText = ReadEmbeddedText(DeckBallistaAsset.ObjResource);
+            if (string.IsNullOrWhiteSpace(objText))
+            {
+                return;
+            }
+
+            PartitionObjTrianglesByCentroidY(
+                objText,
+                BallistaSplitCentroidY,
+                new Vector3(0f, -BallistaSwivelPivotY, 0f),
+                "ValheimFlood_DeckBallistaBaseMesh",
+                "ValheimFlood_DeckBallistaCarriageMesh",
+                out _ballistaBaseMesh,
+                out _ballistaCarriageMesh);
+        }
+
+        private static void PartitionObjTrianglesByCentroidY(
+            string objText,
+            float splitCentroidY,
+            Vector3 upperVertexOffset,
+            string lowerMeshName,
+            string upperMeshName,
+            out Mesh lowerMesh,
+            out Mesh upperMesh)
+        {
+            lowerMesh = null;
+            upperMesh = null;
+
+            var rawPositions = new List<Vector3>(1024);
+            var rawUvs = new List<Vector2>(512);
+            var rawNormals = new List<Vector3>(1024);
+
+            var lowPos = new List<Vector3>(1024);
+            var lowUv = new List<Vector2>(1024);
+            var lowNorm = new List<Vector3>(1024);
+            var lowTris = new List<int>(3072);
+            var lowMap = new Dictionary<ObjVertexKey, int>(1024);
+
+            var highPos = new List<Vector3>(1024);
+            var highUv = new List<Vector2>(1024);
+            var highNorm = new List<Vector3>(1024);
+            var highTris = new List<int>(3072);
+            var highMap = new Dictionary<ObjVertexKey, int>(1024);
+
+            var faceKeys = new List<ObjVertexKey>(8);
+            bool anyNormal = false;
+            char[] wsSplit = { ' ', '\t' };
+
+            using (var reader = new StringReader(objText))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (line.Length < 2)
+                    {
+                        continue;
+                    }
+
+                    int start = 0;
+                    while (start < line.Length && (line[start] == ' ' || line[start] == '\t'))
+                    {
+                        start++;
+                    }
+
+                    if (start >= line.Length || line[start] == '#')
+                    {
+                        continue;
+                    }
+
+                    string trimmed = start == 0 ? line : line.Substring(start);
+                    if (trimmed.StartsWith("v ", StringComparison.Ordinal))
+                    {
+                        string[] parts = trimmed.Split(wsSplit, StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length >= 4 &&
+                            TryParseFloat(parts[1], out float x) &&
+                            TryParseFloat(parts[2], out float y) &&
+                            TryParseFloat(parts[3], out float z))
+                        {
+                            rawPositions.Add(new Vector3(x, y, z));
+                        }
+                    }
+                    else if (trimmed.StartsWith("vt ", StringComparison.Ordinal))
+                    {
+                        string[] parts = trimmed.Split(wsSplit, StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length >= 3 &&
+                            TryParseFloat(parts[1], out float u) &&
+                            TryParseFloat(parts[2], out float v))
+                        {
+                            rawUvs.Add(new Vector2(u, v));
+                        }
+                    }
+                    else if (trimmed.StartsWith("vn ", StringComparison.Ordinal))
+                    {
+                        string[] parts = trimmed.Split(wsSplit, StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length >= 4 &&
+                            TryParseFloat(parts[1], out float nx) &&
+                            TryParseFloat(parts[2], out float ny) &&
+                            TryParseFloat(parts[3], out float nz))
+                        {
+                            rawNormals.Add(new Vector3(nx, ny, nz));
+                        }
+                    }
+                    else if (trimmed.StartsWith("f ", StringComparison.Ordinal))
+                    {
+                        string[] parts = trimmed.Split(wsSplit, StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length < 4)
+                        {
+                            continue;
+                        }
+
+                        faceKeys.Clear();
+                        for (int p = 1; p < parts.Length; p++)
+                        {
+                            if (TryParseFaceCorner(
+                                    parts[p],
+                                    rawPositions.Count,
+                                    rawUvs.Count,
+                                    rawNormals.Count,
+                                    out int vIdx,
+                                    out int vtIdx,
+                                    out int vnIdx))
+                            {
+                                if (vnIdx >= 0)
+                                {
+                                    anyNormal = true;
+                                }
+
+                                faceKeys.Add(new ObjVertexKey(vIdx, vtIdx, vnIdx));
+                            }
+                        }
+
+                        for (int k = 1; k + 1 < faceKeys.Count; k++)
+                        {
+                            ObjVertexKey k0 = faceKeys[0];
+                            ObjVertexKey k1 = faceKeys[k];
+                            ObjVertexKey k2 = faceKeys[k + 1];
+
+                            float cy = (rawPositions[k0.PosIndex].y +
+                                        rawPositions[k1.PosIndex].y +
+                                        rawPositions[k2.PosIndex].y) / 3.0f;
+
+                            if (cy <= splitCentroidY)
+                            {
+                                lowTris.Add(AddPartitionVertex(k0, rawPositions, rawUvs, rawNormals, Vector3.zero, lowMap, lowPos, lowUv, lowNorm));
+                                lowTris.Add(AddPartitionVertex(k1, rawPositions, rawUvs, rawNormals, Vector3.zero, lowMap, lowPos, lowUv, lowNorm));
+                                lowTris.Add(AddPartitionVertex(k2, rawPositions, rawUvs, rawNormals, Vector3.zero, lowMap, lowPos, lowUv, lowNorm));
+                            }
+                            else
+                            {
+                                highTris.Add(AddPartitionVertex(k0, rawPositions, rawUvs, rawNormals, upperVertexOffset, highMap, highPos, highUv, highNorm));
+                                highTris.Add(AddPartitionVertex(k1, rawPositions, rawUvs, rawNormals, upperVertexOffset, highMap, highPos, highUv, highNorm));
+                                highTris.Add(AddPartitionVertex(k2, rawPositions, rawUvs, rawNormals, upperVertexOffset, highMap, highPos, highUv, highNorm));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (lowPos.Count > 0 && lowTris.Count >= 3)
+            {
+                lowerMesh = BuildPartitionSubMesh(lowerMeshName, lowPos, lowUv, lowNorm, lowTris, anyNormal);
+            }
+
+            if (highPos.Count > 0 && highTris.Count >= 3)
+            {
+                upperMesh = BuildPartitionSubMesh(upperMeshName, highPos, highUv, highNorm, highTris, anyNormal);
+            }
+        }
+
+        private static int AddPartitionVertex(
+            ObjVertexKey key,
+            List<Vector3> rawPositions,
+            List<Vector2> rawUvs,
+            List<Vector3> rawNormals,
+            Vector3 offset,
+            Dictionary<ObjVertexKey, int> map,
+            List<Vector3> outPos,
+            List<Vector2> outUv,
+            List<Vector3> outNorm)
+        {
+            if (map.TryGetValue(key, out int idx))
+            {
+                return idx;
+            }
+
+            idx = outPos.Count;
+            map.Add(key, idx);
+            outPos.Add(rawPositions[key.PosIndex] + offset);
+            outUv.Add(key.UvIndex >= 0 ? rawUvs[key.UvIndex] : Vector2.zero);
+            outNorm.Add(key.NormIndex >= 0 ? rawNormals[key.NormIndex] : Vector3.up);
+            return idx;
+        }
+
+        private static Mesh BuildPartitionSubMesh(
+            string meshName,
+            List<Vector3> positions,
+            List<Vector2> uvs,
+            List<Vector3> normals,
+            List<int> triangles,
+            bool hasNormals)
+        {
+            var mesh = new Mesh
+            {
+                name = meshName,
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            if (positions.Count > 65535)
+            {
+                mesh.indexFormat = IndexFormat.UInt32;
+            }
+
+            mesh.SetVertices(positions);
+            mesh.SetUVs(0, uvs);
+            if (hasNormals)
+            {
+                mesh.SetNormals(normals);
+            }
+
+            mesh.SetTriangles(triangles, 0);
+            if (!hasNormals)
+            {
+                mesh.RecalculateNormals();
+            }
+
+            mesh.RecalculateBounds();
+            mesh.RecalculateTangents();
+            return mesh;
+        }
+
+        internal static int ResolvePieceLayer()
+        {
+            int layer = LayerMask.NameToLayer("piece");
+            return layer >= 0 ? layer : 10;
         }
 
         public static Vector3 GetDeckBallistaLocalOffset(FloodShipClass shipClass)
@@ -1000,9 +1457,48 @@ namespace ValheimFlood.Combat
             point.range = lightRange;
             point.intensity = lightIntensity;
 
+            go.layer = ResolvePieceLayer();
+            BoxCollider wardCol = go.AddComponent<BoxCollider>();
+            wardCol.center = new Vector3(0f, 0.95f, 0f);
+            wardCol.size = new Vector3(0.85f, 1.85f, 0.85f);
+            wardCol.isTrigger = true;
+
+            MeshRenderer pylonMr = go.GetComponent<MeshRenderer>();
+            FloodRunicWardHoverable wardHover = go.AddComponent<FloodRunicWardHoverable>();
+            wardHover.Initialize(pylonMr, point, AzureRuneEmissionTint, lightIntensity);
+
             CreateRunicWardDomeChild(go.transform, RunicWardDomeRadius);
 
             return go;
+        }
+
+        /// <summary>
+        /// Replaces a Hammer-placed <c>piece_shieldgenerator</c> visual with our glowing Dvergr
+        /// <c>ValheimFlood_RunicWardPylon</c> + Fresnel dome while preserving its gameplay projectile barrier.
+        /// </summary>
+        public static GameObject EnsureRunicWardVisualOnPiece(GameObject pieceRoot)
+        {
+            if (GUIManager.IsHeadless() || pieceRoot == null)
+            {
+                return null;
+            }
+
+            DrakkarShipEngine.HideVanillaShieldGeneratorVisualsForWard(pieceRoot);
+
+            Transform existing = pieceRoot.transform.Find(RunicWardPylonObjectName);
+            if (existing != null)
+            {
+                return existing.gameObject;
+            }
+
+            return CreateRunicWardPylonInstance(
+                pieceRoot.transform,
+                Vector3.zero,
+                Quaternion.identity,
+                RunicWardPylonObjectName,
+                lightRange: 2.6f,
+                lightIntensity: 1.30f,
+                lightColor: ShipWardLightColor);
         }
 
         private static GameObject CreateRunicWardDomeChild(Transform pylonParent, float radius)
@@ -2442,6 +2938,30 @@ namespace ValheimFlood.Combat
                 UnityEngine.Object.Destroy(_ballistaPedestalMesh);
                 _ballistaPedestalMesh = null;
             }
+
+            if (_ballistaBaseMesh != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaBaseMesh);
+                _ballistaBaseMesh = null;
+            }
+
+            if (_ballistaCarriageMesh != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaCarriageMesh);
+                _ballistaCarriageMesh = null;
+            }
+
+            if (_bargeRudderMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_bargeRudderMaterial);
+                _bargeRudderMaterial = null;
+            }
+
+            if (_bargeRudderMesh != null)
+            {
+                UnityEngine.Object.Destroy(_bargeRudderMesh);
+                _bargeRudderMesh = null;
+            }
         }
 
         // -----------------------------------------------------------------
@@ -3094,6 +3614,506 @@ namespace ValheimFlood.Combat
             }
 
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Animates the upper <c>BallistaTurretCarriage</c> swivel on <c>ValheimFlood_DeckBallista</c>:
+    /// smooth ±42°/s yaw tracking toward the nearest rival ship/raft/Armada monster, -0.18m recoil
+    /// kickback on fire, and visible bolt projectile launch + bowstring twang SFX.
+    /// </summary>
+    public sealed class FloodDeckBallistaAnimator : MonoBehaviour
+    {
+        public const float YawTrackSpeedDegPerSec = 42.0f;
+        public const float RecoilKickbackMeters = 0.18f;
+        public const float RecoilDurationSec = 0.36f;
+        public const float FireCooldownSec = 3.2f;
+
+        private Transform _carriage;
+        private Vector3 _carriageRestLocalPos = new Vector3(0f, FloodCustomModelBuilder.BallistaSwivelPivotY, 0f);
+        private Ship _parentShip;
+        private float _currentLocalYawDeg;
+        private float _recoilTimer;
+        private float _cooldownRemaining;
+        private float _targetScanTimer;
+        private bool _hasTarget;
+        private Vector3 _trackedTargetWorldPos;
+
+        public float CooldownRemaining => _cooldownRemaining;
+        public bool IsReady => _cooldownRemaining <= 0.05f;
+        public bool HasTrackedTarget => _hasTarget;
+        public Vector3 TrackedTargetWorldPos => _trackedTargetWorldPos;
+
+        public void Initialize(Transform carriage, Vector3 carriageRestLocalPos)
+        {
+            _carriage = carriage;
+            _carriageRestLocalPos = carriageRestLocalPos;
+            _parentShip = GetComponentInParent<Ship>();
+        }
+
+        public Vector3 GetMuzzleWorldPosition()
+        {
+            Transform pivot = _carriage != null ? _carriage : transform;
+            return pivot.TransformPoint(new Vector3(0f, 0.24f, 0.85f));
+        }
+
+        public void TriggerFireRecoil(Vector3 targetWorldPos, float cooldownSec = FireCooldownSec)
+        {
+            _recoilTimer = RecoilDurationSec;
+            _cooldownRemaining = Mathf.Max(0.25f, cooldownSec);
+            _trackedTargetWorldPos = targetWorldPos;
+            _hasTarget = true;
+
+            Vector3 localDir = transform.InverseTransformPoint(targetWorldPos);
+            localDir.y = 0f;
+            if (localDir.sqrMagnitude > 0.01f)
+            {
+                _currentLocalYawDeg = Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg;
+                if (_carriage != null)
+                {
+                    _carriage.localRotation = Quaternion.Euler(0f, _currentLocalYawDeg, 0f);
+                }
+            }
+
+            if (!GUIManager.IsHeadless())
+            {
+                FloodSpatialAudioVfx.PlayBallistaBoltLaunch(GetMuzzleWorldPosition(), targetWorldPos, this);
+            }
+        }
+
+        public bool TryManualFire(Player user)
+        {
+            if (user == null || !IsReady)
+            {
+                return false;
+            }
+
+            Vector3 muzzle = GetMuzzleWorldPosition();
+            Vector3 targetPos;
+            if (_hasTarget && (_trackedTargetWorldPos - muzzle).sqrMagnitude <= 90f * 90f)
+            {
+                targetPos = _trackedTargetWorldPos;
+            }
+            else
+            {
+                Vector3 lookDir = user.GetLookDir();
+                if (lookDir.sqrMagnitude < 0.001f)
+                {
+                    lookDir = transform.forward;
+                }
+
+                targetPos = muzzle + (lookDir.normalized * 48f);
+            }
+
+            TriggerFireRecoil(targetPos, FireCooldownSec);
+            FloodCustomModelBuilder.OnManualBallistaFireRequested?.Invoke(
+                _parentShip != null ? _parentShip : GetComponentInParent<Ship>(),
+                muzzle,
+                targetPos);
+            return true;
+        }
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            float dt = Time.deltaTime;
+            if (dt <= 0f)
+            {
+                return;
+            }
+
+            if (_cooldownRemaining > 0f)
+            {
+                _cooldownRemaining = Mathf.Max(0f, _cooldownRemaining - dt);
+            }
+
+            if (_parentShip == null)
+            {
+                _parentShip = GetComponentInParent<Ship>();
+            }
+
+            _targetScanTimer -= dt;
+            if (_targetScanTimer <= 0f)
+            {
+                _targetScanTimer = 0.25f;
+                _hasTarget = DrakkarShipEngine.TryFindNearestBallistaTargetClient(
+                    _parentShip,
+                    transform.position,
+                    78f,
+                    out _trackedTargetWorldPos);
+            }
+
+            if (_carriage == null)
+            {
+                return;
+            }
+
+            float desiredYawDeg = 0f;
+            if (_hasTarget)
+            {
+                Vector3 localTarget = transform.InverseTransformPoint(_trackedTargetWorldPos);
+                localTarget.y = 0f;
+                if (localTarget.sqrMagnitude > 0.04f)
+                {
+                    desiredYawDeg = Mathf.Atan2(localTarget.x, localTarget.z) * Mathf.Rad2Deg;
+                }
+            }
+            else
+            {
+                // Subtle alert idle sweep along foredeck arc when no hostile target is in range.
+                desiredYawDeg = Mathf.Sin(Time.time * 0.45f) * 14.0f;
+            }
+
+            _currentLocalYawDeg = Mathf.MoveTowardsAngle(_currentLocalYawDeg, desiredYawDeg, YawTrackSpeedDegPerSec * dt);
+            Quaternion carriageRot = Quaternion.Euler(0f, _currentLocalYawDeg, 0f);
+            _carriage.localRotation = carriageRot;
+
+            if (_recoilTimer > 0f)
+            {
+                _recoilTimer = Mathf.Max(0f, _recoilTimer - dt);
+                float t = _recoilTimer / RecoilDurationSec;
+                float kick = RecoilKickbackMeters * (t * t);
+                Vector3 recoilOffset = carriageRot * new Vector3(0f, 0f, -kick);
+                _carriage.localPosition = _carriageRestLocalPos + recoilOffset;
+            }
+            else
+            {
+                _carriage.localPosition = _carriageRestLocalPos;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Valheim 1.0 3-method Hoverable + Interactable station for <c>ValheimFlood_DeckBallista</c>
+    /// with 3.8m MaterialPropertyBlock proximity highlight and manual broadside bolt firing.
+    /// </summary>
+    public sealed class FloodBallistaHoverable : MonoBehaviour, Hoverable, Interactable
+    {
+        private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+
+        private FloodDeckBallistaAnimator _animator;
+        private MeshRenderer _baseRenderer;
+        private MeshRenderer _carriageRenderer;
+        private MaterialPropertyBlock _mpb;
+        private bool _highlighted;
+
+        public void Initialize(
+            FloodDeckBallistaAnimator animator,
+            MeshRenderer baseRenderer,
+            MeshRenderer carriageRenderer)
+        {
+            _animator = animator;
+            _baseRenderer = baseRenderer;
+            _carriageRenderer = carriageRenderer;
+            _mpb = new MaterialPropertyBlock();
+        }
+
+        public string GetHoverText()
+        {
+            if (_animator != null && !_animator.IsReady)
+            {
+                return $"Viking Deck Ballista — Reloading {_animator.CooldownRemaining:F1}s";
+            }
+
+            return "Viking Deck Ballista — Tracking Hulls — READY\n[<color=yellow><b>$KEY_Use</b></color>] Fire Manual Broadside Bolt";
+        }
+
+        public string GetHoverName()
+        {
+            return "Viking Deck Ballista";
+        }
+
+        public float GetHoverOffset() => 0.55f;
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (hold || !(user is Player player) || _animator == null)
+            {
+                return false;
+            }
+
+            return _animator.TryManualFire(player);
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item)
+        {
+            return false;
+        }
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless() || _mpb == null)
+            {
+                return;
+            }
+
+            Player local = Player.m_localPlayer;
+            bool inRange = local != null &&
+                           !local.IsDead() &&
+                           (local.transform.position - transform.position).sqrMagnitude <=
+                           FloodCustomModelBuilder.ProximityHighlightDistanceMeters * FloodCustomModelBuilder.ProximityHighlightDistanceMeters;
+
+            if (!inRange && !_highlighted)
+            {
+                return;
+            }
+
+            _highlighted = inRange;
+            Color glow = inRange
+                ? new Color(0.22f, 0.16f, 0.06f, 1.0f) * (0.85f + 0.15f * Mathf.Sin(Time.time * 3.8f))
+                : Color.black;
+
+            ApplyHighlightToRenderer(_baseRenderer, glow, inRange);
+            ApplyHighlightToRenderer(_carriageRenderer, glow, inRange);
+        }
+
+        private void ApplyHighlightToRenderer(MeshRenderer mr, Color emission, bool active)
+        {
+            if (mr == null)
+            {
+                return;
+            }
+
+            mr.GetPropertyBlock(_mpb);
+            if (active)
+            {
+                _mpb.SetColor(EmissionColorId, emission);
+            }
+            else
+            {
+                _mpb.Clear();
+            }
+
+            mr.SetPropertyBlock(_mpb);
+        }
+    }
+
+    /// <summary>
+    /// Drives living wind-aligned yardarm trim (±12°), billow breathing (1.00..1.045 Z-puff),
+    /// and reefed vertical scale (0.42f Y when stopped or MastStagesRemaining == 0) on
+    /// <c>ValheimFlood_VikingSquareSail</c>.
+    /// </summary>
+    public sealed class FloodSailWindAnimator : MonoBehaviour
+    {
+        private Ship _ship;
+        private float _currentYardYawDeg;
+        private float _currentScaleY = 1.0f;
+
+        private void LateUpdate()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            if (_ship == null)
+            {
+                _ship = GetComponentInParent<Ship>();
+            }
+
+            float dt = Mathf.Min(Time.deltaTime, 0.1f);
+            bool stoppedOrDemasted = false;
+            float targetYardYawDeg = Mathf.Sin(Time.time * 0.7f) * 4.5f;
+
+            if (_ship != null)
+            {
+                stoppedOrDemasted = _ship.m_speed == Ship.Speed.Stop;
+                if (!stoppedOrDemasted && DrakkarShipEngine.TryGetTeamMastStagesForShip(_ship, out int mastStages) && mastStages <= 0)
+                {
+                    stoppedOrDemasted = true;
+                }
+
+                if (EnvMan.instance != null)
+                {
+                    Vector3 windDir = EnvMan.instance.GetWindDir();
+                    windDir.y = 0f;
+                    if (windDir.sqrMagnitude > 0.001f)
+                    {
+                        Vector3 localWind = _ship.transform.InverseTransformDirection(windDir.normalized);
+                        float signedDeg = Mathf.Atan2(localWind.x, Mathf.Abs(localWind.z) + 0.35f) * Mathf.Rad2Deg;
+                        targetYardYawDeg = Mathf.Clamp(signedDeg * 0.35f, -12.0f, 12.0f);
+                    }
+                }
+            }
+
+            float targetY = stoppedOrDemasted ? 0.42f : 1.0f;
+            _currentScaleY = Mathf.Lerp(_currentScaleY, targetY, Mathf.Clamp01(dt * 4.5f));
+            _currentYardYawDeg = Mathf.Lerp(_currentYardYawDeg, stoppedOrDemasted ? 0f : targetYardYawDeg, Mathf.Clamp01(dt * 3.5f));
+
+            float billowAmp = stoppedOrDemasted ? 0.008f : 0.045f;
+            float billowZ = 1.0f + (billowAmp * (0.5f + 0.5f * Mathf.Sin(Time.time * 2.25f)));
+
+            transform.localRotation = Quaternion.Euler(0f, _currentYardYawDeg, 0f);
+            transform.localScale = new Vector3(1.0f, _currentScaleY, billowZ);
+        }
+    }
+
+    /// <summary>
+    /// Visible dark-oak stern steering oar on <c>ValheimFlood_VikingBargeHull</c>:
+    /// sweeps ±28° from <see cref="Ship.m_rudderValue"/>, implements all 3 Valheim 1.0 Hoverable methods +
+    /// Interactable forwarding to <see cref="Ship.m_shipControlls"/>, and glows softly within 3.8m.
+    /// </summary>
+    public sealed class FloodBargeRudderBehaviour : MonoBehaviour, Hoverable, Interactable
+    {
+        private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+
+        private Ship _ship;
+        private MeshRenderer _renderer;
+        private MaterialPropertyBlock _mpb;
+        private float _currentSweepDeg;
+        private bool _highlighted;
+
+        public void Initialize(MeshRenderer mr)
+        {
+            _renderer = mr;
+            _mpb = new MaterialPropertyBlock();
+            _ship = GetComponentInParent<Ship>();
+        }
+
+        public string GetHoverText()
+        {
+            return "Barge Steering Oar\n[<color=yellow><b>$KEY_Use</b></color>] Take Rudder Helm";
+        }
+
+        public string GetHoverName()
+        {
+            return "Barge Steering Oar";
+        }
+
+        public float GetHoverOffset() => 0.35f;
+
+        public bool Interact(Humanoid user, bool hold, bool alt)
+        {
+            if (hold || user == null)
+            {
+                return false;
+            }
+
+            if (_ship == null)
+            {
+                _ship = GetComponentInParent<Ship>();
+            }
+
+            if (_ship != null && _ship.m_shipControlls != null)
+            {
+                return _ship.m_shipControlls.Interact(user, hold, alt);
+            }
+
+            return false;
+        }
+
+        public bool UseItem(Humanoid user, ItemDrop.ItemData item)
+        {
+            return false;
+        }
+
+        private void LateUpdate()
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            if (_ship == null)
+            {
+                _ship = GetComponentInParent<Ship>();
+            }
+
+            float targetSweep = _ship != null ? Mathf.Clamp(_ship.m_rudderValue, -1f, 1f) * 28.0f : 0f;
+            _currentSweepDeg = Mathf.Lerp(_currentSweepDeg, targetSweep, Mathf.Clamp01(Time.deltaTime * 8.0f));
+            transform.localRotation = Quaternion.Euler(0f, _currentSweepDeg, 0f);
+
+            if (_renderer != null && _mpb != null)
+            {
+                Player local = Player.m_localPlayer;
+                bool inRange = local != null &&
+                               !local.IsDead() &&
+                               (local.transform.position - transform.position).sqrMagnitude <=
+                               FloodCustomModelBuilder.ProximityHighlightDistanceMeters * FloodCustomModelBuilder.ProximityHighlightDistanceMeters;
+                if (inRange || _highlighted)
+                {
+                    _highlighted = inRange;
+                    _renderer.GetPropertyBlock(_mpb);
+                    if (inRange)
+                    {
+                        _mpb.SetColor(EmissionColorId, new Color(0.24f, 0.17f, 0.06f, 1.0f));
+                    }
+                    else
+                    {
+                        _mpb.Clear();
+                    }
+
+                    _renderer.SetPropertyBlock(_mpb);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Valheim 1.0 3-method Hoverable + gentle crystal emission pulse &amp; 3.8m proximity highlight
+    /// on <c>ValheimFlood_RunicWardPylon</c>.
+    /// </summary>
+    public sealed class FloodRunicWardHoverable : MonoBehaviour, Hoverable
+    {
+        private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
+
+        private MeshRenderer _renderer;
+        private Light _crystalLight;
+        private Color _baseEmission = new Color(0.26f, 0.86f, 1.0f, 1.0f) * 2.1f;
+        private float _baseLightIntensity = 1.25f;
+        private MaterialPropertyBlock _mpb;
+
+        public void Initialize(MeshRenderer mr, Light crystalLight, Color baseEmission, float baseLightIntensity)
+        {
+            _renderer = mr;
+            _crystalLight = crystalLight;
+            _baseEmission = baseEmission;
+            _baseLightIntensity = baseLightIntensity > 0.1f ? baseLightIntensity : 1.25f;
+            _mpb = new MaterialPropertyBlock();
+        }
+
+        public string GetHoverText()
+        {
+            return "Dvergr Runic Ward\nDeflects Incoming Enemy Bolts & Catapult Shots";
+        }
+
+        public string GetHoverName()
+        {
+            return "Dvergr Runic Ward";
+        }
+
+        public float GetHoverOffset() => 0.65f;
+
+        private void Update()
+        {
+            if (GUIManager.IsHeadless() || _renderer == null || _mpb == null)
+            {
+                return;
+            }
+
+            float pulse = 0.86f + (0.18f * Mathf.Sin(Time.time * 2.4f));
+            Player local = Player.m_localPlayer;
+            bool inRange = local != null &&
+                           !local.IsDead() &&
+                           (local.transform.position - transform.position).sqrMagnitude <=
+                           FloodCustomModelBuilder.ProximityHighlightDistanceMeters * FloodCustomModelBuilder.ProximityHighlightDistanceMeters;
+            if (inRange)
+            {
+                pulse += 0.24f;
+            }
+
+            _renderer.GetPropertyBlock(_mpb);
+            _mpb.SetColor(EmissionColorId, _baseEmission * pulse);
+            _renderer.SetPropertyBlock(_mpb);
+
+            if (_crystalLight != null)
+            {
+                _crystalLight.intensity = _baseLightIntensity * pulse;
+            }
         }
     }
 }

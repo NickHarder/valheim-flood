@@ -555,13 +555,13 @@ namespace ValheimFlood.Combat
                 return false;
             }
 
-            // FL-3: Strict 9-piece FloodCatalog whitelist so m_noPlacementCost cannot place arbitrary prefabs.
+            // FL-3: Strict 11-piece FloodCatalog whitelist so m_noPlacementCost cannot place arbitrary prefabs.
             string prefabName = CleanPrefabName(piece.gameObject != null ? piece.gameObject.name : piece.m_name);
             if (!FloodCatalog.TryGetRaftPiece(prefabName, out RaftPieceSpec catalogSpec))
             {
                 __instance.Message(
                     MessageHud.MessageType.Center,
-                    "Only the 9 Flood Raft pieces can be built in this bay!",
+                    "Only the 11 Flood Raft pieces can be built in this bay!",
                     0,
                     null,
                     false);

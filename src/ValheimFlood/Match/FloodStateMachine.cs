@@ -34,8 +34,12 @@ namespace ValheimFlood.Match
         private const float PlankRepairInterruptCooldownSec = 3.0f;
         private const float PlankRepairAudioTickSec = 0.60f;
         private const float SuddenTideOvertimeLimitSec = 60.0f;
-        private const float TeamTurretFireIntervalSec = 3.5f;
+        private const float TeamTurretFireIntervalSec = 3.2f;
         private const float TeamTurretVolleyDamage = 48f;
+        private const float PlankRepairMaxShipDistanceMeters = 4.0f;
+        private const float ArmadaAshenEmberIntervalSec = 4.5f;
+        private const float ArmadaBoarderRescueMinY = 28.5f;
+        private const float ArmadaSkiffAbeamDistanceMeters = 11.0f;
         private const float ReadyVoteClampSeconds = 3.0f;
         private const float ArmadaSyncIntervalSec = 0.50f;
         private const float ArmadaEnemyPollIntervalSec = 0.50f;
@@ -109,6 +113,10 @@ namespace ValheimFlood.Match
         private static readonly RagnarokArmadaDirector ArmadaDirector = new RagnarokArmadaDirector();
         private static readonly List<ZDOID> ActiveArmadaEnemyZdos = new List<ZDOID>(32);
         private static readonly List<ZDOID> ActiveArmadaPropZdos = new List<ZDOID>(16);
+        private static readonly List<(Ship Skiff, bool IsStarboard)> ActiveArmadaSkiffs = new List<(Ship, bool)>(4);
+        private static readonly List<(int TeamId, Ship ParentShip, GameObject RootObject, Vector3 LocalPos)> ShipwrightTurretScratch =
+            new List<(int, Ship, GameObject, Vector3)>(8);
+        private static readonly Dictionary<int, float> ShipwrightTurretCooldownsByTeam = new Dictionary<int, float>(4);
         private static readonly Dictionary<string, float> ArmadaRespawnTimers =
             new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
         private static readonly List<string> ArmadaRespawnKeysScratch = new List<string>(8);
@@ -140,6 +148,7 @@ namespace ValheimFlood.Match
         private static Vector3 _activeOceanCenter;
         private static Vector3? _pendingOpenWorldAnchor;
         private static bool _suddenTideOvertime;
+        public static bool IsSuddenTideOvertime => _suddenTideOvertime;
         private static float _suddenTideElapsed;
         private static float _phaseElapsedSec;
         private static float _waterHazardAccum;
@@ -151,6 +160,7 @@ namespace ValheimFlood.Match
         private static float _armadaSyncAccum;
         private static float _armadaPollAccum;
         private static float _armadaTetherAccum;
+        private static float _armadaAshenEmberTimer;
         private static int _lastObservedArmadaWave;
 
         // Local client [P] Deck Plank Repair & spectator state
@@ -159,6 +169,10 @@ namespace ValheimFlood.Match
         private static float _plankRepairElapsed;
         private static float _plankRepairAudioAccum;
         private static Vector3 _plankRepairStartPos;
+        private static Ship _plankRepairShip;
+        private static bool _plankRepairUseShipLocal;
+        private static ItemDrop.ItemData _plankRepairPrevRightItem;
+        private static ItemDrop.ItemData _plankRepairTempHammer;
         private static float _plankRepairStartHp;
         private static FloodPhase _lastObservedClientPhase = FloodPhase.Idle;
         private static bool _localWasDeadDuringFight;
@@ -212,6 +226,7 @@ namespace ValheimFlood.Match
             };
             DrakkarShipEngine.OnPowderKegDetonatedServer = HandlePowderKegDetonatedServer;
             DrakkarShipEngine.OnShipSunkServer = HandleShipSunkServer;
+            FloodCustomModelBuilder.OnManualBallistaFireRequested = HandleManualBallistaFire;
 
             // Wire FloodBotController callbacks
             FloodBotController.OnBotDealtRaftDamageServer = HandleRaftPieceDamagedServer;
@@ -609,6 +624,8 @@ namespace ValheimFlood.Match
             Graph.Clear();
             RaftPieceZdosById.Clear();
             ActiveTeamTurrets.Clear();
+            ShipwrightTurretCooldownsByTeam.Clear();
+            ActiveArmadaSkiffs.Clear();
             PeerTeams.Clear();
             ReadyPeers.Clear();
             SubmergedPeersLastTick.Clear();
@@ -814,8 +831,8 @@ namespace ValheimFlood.Match
             Vector3 playerTarget = ResolvePrimaryPlayerTargetPos();
             FloodBotController.TickServer(dt, CurrentPhase, CurrentMode, playerTarget, balance);
 
-            // Placed team auto-turret volleys during Fight
-            if (CurrentPhase == FloodPhase.Fight && !IsOceanShipMode(CurrentMode))
+            // Placed team auto-turrets & Shipwright deck ballistas fire across all Fight phases (moving ships + Armada).
+            if (CurrentPhase == FloodPhase.Fight)
             {
                 TickActiveTeamTurretsServer(dt);
             }
@@ -1594,14 +1611,20 @@ namespace ValheimFlood.Match
                 zdo.Set(FloodZdoKeys.PieceId, pieceId);
 
                 ConfigureSpecialRaftPieceZdoServer(pieceId, teamId, spec.PrefabName, worldPos, zdo);
-                if (!GUIManager.IsHeadless() &&
-                    string.Equals(spec.PrefabName, "fermenter", StringComparison.OrdinalIgnoreCase) &&
-                    ZNetScene.instance != null)
+                if (!GUIManager.IsHeadless() && ZNetScene.instance != null)
                 {
                     ZNetView inst = ZNetScene.instance.FindInstance(zdo);
                     if (inst != null)
                     {
-                        FloodCustomModelBuilder.EnsureBarrelPontoonVisualOnPiece(inst.gameObject);
+                        DrakkarShipEngine.AttachRaftPieceHoverable(inst.gameObject, pieceId);
+                        if (string.Equals(spec.PrefabName, "fermenter", StringComparison.OrdinalIgnoreCase))
+                        {
+                            FloodCustomModelBuilder.EnsureBarrelPontoonVisualOnPiece(inst.gameObject);
+                        }
+                        else if (string.Equals(spec.PrefabName, "piece_shieldgenerator", StringComparison.OrdinalIgnoreCase))
+                        {
+                            FloodCustomModelBuilder.EnsureRunicWardVisualOnPiece(inst.gameObject);
+                        }
                     }
                 }
             }
@@ -1953,9 +1976,17 @@ namespace ValheimFlood.Match
                 return;
             }
 
-            BroadcastSingleEconomyServer(peerId);
-
-            // FL-5: Unicast consumables (BombOoze / BombLava) directly to the buyer peer (host or remote).
+            if (CurrentMode == FloodGameMode.RagnarokArmada)
+            {
+                foreach (PlayerMatchState p in Economy.Players.Values)
+                {
+                    BroadcastSingleEconomyServer(p.PeerId);
+                }
+            }
+            else
+            {
+                BroadcastSingleEconomyServer(peerId);
+            }
             if (spec.IsConsumable)
             {
                 int qty = Math.Max(1, spec.AmmoCount);
@@ -2148,6 +2179,8 @@ namespace ValheimFlood.Match
             Graph.Clear();
             RaftPieceZdosById.Clear();
             ActiveTeamTurrets.Clear();
+            ShipwrightTurretCooldownsByTeam.Clear();
+            ActiveArmadaSkiffs.Clear();
             PeerTeams.Clear();
             ReadyPeers.Clear();
             MatchTelemetry.Clear();
@@ -3254,8 +3287,22 @@ namespace ValheimFlood.Match
 
         private static void TickArmadaFightServer(float dt, FloodBalanceData balance)
         {
+            // 0. Ensure NavalTwistsController callbacks stay wired for Wave 1 Flotsam & Wave 5 Leviathan rewards.
+            FloodNavalTwistsController.SetServerCallbacks(HandleTwistTeamRewardServer, BroadcastPhaseBannerServer);
+
             // 1. Track human alive states & 12s deck respawn timers while flagship is afloat.
             UpdateArmadaCrewAliveAndRespawnsServer(dt, out bool allHumansDead);
+
+            // 1b. Actively steer & advance Wave 2 Raider Skiffs alongside the flagship (11m abeam).
+            TickArmadaRaiderSkiffsServer(dt);
+
+            // 1c. Wave 3 Ashen Embers volcanic cinder bursts.
+            if (ArmadaDirector.Phase == ArmadaPhase.WaveActive &&
+                ArmadaDirector.ActiveWaveSpec != null &&
+                ArmadaDirector.ActiveWaveSpec.Hazard == ArmadaHazardKind.AshenEmbers)
+            {
+                TickArmadaAshenEmbersServer(dt);
+            }
 
             // 2. Reconcile live vf_armada_enemy ZDOs (detect kills -> credit gold + advance waves).
             _armadaPollAccum += dt;
@@ -3369,17 +3416,21 @@ namespace ValheimFlood.Match
 
             Vector3 shipRight = new Vector3(shipFwd.z, 0f, -shipFwd.x);
             int spawnedEnemies = 0;
+            _armadaAshenEmberTimer = 1.8f;
 
-            // Optional flanking boarding skiffs on Wave 2
-            Vector3 portSkiffPos = shipPos - (shipRight * 14f);
+            // Ensure NavalTwistsController gold/banner callbacks are wired before spawning Flotsam/Leviathan.
+            FloodNavalTwistsController.SetServerCallbacks(HandleTwistTeamRewardServer, BroadcastPhaseBannerServer);
+
+            // Optional flanking boarding skiffs on Wave 2 (11m abeam of flagship)
+            Vector3 portSkiffPos = shipPos - (shipRight * ArmadaSkiffAbeamDistanceMeters);
             portSkiffPos.y = FloodConstants.SeaLevelY;
-            Vector3 stbdSkiffPos = shipPos + (shipRight * 14f);
+            Vector3 stbdSkiffPos = shipPos + (shipRight * ArmadaSkiffAbeamDistanceMeters);
             stbdSkiffPos.y = FloodConstants.SeaLevelY;
 
             if (wave.WaveNumber == 2)
             {
-                SpawnArmadaSkiffServer(portSkiffPos, Quaternion.LookRotation(shipFwd, Vector3.up));
-                SpawnArmadaSkiffServer(stbdSkiffPos, Quaternion.LookRotation(shipFwd, Vector3.up));
+                SpawnArmadaSkiffServer(portSkiffPos, Quaternion.LookRotation(shipFwd, Vector3.up), isStarboard: false);
+                SpawnArmadaSkiffServer(stbdSkiffPos, Quaternion.LookRotation(shipFwd, Vector3.up), isStarboard: true);
             }
 
             // Spawn all enemies for this wave with zdo.Persistent = false + vf_round_piece + vf_armada_enemy
@@ -3420,9 +3471,17 @@ namespace ValheimFlood.Match
                         spawnedEnemies++;
                     }
 
+                    Character ch = go.GetComponent<Character>();
+                    if (ch != null)
+                    {
+                        // Unify all Armada wave monsters under Character.Faction.Boss to eliminate cross-faction infighting.
+                        ch.m_faction = Character.Faction.Boss;
+                    }
+
                     MonsterAI monsterAi = go.GetComponent<MonsterAI>();
                     if (monsterAi != null)
                     {
+                        monsterAi.m_fleeIfLowHealth = 0f;
                         monsterAi.SetAlerted(true);
                         monsterAi.SetHuntPlayer(true);
                     }
@@ -3503,16 +3562,46 @@ namespace ValheimFlood.Match
                     if (entry.SpawnOnSkiff && (ordinal % 2 == 0))
                     {
                         Vector3 skiff = (ordinal % 4 == 0) ? stbdSkiffPos : portSkiffPos;
-                        return skiff + new Vector3(
-                            UnityEngine.Random.Range(-1.2f, 1.2f),
-                            1.4f,
-                            UnityEngine.Random.Range(-1.2f, 1.2f));
+                        RagnarokArmadaDirector.ClampArmadaDeckSpawnLocalOffset(
+                            FloodShipClass.Raft,
+                            UnityEngine.Random.Range(-1.0f, 1.0f),
+                            UnityEngine.Random.Range(-1.1f, 1.1f),
+                            out float skX,
+                            out float skY,
+                            out float skZ);
+                        return skiff + (shipRight * skX) + (shipFwd * skZ) + new Vector3(0f, skY, 0f);
                     }
 
-                    // Spawn directly on the flagship open deck perimeter so boarders never drown on the seafloor.
-                    float lateral = ((ordinal % 2 == 0) ? 1f : -1f) * UnityEngine.Random.Range(1.2f, 2.2f);
-                    float foreAft = UnityEngine.Random.Range(-4.5f, 4.5f);
-                    return shipPos + (shipRight * lateral) + (shipFwd * foreAft) + new Vector3(0f, 1.6f, 0f);
+                    // Use DrakkarShipEngine.GetDeckSpawnLocalOffset + per-hull clamped walkable deck half-extents
+                    // + downward raycast onto deck collider so boarders never spawn inside Drakkar lower hull or off-deck.
+                    FloodShipClass hullKind = DrakkarShipEngine.RedShipState != null
+                        ? DrakkarShipEngine.RedShipState.ShipClass
+                        : _configuredShipClass;
+                    Vector3 baseDeckLocal = DrakkarShipEngine.GetDeckSpawnLocalOffset(hullKind);
+                    float rawX = ((ordinal % 2 == 0) ? 1f : -1f) * UnityEngine.Random.Range(0.55f, 1.90f);
+                    float rawZ = baseDeckLocal.z + UnityEngine.Random.Range(-2.6f, 5.2f);
+                    RagnarokArmadaDirector.ClampArmadaDeckSpawnLocalOffset(
+                        hullKind,
+                        rawX,
+                        rawZ,
+                        out float clampedX,
+                        out float clampedDeckY,
+                        out float clampedZ);
+
+                    Ship flagship = DrakkarShipEngine.TryGetLiveTeamShip(1);
+                    Vector3 candidateWorld = flagship != null
+                        ? flagship.transform.TransformPoint(new Vector3(clampedX, clampedDeckY, clampedZ))
+                        : (shipPos + (shipRight * clampedX) + (shipFwd * clampedZ) + new Vector3(0f, clampedDeckY, 0f));
+
+                    // Downward raycast onto deck collider (ignoring water/character/trigger layers)
+                    const int deckMask = ~((1 << 2) | (1 << 4) | (1 << 9) | (1 << 26));
+                    Vector3 rayStart = candidateWorld + new Vector3(0f, 2.2f, 0f);
+                    if (Physics.Raycast(rayStart, Vector3.down, out RaycastHit hit, 4.5f, deckMask, QueryTriggerInteraction.Ignore))
+                    {
+                        candidateWorld.y = Mathf.Max(candidateWorld.y - 0.35f, hit.point.y + 0.15f);
+                    }
+
+                    return candidateWorld;
                 }
 
                 case ArmadaEnemyKind.Aerial:
@@ -3546,7 +3635,7 @@ namespace ValheimFlood.Match
             }
         }
 
-        private static void SpawnArmadaSkiffServer(Vector3 pos, Quaternion rot)
+        private static void SpawnArmadaSkiffServer(Vector3 pos, Quaternion rot, bool isStarboard)
         {
             if (ZNetScene.instance == null)
             {
@@ -3570,6 +3659,128 @@ namespace ValheimFlood.Match
             {
                 TagArmadaZdo(nv, isEnemy: false);
             }
+
+            Ship skiffShip = go.GetComponent<Ship>();
+            if (skiffShip != null)
+            {
+                if (!GUIManager.IsHeadless())
+                {
+                    FloodCustomModelBuilder.EnsureVikingBargeHullMountedOnShip(skiffShip);
+                    FloodCustomModelBuilder.EnsureVikingSquareSailMountedOnShip(skiffShip);
+                }
+
+                ActiveArmadaSkiffs.Add((skiffShip, isStarboard));
+            }
+        }
+
+        private static void TickArmadaRaiderSkiffsServer(float dt)
+        {
+            if (ActiveArmadaSkiffs.Count == 0)
+            {
+                return;
+            }
+
+            if (!DrakkarShipEngine.TryGetShipTransform(1, out Vector3 shipPos, out Vector3 shipFwd))
+            {
+                return;
+            }
+
+            Vector3 fwdFlat = new Vector3(shipFwd.x, 0f, shipFwd.z);
+            if (fwdFlat.sqrMagnitude < 0.001f)
+            {
+                fwdFlat = Vector3.forward;
+            }
+            else
+            {
+                fwdFlat.Normalize();
+            }
+
+            Vector3 rightFlat = new Vector3(fwdFlat.z, 0f, -fwdFlat.x);
+
+            for (int i = ActiveArmadaSkiffs.Count - 1; i >= 0; i--)
+            {
+                Ship skiff = ActiveArmadaSkiffs[i].Skiff;
+                bool isStarboard = ActiveArmadaSkiffs[i].IsStarboard;
+                if (skiff == null)
+                {
+                    ActiveArmadaSkiffs.RemoveAt(i);
+                    continue;
+                }
+
+                float sideSign = isStarboard ? 1f : -1f;
+                Vector3 targetPos = shipPos + (rightFlat * (sideSign * ArmadaSkiffAbeamDistanceMeters)) + (fwdFlat * 2.5f);
+                targetPos.y = FloodConstants.SeaLevelY;
+
+                Vector3 toTarget = targetPos - skiff.transform.position;
+                toTarget.y = 0f;
+                float dist = toTarget.magnitude;
+
+                if (dist > 3.5f)
+                {
+                    Vector3 skiffFwd = skiff.transform.forward;
+                    skiffFwd.y = 0f;
+                    if (skiffFwd.sqrMagnitude > 0.001f)
+                    {
+                        float signedDeg = Vector3.SignedAngle(skiffFwd.normalized, toTarget.normalized, Vector3.up);
+                        float steer = Mathf.Clamp(signedDeg / 35f, -1f, 1f);
+                        skiff.m_rudder = steer;
+                        skiff.m_rudderValue = steer;
+                    }
+
+                    skiff.m_speed = dist > 18f ? Ship.Speed.Full : Ship.Speed.Half;
+                    if (skiff.m_body != null && !skiff.m_body.isKinematic)
+                    {
+                        float thrust = dist > 22f ? 14f : 7.5f;
+                        skiff.m_body.AddForce(toTarget.normalized * thrust, ForceMode.Acceleration);
+                    }
+                }
+                else
+                {
+                    skiff.m_speed = Ship.Speed.Slow;
+                    skiff.m_rudder = 0f;
+                    skiff.m_rudderValue = 0f;
+                }
+            }
+        }
+
+        private static void TickArmadaAshenEmbersServer(float dt)
+        {
+            _armadaAshenEmberTimer -= dt;
+            if (_armadaAshenEmberTimer > 0f)
+            {
+                return;
+            }
+
+            _armadaAshenEmberTimer = ArmadaAshenEmberIntervalSec;
+
+            Ship flagship = DrakkarShipEngine.TryGetLiveTeamShip(1);
+            if (flagship == null)
+            {
+                return;
+            }
+
+            FloodShipClass hullKind = DrakkarShipEngine.RedShipState != null
+                ? DrakkarShipEngine.RedShipState.ShipClass
+                : _configuredShipClass;
+            RagnarokArmadaDirector.ClampArmadaDeckSpawnLocalOffset(
+                hullKind,
+                UnityEngine.Random.Range(-1.8f, 1.8f),
+                UnityEngine.Random.Range(-4.0f, 4.0f),
+                out float lx,
+                out float ly,
+                out float lz);
+
+            Vector3 burstPos = flagship.transform.TransformPoint(new Vector3(lx, ly + 0.35f, lz));
+
+            if (!GUIManager.IsHeadless())
+            {
+                FloodSpatialAudioVfx.SpawnLocalEffect("vfx_fire_addfuel", burstPos + new Vector3(0f, 2.2f, 0f), Quaternion.identity, 3.0f);
+                FloodSpatialAudioVfx.SpawnLocalEffect("vfx_siege_explosion", burstPos, Quaternion.identity, 3.2f);
+                FloodSpatialAudioVfx.SpawnLocalEffect("sfx_fireball_hit", burstPos, Quaternion.identity, 3.0f);
+            }
+
+            // Light scorching cinder hit on the flagship hull (encourages [P] repair during Wave 3!)
+            DrakkarShipEngine.ApplyShipHitServer(1, burstPos, 18f, string.Empty, out _, out _);
         }
 
         private static void SpawnArmadaFlotsamCratesServer(Vector3 shipPos, Vector3 shipFwd, Vector3 shipRight, int count)
@@ -3616,6 +3827,8 @@ namespace ValheimFlood.Match
                         ActiveArmadaPropZdos.Add(zdo.m_uid);
                     }
                 }
+
+                FloodNavalTwistsController.RegisterExternalFlotsamCrateServer(go, nv, interactable, interactable.CrateId);
             }
         }
 
@@ -3661,6 +3874,7 @@ namespace ValheimFlood.Match
             LeviathanBarnacleMarker marker = markerHost.GetComponent<LeviathanBarnacleMarker>()
                 ?? markerHost.AddComponent<LeviathanBarnacleMarker>();
             marker.GoldBonus = 150;
+            FloodNavalTwistsController.RegisterExternalLeviathanServer(lev, mineRock, nv);
         }
 
         private static void TagArmadaZdo(ZNetView nv, bool isEnemy)
@@ -3759,6 +3973,50 @@ namespace ValheimFlood.Match
                 }
 
                 Vector3 pos = zdo.GetPosition();
+                ZNetView inst = netScene != null ? netScene.FindInstance(zdo) : null;
+
+                // Rescue any non-swimming deck boarder that falls below Y < 28.5m in open ocean
+                // via a boarding-grapple splash directly onto the flagship rail (prevents seafloor stalls!).
+                if (pos.y < ArmadaBoarderRescueMinY && inst != null && IsNonSwimmingArmadaBoarder(inst.gameObject.name))
+                {
+                    Ship flagship = DrakkarShipEngine.TryGetLiveTeamShip(1);
+                    FloodShipClass hullKind = DrakkarShipEngine.RedShipState != null
+                        ? DrakkarShipEngine.RedShipState.ShipClass
+                        : _configuredShipClass;
+                    float side = ((i & 1) == 0) ? 1.5f : -1.5f;
+                    RagnarokArmadaDirector.ClampArmadaDeckSpawnLocalOffset(
+                        hullKind,
+                        side,
+                        UnityEngine.Random.Range(-2.5f, 2.5f),
+                        out float rx,
+                        out float ry,
+                        out float rz);
+                    Vector3 railPos = flagship != null
+                        ? flagship.transform.TransformPoint(new Vector3(rx, ry + 0.35f, rz))
+                        : new Vector3(shipPos.x + side, FloodConstants.SeaLevelY + ry, shipPos.z);
+
+                    if (zdo.IsOwner())
+                    {
+                        zdo.SetPosition(railPos);
+                    }
+
+                    inst.transform.position = railPos;
+                    if (!GUIManager.IsHeadless())
+                    {
+                        FloodSpatialAudioVfx.SpawnLocalEffect("vfx_water_splash", railPos, Quaternion.identity, 2.5f);
+                        FloodSpatialAudioVfx.SpawnLocalEffect("sfx_water_splash", railPos, Quaternion.identity, 2.5f);
+                    }
+
+                    BaseAI rescueAi = inst.GetComponent<BaseAI>();
+                    if (rescueAi != null)
+                    {
+                        rescueAi.SetAlerted(true);
+                        rescueAi.SetHuntPlayer(true);
+                    }
+
+                    continue;
+                }
+
                 Vector3 delta = pos - shipPos;
                 delta.y = 0f;
                 if (delta.sqrMagnitude > maxDistSq)
@@ -3774,7 +4032,6 @@ namespace ValheimFlood.Match
                         zdo.SetPosition(nudged);
                     }
 
-                    ZNetView inst = netScene != null ? netScene.FindInstance(zdo) : null;
                     if (inst != null)
                     {
                         inst.transform.position = nudged;
@@ -3787,6 +4044,18 @@ namespace ValheimFlood.Match
                     }
                 }
             }
+        }
+
+        private static bool IsNonSwimmingArmadaBoarder(string objName)
+        {
+            if (string.IsNullOrEmpty(objName))
+            {
+                return false;
+            }
+
+            return objName.IndexOf("Draugr", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   objName.IndexOf("Skeleton", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   objName.IndexOf("Charred", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static (bool Found, Vector3 Pos, Character Target) ResolvePriorityArmadaTargetServer(Vector3 originPos, float maxRangeMeters)
@@ -4041,6 +4310,7 @@ namespace ValheimFlood.Match
             }
 
             ActiveArmadaPropZdos.Clear();
+            ActiveArmadaSkiffs.Clear();
         }
 
         private static void CleanupArmadaEntitiesServer()
@@ -4712,6 +4982,10 @@ namespace ValheimFlood.Match
 
         private static void TickActiveTeamTurretsServer(float dt)
         {
+            ZDOMan zdoman = ZDOMan.instance;
+            ZNetScene netScene = ZNetScene.instance;
+
+            // 1. Hammer-placed piece_turret instances: resolve LIVE world transform coordinates (moving ships!).
             for (int i = ActiveTeamTurrets.Count - 1; i >= 0; i--)
             {
                 TrackedTurret turret = ActiveTeamTurrets[i];
@@ -4721,25 +4995,194 @@ namespace ValheimFlood.Match
                     continue;
                 }
 
+                Vector3 livePos = turret.WorldPos;
+                if (zdoman != null && !turret.ZdoId.IsNone())
+                {
+                    ZDO zdo = zdoman.GetZDO(turret.ZdoId);
+                    if (zdo != null && zdo.IsValid())
+                    {
+                        ZNetView inst = netScene != null ? netScene.FindInstance(zdo) : null;
+                        livePos = inst != null ? inst.transform.position : zdo.GetPosition();
+                        turret.WorldPos = livePos;
+                    }
+                }
+
                 turret.FireTimer -= dt;
                 if (turret.FireTimer > 0f)
                 {
                     continue;
                 }
 
-                turret.FireTimer = TeamTurretFireIntervalSec;
-                RaftTargetCandidate target = RaftTargetSelector.SelectBestTarget(
-                    Graph,
-                    turret.TeamId,
-                    turret.WorldPos.x,
-                    turret.WorldPos.z);
-
-                if (target != null)
+                if (FireTurretOrBallistaAtBestTargetServer(turret.TeamId, livePos, isShipwrightBallista: false))
                 {
-                    string teamPeer = FindPrimaryPeerForTeam(turret.TeamId);
-                    HandleRaftPieceDamagedServer(teamPeer, target.PieceId, TeamTurretVolleyDamage);
+                    turret.FireTimer = TeamTurretFireIntervalSec;
+                }
+                else
+                {
+                    turret.FireTimer = 0.5f;
                 }
             }
+
+            // 2. Shipwright mounted "turret" deck ballistas: resolve LIVE world transform coordinates on moving ships!
+            DrakkarShipEngine.CopyMountedShipwrightTurretsServer(ShipwrightTurretScratch);
+            for (int i = 0; i < ShipwrightTurretScratch.Count; i++)
+            {
+                var mount = ShipwrightTurretScratch[i];
+                if (mount.ParentShip == null)
+                {
+                    continue;
+                }
+
+                int teamId = mount.TeamId;
+                float cd = ShipwrightTurretCooldownsByTeam.TryGetValue(teamId, out float rem) ? rem - dt : 0f;
+                if (cd > 0f)
+                {
+                    ShipwrightTurretCooldownsByTeam[teamId] = cd;
+                    continue;
+                }
+
+                Vector3 livePos = mount.RootObject != null
+                    ? mount.RootObject.transform.position
+                    : mount.ParentShip.transform.TransformPoint(mount.LocalPos);
+
+                if (FireTurretOrBallistaAtBestTargetServer(teamId, livePos, isShipwrightBallista: true))
+                {
+                    ShipwrightTurretCooldownsByTeam[teamId] = TeamTurretFireIntervalSec;
+                }
+                else
+                {
+                    ShipwrightTurretCooldownsByTeam[teamId] = 0.5f;
+                }
+            }
+        }
+
+        private static bool FireTurretOrBallistaAtBestTargetServer(
+            int teamId,
+            Vector3 liveTurretPos,
+            bool isShipwrightBallista)
+        {
+            const float maxRange = 78.0f;
+            float maxRangeSq = maxRange * maxRange;
+            string teamPeer = FindPrimaryPeerForTeam(teamId);
+            Vector3 muzzlePos = liveTurretPos + new Vector3(0f, 0.95f, 0f);
+
+            // Priority 1: Live RagnarokArmada / PvE enemies
+            if (CurrentMode == FloodGameMode.RagnarokArmada || ActiveArmadaEnemyZdos.Count > 0)
+            {
+                (bool foundMonster, Vector3 monsterPos, Character monster) =
+                    ResolvePriorityArmadaTargetServer(liveTurretPos, maxRange);
+                if (foundMonster && monster != null && !monster.IsDead())
+                {
+                    var hit = new HitData();
+                    hit.m_damage.m_pierce = TeamTurretVolleyDamage;
+                    hit.m_point = monsterPos;
+                    hit.m_dir = (monsterPos - muzzlePos).normalized;
+                    hit.m_toolTier = 2;
+                    monster.Damage(hit);
+
+                    EmitBallistaFireFeedback(teamId, muzzlePos, monsterPos, isShipwrightBallista);
+                    return true;
+                }
+            }
+
+            // Priority 2: Rival raft pieces within range
+            RaftTargetCandidate raftTarget = RaftTargetSelector.SelectBestTarget(
+                Graph,
+                teamId,
+                liveTurretPos.x,
+                liveTurretPos.z);
+            if (raftTarget != null)
+            {
+                Vector3 targetPos = new Vector3(raftTarget.PosX, raftTarget.PosY + 0.45f, raftTarget.PosZ);
+                if ((targetPos - liveTurretPos).sqrMagnitude <= maxRangeSq)
+                {
+                    HandleRaftPieceDamagedServer(teamPeer, raftTarget.PieceId, TeamTurretVolleyDamage);
+                    EmitBallistaFireFeedback(teamId, muzzlePos, targetPos, isShipwrightBallista);
+                    return true;
+                }
+            }
+
+            // Priority 3: Rival Shipwright hulls (Drakkar / Longship / Karve / sailing Raft)
+            int bestRivalTeam = 0;
+            Vector3 bestShipPos = Vector3.zero;
+            float bestShipDistSq = maxRangeSq;
+            for (int otherTeam = 1; otherTeam <= 4; otherTeam++)
+            {
+                if (otherTeam == teamId)
+                {
+                    continue;
+                }
+
+                ShipZoneState st = DrakkarShipEngine.GetTeamShipState(otherTeam);
+                if (st != null && st.IsSunk)
+                {
+                    continue;
+                }
+
+                if (DrakkarShipEngine.TryGetShipTransform(otherTeam, out Vector3 otherPos, out _))
+                {
+                    float dSq = (otherPos - liveTurretPos).sqrMagnitude;
+                    if (dSq <= bestShipDistSq)
+                    {
+                        bestShipDistSq = dSq;
+                        bestRivalTeam = otherTeam;
+                        bestShipPos = otherPos + new Vector3(0f, 1.35f, 0f);
+                    }
+                }
+            }
+
+            if (bestRivalTeam > 0)
+            {
+                DrakkarShipEngine.ApplyShipHitServer(
+                    bestRivalTeam,
+                    bestShipPos,
+                    TeamTurretVolleyDamage,
+                    teamPeer,
+                    out _,
+                    out _);
+                EmitBallistaFireFeedback(teamId, muzzlePos, bestShipPos, isShipwrightBallista);
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void EmitBallistaFireFeedback(
+            int teamId,
+            Vector3 muzzlePos,
+            Vector3 targetPos,
+            bool isShipwrightBallista)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            if (isShipwrightBallista)
+            {
+                DrakkarShipEngine.NotifyTeamDeckBallistaFired(teamId, targetPos, TeamTurretFireIntervalSec);
+            }
+            else
+            {
+                FloodSpatialAudioVfx.PlayBallistaBoltLaunch(muzzlePos, targetPos, ZNetScene.instance);
+            }
+        }
+
+        private static void HandleManualBallistaFire(Ship ship, Vector3 muzzlePos, Vector3 targetPos)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || CurrentPhase != FloodPhase.Fight)
+            {
+                return;
+            }
+
+            int teamId = LocalTeamId > 0 ? LocalTeamId : 1;
+            if (ship != null && DrakkarShipEngine.TryGetShipTeamForInstance(ship, out int shipTeam))
+            {
+                teamId = shipTeam;
+            }
+
+            FireTurretOrBallistaAtBestTargetServer(teamId, muzzlePos, isShipwrightBallista: false);
+            ShipwrightTurretCooldownsByTeam[teamId] = TeamTurretFireIntervalSec;
         }
 
         private static void RemoveTrackedTurret(int pieceId)
@@ -5919,13 +6362,33 @@ namespace ValheimFlood.Match
                     return;
                 }
 
+                // Enforce being aboard or within 4.0m of own team's ship/raft (no swimming 50m away!).
+                if (!TryResolveOwnShipForPlankRepair(local, out Ship repairShip))
+                {
+                    FloodHudOverlay.ShowToast("Board or swim within 4m of your ship to repair!", 2.4f);
+                    return;
+                }
+
                 _isChannelingPlankRepair = true;
                 _wasCrouchingForPlankRepair = true;
                 _plankRepairElapsed = 0f;
                 _plankRepairAudioAccum = 0f;
-                _plankRepairStartPos = local.transform.position;
+                _plankRepairShip = repairShip;
+                if (repairShip != null)
+                {
+                    // Store start position in ship-local space so standing still on a moving ship NEVER aborts [P] repair!
+                    _plankRepairUseShipLocal = true;
+                    _plankRepairStartPos = repairShip.transform.InverseTransformPoint(local.transform.position);
+                }
+                else
+                {
+                    _plankRepairUseShipLocal = false;
+                    _plankRepairStartPos = local.transform.position;
+                }
+
                 _plankRepairStartHp = local.GetHealth();
                 PlankRepairChannelProgress = 0.01f;
+                TryTemporarilyEquipHammerForRepair(local);
                 local.SetCrouch(true);
                 local.m_zanim?.SetTrigger("swing_hammer");
                 FloodSpatialAudioVfx.PlayPlankRepairTick(local.transform.position, completed: false);
@@ -5961,6 +6424,142 @@ namespace ValheimFlood.Match
             FloodHudOverlay.ShowToast("Basalt Bomb deployed! 8s floating stepping stone!", 2.5f);
         }
 
+        private static bool TryResolveOwnShipForPlankRepair(Player local, out Ship repairShip)
+        {
+            repairShip = null;
+            if (local == null)
+            {
+                return false;
+            }
+
+            int ownTeam = CurrentMode == FloodGameMode.RagnarokArmada
+                ? 1
+                : (LocalTeamId > 0 ? LocalTeamId : 1);
+
+            Ship standingShip = local.GetStandingOnShip();
+            if (standingShip != null)
+            {
+                if (!DrakkarShipEngine.TryGetShipTeamForInstance(standingShip, out int standingTeam) ||
+                    standingTeam == ownTeam ||
+                    CurrentMode == FloodGameMode.RagnarokArmada)
+                {
+                    repairShip = standingShip;
+                    return true;
+                }
+            }
+
+            Ship ownShip = DrakkarShipEngine.TryGetLiveTeamShip(ownTeam);
+            if (ownShip == null)
+            {
+                return false;
+            }
+
+            Vector3 p = local.transform.position;
+            float bestDistSq = float.MaxValue;
+            Collider[] cols = ownShip.GetComponentsInChildren<Collider>(false);
+            if (cols != null && cols.Length > 0)
+            {
+                for (int i = 0; i < cols.Length; i++)
+                {
+                    Collider col = cols[i];
+                    if (col == null || !col.enabled || col.isTrigger)
+                    {
+                        continue;
+                    }
+
+                    Vector3 closest = col.ClosestPoint(p);
+                    float dSq = (closest - p).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                    }
+                }
+            }
+
+            if (bestDistSq == float.MaxValue)
+            {
+                // Fallback horizontal check around ship deck footprint
+                Vector3 localPt = ownShip.transform.InverseTransformPoint(p);
+                float dx = Mathf.Max(0f, Mathf.Abs(localPt.x) - 2.4f);
+                float dz = Mathf.Max(0f, Mathf.Abs(localPt.z) - 5.5f);
+                float dy = Mathf.Max(0f, Mathf.Abs(localPt.y - 1.5f) - 2.0f);
+                bestDistSq = (dx * dx) + (dy * dy) + (dz * dz);
+            }
+
+            if (bestDistSq <= PlankRepairMaxShipDistanceMeters * PlankRepairMaxShipDistanceMeters)
+            {
+                repairShip = ownShip;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static void TryTemporarilyEquipHammerForRepair(Player local)
+        {
+            _plankRepairPrevRightItem = null;
+            _plankRepairTempHammer = null;
+            if (local == null || local.GetInventory() == null)
+            {
+                return;
+            }
+
+            ItemDrop.ItemData currentRight = local.m_rightItem;
+            if (currentRight != null &&
+                currentRight.m_dropPrefab != null &&
+                string.Equals(currentRight.m_dropPrefab.name, "Hammer", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            ItemDrop.ItemData hammer = local.GetInventory().GetItem("$item_hammer");
+            if (hammer == null)
+            {
+                List<ItemDrop.ItemData> allItems = local.GetInventory().GetAllItems();
+                if (allItems != null)
+                {
+                    for (int i = 0; i < allItems.Count; i++)
+                    {
+                        ItemDrop.ItemData candidate = allItems[i];
+                        if (candidate != null &&
+                            candidate.m_dropPrefab != null &&
+                            string.Equals(candidate.m_dropPrefab.name, "Hammer", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hammer = candidate;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (hammer != null)
+            {
+                _plankRepairPrevRightItem = currentRight;
+                _plankRepairTempHammer = hammer;
+                local.EquipItem(hammer, triggerEquipEffects: false);
+            }
+        }
+
+        private static void RestorePreRepairWeaponIfNeeded(Player local)
+        {
+            if (local != null && !local.IsDead() && _plankRepairTempHammer != null)
+            {
+                if (_plankRepairPrevRightItem != null &&
+                    local.GetInventory() != null &&
+                    local.GetInventory().GetAllItems().Contains(_plankRepairPrevRightItem))
+                {
+                    local.EquipItem(_plankRepairPrevRightItem, triggerEquipEffects: false);
+                }
+                else
+                {
+                    local.UnequipItem(_plankRepairTempHammer, triggerEquipEffects: false);
+                }
+            }
+
+            _plankRepairPrevRightItem = null;
+            _plankRepairTempHammer = null;
+        }
+
         private static void TickLocalPlankRepairChannel(Player local, float dt)
         {
             FloodBalanceData balance = FloodBalanceConfig.Current ?? new FloodBalanceData();
@@ -5972,9 +6571,20 @@ namespace ValheimFlood.Match
                 return;
             }
 
-            float movedSq = (local.transform.position - _plankRepairStartPos).sqrMagnitude;
-            if (movedSq > PlankRepairInterruptMoveMeters * PlankRepairInterruptMoveMeters ||
-                local.GetHealth() < _plankRepairStartHp - 0.5f)
+            Vector3 currentPos = (_plankRepairUseShipLocal && _plankRepairShip != null)
+                ? _plankRepairShip.transform.InverseTransformPoint(local.transform.position)
+                : local.transform.position;
+
+            bool withinMoveLimit = FloodShipwrightMath.IsLocalRepairWithinMoveLimit(
+                _plankRepairStartPos.x,
+                _plankRepairStartPos.y,
+                _plankRepairStartPos.z,
+                currentPos.x,
+                currentPos.y,
+                currentPos.z,
+                PlankRepairInterruptMoveMeters);
+
+            if (!withinMoveLimit || local.GetHealth() < _plankRepairStartHp - 0.5f)
             {
                 CancelLocalPlankRepair(applyPenalty: true);
                 FloodHudOverlay.ShowToast("Deck Plank Repair interrupted! (3s penalty)", 2.2f);
@@ -6008,13 +6618,25 @@ namespace ValheimFlood.Match
 
         private static void CancelLocalPlankRepair(bool applyPenalty)
         {
-            if (_wasCrouchingForPlankRepair && !GUIManager.IsHeadless() && Player.m_localPlayer != null)
+            if (!GUIManager.IsHeadless() && Player.m_localPlayer != null)
             {
-                Player.m_localPlayer.SetCrouch(false);
+                if (_wasCrouchingForPlankRepair)
+                {
+                    Player.m_localPlayer.SetCrouch(false);
+                }
+
+                RestorePreRepairWeaponIfNeeded(Player.m_localPlayer);
+            }
+            else
+            {
+                _plankRepairPrevRightItem = null;
+                _plankRepairTempHammer = null;
             }
 
             _wasCrouchingForPlankRepair = false;
             _isChannelingPlankRepair = false;
+            _plankRepairShip = null;
+            _plankRepairUseShipLocal = false;
             _plankRepairElapsed = 0f;
             _plankRepairAudioAccum = 0f;
             PlankRepairChannelProgress = 0f;

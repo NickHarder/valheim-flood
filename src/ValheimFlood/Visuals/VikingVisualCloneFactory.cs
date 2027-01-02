@@ -34,6 +34,8 @@ namespace ValheimFlood.Visuals
         private static readonly int HashEat = Animator.StringToHash("eat");
         private static readonly int HashEmoteRoar = Animator.StringToHash("emote_roar");
         private static readonly int HashEmoteCheer = Animator.StringToHash("emote_cheer");
+        private static readonly int HashAttachBoat = Animator.StringToHash("attach_boat");
+        private static readonly int HashAttachChair = Animator.StringToHash("attach_chair");
 
         private static readonly Dictionary<int, int> KnownWeaponHashStances = BuildKnownWeaponHashStances();
 
@@ -150,6 +152,10 @@ namespace ValheimFlood.Visuals
 
             private bool _hasPose;
             private Vector3 _smoothedPos;
+            private bool _hasShipLocalPose;
+            private Vector3 _smoothedShipLocalPos;
+            private Vector3 _prevShipLocalPos;
+            private Transform _attachedShipTransform;
             private float _smoothedYaw;
             private float _animPhase;
             private float _actionCooldown;
@@ -201,6 +207,39 @@ namespace ValheimFlood.Visuals
                 bool waveRoar,
                 float dt)
             {
+                ApplyPose(
+                    pos,
+                    yawDeg,
+                    speed,
+                    inWater,
+                    swimming,
+                    firing,
+                    repairing,
+                    throwingBomb,
+                    grappling,
+                    staggered,
+                    waveRoar,
+                    dt,
+                    shipTransform: null,
+                    isHelmsman: false);
+            }
+
+            public void ApplyPose(
+                Vector3 pos,
+                float yawDeg,
+                float speed,
+                bool inWater,
+                bool swimming,
+                bool firing,
+                bool repairing,
+                bool throwingBomb,
+                bool grappling,
+                bool staggered,
+                bool waveRoar,
+                float dt,
+                Transform shipTransform,
+                bool isHelmsman)
+            {
                 if (Root == null || GUIManager.IsHeadless())
                 {
                     return;
@@ -215,20 +254,75 @@ namespace ValheimFlood.Visuals
                     return;
                 }
 
-                if (!_hasPose || (pos - _smoothedPos).sqrMagnitude > 225f)
+                float prevYaw = _smoothedYaw;
+                float projectedForwardSpeed = 0f;
+                float projectedSidewaySpeed = 0f;
+                bool ridingShipDeck = shipTransform != null && !inWater && !swimming && !grappling;
+
+                if (ridingShipDeck)
                 {
-                    _smoothedPos = pos;
-                    _smoothedYaw = yawDeg;
-                    _hasPose = true;
+                    Vector3 targetLocal = shipTransform.InverseTransformPoint(pos);
+                    if (!_hasShipLocalPose ||
+                        _attachedShipTransform != shipTransform ||
+                        (targetLocal - _smoothedShipLocalPos).sqrMagnitude > 100f)
+                    {
+                        _attachedShipTransform = shipTransform;
+                        _smoothedShipLocalPos = targetLocal;
+                        _prevShipLocalPos = targetLocal;
+                        _smoothedYaw = yawDeg;
+                        _hasShipLocalPose = true;
+                        _hasPose = true;
+                    }
+                    else
+                    {
+                        _prevShipLocalPos = _smoothedShipLocalPos;
+                        float localLerp = Mathf.Clamp01(safeDt * 14f);
+                        _smoothedShipLocalPos = Vector3.Lerp(_smoothedShipLocalPos, targetLocal, localLerp);
+                        _smoothedYaw = Mathf.LerpAngle(_smoothedYaw, yawDeg, Mathf.Clamp01(safeDt * 12f));
+                    }
+
+                    _smoothedPos = shipTransform.TransformPoint(_smoothedShipLocalPos);
+
+                    Vector3 localDisp = _smoothedShipLocalPos - _prevShipLocalPos;
+                    localDisp.y = 0f;
+                    Vector3 worldDeckVel = safeDt > 0.0001f
+                        ? shipTransform.TransformDirection(localDisp / safeDt)
+                        : Vector3.zero;
+                    worldDeckVel.y = 0f;
+
+                    Quaternion facingRot = Quaternion.Euler(0f, _smoothedYaw, 0f);
+                    Vector3 facingFwd = facingRot * Vector3.forward;
+                    Vector3 facingRight = facingRot * Vector3.right;
+                    projectedForwardSpeed = Vector3.Dot(worldDeckVel, facingFwd);
+                    projectedSidewaySpeed = Vector3.Dot(worldDeckVel, facingRight);
                 }
                 else
                 {
-                    float posLerp = Mathf.Clamp01(safeDt * 12f);
-                    _smoothedPos = Vector3.Lerp(_smoothedPos, pos, posLerp);
-                    _smoothedYaw = Mathf.LerpAngle(_smoothedYaw, yawDeg, Mathf.Clamp01(safeDt * 12f));
+                    _hasShipLocalPose = false;
+                    _attachedShipTransform = null;
+
+                    Vector3 prevWorld = _smoothedPos;
+                    if (!_hasPose || (pos - _smoothedPos).sqrMagnitude > 225f)
+                    {
+                        _smoothedPos = pos;
+                        _smoothedYaw = yawDeg;
+                        _hasPose = true;
+                        prevWorld = pos;
+                    }
+                    else
+                    {
+                        float posLerp = Mathf.Clamp01(safeDt * 12f);
+                        _smoothedPos = Vector3.Lerp(_smoothedPos, pos, posLerp);
+                        _smoothedYaw = Mathf.LerpAngle(_smoothedYaw, yawDeg, Mathf.Clamp01(safeDt * 12f));
+                    }
+
+                    Vector3 worldVel = safeDt > 0.0001f ? (_smoothedPos - prevWorld) / safeDt : Vector3.zero;
+                    worldVel.y = 0f;
+                    Quaternion facingRot = Quaternion.Euler(0f, _smoothedYaw, 0f);
+                    projectedForwardSpeed = Vector3.Dot(worldVel, facingRot * Vector3.forward);
+                    projectedSidewaySpeed = Vector3.Dot(worldVel, facingRot * Vector3.right);
                 }
 
-                float prevYaw = _smoothedYaw;
                 float yawDeltaRad = Mathf.DeltaAngle(prevYaw, yawDeg) * Mathf.Deg2Rad;
                 float turnSpeed = safeDt > 0.0001f ? Mathf.Clamp(yawDeltaRad / safeDt, -4f, 4f) : 0f;
 
@@ -255,23 +349,58 @@ namespace ValheimFlood.Visuals
                     }
 
                     HashSet<int> valid = EnsureAnimatorParams(this);
-                    float safeSpeed = float.IsNaN(speed) || float.IsInfinity(speed)
+                    float safeServerSpeed = float.IsNaN(speed) || float.IsInfinity(speed)
                         ? 0f
                         : Mathf.Clamp(speed, -8f, 8f);
 
+                    bool seatHelmsman = isHelmsman && ridingShipDeck && safeServerSpeed < 0.25f && !repairing;
+
+                    float finalForwardSpeed;
+                    float finalSidewaySpeed;
+                    if (seatHelmsman || safeServerSpeed < 0.10f)
+                    {
+                        finalForwardSpeed = 0f;
+                        finalSidewaySpeed = 0f;
+                    }
+                    else if (ridingShipDeck)
+                    {
+                        finalForwardSpeed = Mathf.Clamp(projectedForwardSpeed, -6f, 6f);
+                        finalSidewaySpeed = Mathf.Clamp(projectedSidewaySpeed, -5f, 5f);
+                        if (Mathf.Abs(finalForwardSpeed) < 0.08f && Mathf.Abs(finalSidewaySpeed) < 0.08f)
+                        {
+                            finalForwardSpeed = safeServerSpeed;
+                        }
+                    }
+                    else
+                    {
+                        finalForwardSpeed = Mathf.Abs(projectedForwardSpeed) > 0.12f
+                            ? Mathf.Clamp(projectedForwardSpeed, -6f, 6f)
+                            : safeServerSpeed;
+                        finalSidewaySpeed = Mathf.Clamp(projectedSidewaySpeed, -5f, 5f);
+                    }
+
                     if (valid.Contains(HashForwardSpeed))
                     {
-                        Animator.SetFloat(HashForwardSpeed, safeSpeed);
+                        Animator.SetFloat(HashForwardSpeed, finalForwardSpeed);
                     }
 
                     if (valid.Contains(HashSidewaySpeed))
                     {
-                        Animator.SetFloat(HashSidewaySpeed, 0f);
+                        Animator.SetFloat(HashSidewaySpeed, finalSidewaySpeed);
                     }
 
                     if (valid.Contains(HashTurnSpeed))
                     {
-                        Animator.SetFloat(HashTurnSpeed, turnSpeed);
+                        Animator.SetFloat(HashTurnSpeed, seatHelmsman ? 0f : turnSpeed);
+                    }
+
+                    if (valid.Contains(HashAttachBoat))
+                    {
+                        Animator.SetBool(HashAttachBoat, seatHelmsman);
+                    }
+                    else if (valid.Contains(HashAttachChair))
+                    {
+                        Animator.SetBool(HashAttachChair, seatHelmsman);
                     }
 
                     if (valid.Contains(HashOnGround))
@@ -291,7 +420,7 @@ namespace ValheimFlood.Visuals
 
                     if (valid.Contains(HashCrouching))
                     {
-                        Animator.SetBool(HashCrouching, repairing && !swimming && !grappling);
+                        Animator.SetBool(HashCrouching, repairing && !swimming && !grappling && !seatHelmsman);
                     }
 
                     int activeStance = repairing ? 1 : _weaponStance;

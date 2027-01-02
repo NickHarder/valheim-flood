@@ -3,6 +3,9 @@ using System.Collections;
 using System.Collections.Generic;
 using Jotunn.Managers;
 using UnityEngine;
+using UnityEngine.Rendering;
+using ValheimFlood.Combat;
+using ValheimFlood.Core;
 
 namespace ValheimFlood.Audio
 {
@@ -68,6 +71,9 @@ namespace ValheimFlood.Audio
         private const float SinkSternUpPlungeDeg = 55.0f;
         private const float SinkMidSplashSec = 0.6f;
         private const float SinkDropAccel = 4.8f;
+        private const float ShipCapsizeDurationSec = 1.6f;
+        private const float ShipCapsizeHeelDeg = 36.0f;
+        private const float ShipCapsizePlungePitchDeg = 42.0f;
         private const float LocalDunkStaggerCadenceSec = 1.4f;
         private const float SinkDunkDetectRadiusMeters = 8.5f;
         private const int FireworksBurstCount = 5;
@@ -110,6 +116,13 @@ namespace ValheimFlood.Audio
             "fx_firework_explosion"
         };
 
+        private static readonly string[] BallistaTwangSfxCandidates =
+        {
+            "sfx_crossbow_fire",
+            "sfx_bow_fire",
+            "sfx_arbalest_fire"
+        };
+
         private static readonly Dictionary<string, GameObject> PrefabCache =
             new Dictionary<string, GameObject>(StringComparer.Ordinal);
 
@@ -120,6 +133,8 @@ namespace ValheimFlood.Audio
         private static AudioSource _risingWaterLoopSource;
         private static FloodDunkCameraRollEffect _cameraRollEffect;
         private static float _lastLocalStaggerTime = -999f;
+        private static Mesh _ballistaBoltMesh;
+        private static Material _ballistaBoltMaterial;
 
         public static bool IsRisingWaterLoopActive =>
             _risingWaterLoopSource != null && _risingWaterLoopSource.isPlaying;
@@ -511,6 +526,153 @@ namespace ValheimFlood.Audio
         }
 
         /// <summary>
+        /// Spawns a dramatic 1.6s zero-ZDO ship capsize (36-deg heel + 42-deg stern/bow plunge + splash/wood-break VFX/SFX)
+        /// before a sunk Ship (Raft / Karve / Longship / Drakkar) is destroyed so it sinks under the waves smoothly.
+        /// </summary>
+        public static void PlayShipCapsizeSinkAnimation(
+            MonoBehaviour coroutineHost,
+            FloodShipClass shipClass,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            bool useCustomBargeHull = false)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            SpawnLocalEffect("sfx_ship_impact", worldPos, Quaternion.identity, 4.5f);
+            SpawnLocalEffect("sfx_wood_destroyed", worldPos, Quaternion.identity, 4.5f);
+            SpawnLocalEffect("vfx_water_splash", worldPos, Quaternion.identity, 4.5f);
+            SpawnFirstExistingEffect(MastSnapVfxCandidates, worldPos + new Vector3(0f, 1.2f, 0f), Quaternion.identity, 4.0f);
+
+            if (coroutineHost == null)
+            {
+                return;
+            }
+
+            var sinkRoot = new GameObject("ValheimFlood_ShipCapsizeSink")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            sinkRoot.transform.SetPositionAndRotation(worldPos, worldRot);
+
+            bool hasVisual = false;
+            if (shipClass == FloodShipClass.Raft && useCustomBargeHull)
+            {
+                GameObject barge = FloodCustomModelBuilder.CreateVikingBargeHullInstance(
+                    sinkRoot.transform,
+                    FloodCustomModelBuilder.BargeHullLocalOffset,
+                    Quaternion.identity);
+                GameObject sail = FloodCustomModelBuilder.CreateVikingSquareSailInstance(
+                    sinkRoot.transform,
+                    FloodCustomModelBuilder.SquareSailLocalOffset,
+                    Quaternion.identity);
+                if (barge != null || sail != null)
+                {
+                    hasVisual = true;
+                }
+            }
+
+            if (!hasVisual)
+            {
+                string shipPrefabName = ResolveShipPrefabNameForClass(shipClass);
+                GameObject prefab = ResolvePrefab(shipPrefabName);
+                if (prefab != null)
+                {
+                    GameObject clone = InstantiateZeroZdoShipHullClone(prefab, worldPos, worldRot, sinkRoot.transform);
+                    if (clone != null)
+                    {
+                        clone.SetActive(true);
+                        hasVisual = true;
+                    }
+                }
+            }
+
+            if (!hasVisual)
+            {
+                UnityEngine.Object.Destroy(sinkRoot);
+                return;
+            }
+
+            ActiveSinkClusters.Add(sinkRoot);
+            float heelSign = (((Mathf.RoundToInt(worldPos.x) ^ Mathf.RoundToInt(worldPos.z)) & 1) == 0) ? 1f : -1f;
+            coroutineHost.StartCoroutine(ShipCapsizeSinkCoroutine(sinkRoot, worldPos, worldRot, heelSign));
+
+            Player local = Player.m_localPlayer;
+            if (local != null && !local.IsDead())
+            {
+                Vector3 delta = local.transform.position - worldPos;
+                delta.y = 0f;
+                if (delta.sqrMagnitude <= 14.0f * 14.0f)
+                {
+                    PlayDunkStaggerAndCameraRoll(local.transform.position, forceImmediate: true);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Emits a zero-ZDO deck ballista bowstring twang SFX and visible oak-and-iron bolt tracer
+        /// from <paramref name="muzzlePos"/> toward <paramref name="targetPos"/>.
+        /// </summary>
+        public static void PlayBallistaBoltLaunch(
+            Vector3 muzzlePos,
+            Vector3 targetPos,
+            MonoBehaviour coroutineHost = null)
+        {
+            if (GUIManager.IsHeadless())
+            {
+                return;
+            }
+
+            SpawnFirstExistingEffect(BallistaTwangSfxCandidates, muzzlePos, Quaternion.identity, 3.0f);
+
+            if (coroutineHost == null)
+            {
+                return;
+            }
+
+            Mesh boltMesh = GetOrBuildBallistaBoltMesh();
+            Material boltMat = GetOrBuildBallistaBoltMaterial();
+            if (boltMesh == null || boltMat == null)
+            {
+                return;
+            }
+
+            var boltGo = new GameObject("ValheimFlood_BallistaBoltTracer")
+            {
+                hideFlags = HideFlags.HideAndDontSave
+            };
+
+            Vector3 dir = targetPos - muzzlePos;
+            float dist = dir.magnitude;
+            if (dist < 0.25f)
+            {
+                dir = Vector3.forward;
+                dist = 10f;
+                targetPos = muzzlePos + (dir * dist);
+            }
+            else
+            {
+                dir /= dist;
+            }
+
+            boltGo.transform.SetPositionAndRotation(muzzlePos, Quaternion.LookRotation(dir, Vector3.up));
+
+            MeshFilter mf = boltGo.AddComponent<MeshFilter>();
+            mf.sharedMesh = boltMesh;
+
+            MeshRenderer mr = boltGo.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = boltMat;
+            mr.shadowCastingMode = ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+
+            ActiveSinkClusters.Add(boltGo);
+            float flightDuration = Mathf.Clamp(dist / 68f, 0.14f, 0.95f);
+            coroutineHost.StartCoroutine(BallistaBoltFlightCoroutine(boltGo, muzzlePos, targetPos, flightDuration));
+        }
+
+        /// <summary>
         /// Plays 5 staggered zero-ZDO firework explosions over 3.5s around <paramref name="center"/> for MatchOver celebration.
         /// </summary>
         public static void PlayMatchOverFireworks(MonoBehaviour coroutineHost, Vector3 center)
@@ -557,6 +719,18 @@ namespace ValheimFlood.Audio
             {
                 UnityEngine.Object.Destroy(_cameraRollEffect);
                 _cameraRollEffect = null;
+            }
+
+            if (_ballistaBoltMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaBoltMaterial);
+                _ballistaBoltMaterial = null;
+            }
+
+            if (_ballistaBoltMesh != null)
+            {
+                UnityEngine.Object.Destroy(_ballistaBoltMesh);
+                _ballistaBoltMesh = null;
             }
 
             _lastLocalStaggerTime = -999f;
@@ -794,6 +968,261 @@ namespace ValheimFlood.Audio
                 ActiveSinkClusters.Remove(clusterRoot);
                 UnityEngine.Object.Destroy(clusterRoot);
             }
+        }
+
+        private static string ResolveShipPrefabNameForClass(FloodShipClass shipClass)
+        {
+            switch (shipClass)
+            {
+                case FloodShipClass.Raft:
+                    return "Raft";
+                case FloodShipClass.Karve:
+                    return "Karve";
+                case FloodShipClass.Longship:
+                    return "VikingShip";
+                default:
+                    return "VikingShip_Ashlands";
+            }
+        }
+
+        private static GameObject InstantiateZeroZdoShipHullClone(
+            GameObject prefab,
+            Vector3 pos,
+            Quaternion rot,
+            Transform targetParent)
+        {
+            if (prefab == null)
+            {
+                return null;
+            }
+
+            GameObject holder = EnsureInactiveHolder();
+            GameObject clone = null;
+
+            bool prevForceDisable = ZNetView.m_forceDisableInit;
+            ZNetView.m_forceDisableInit = true;
+            try
+            {
+                clone = UnityEngine.Object.Instantiate(prefab, pos, rot, holder.transform);
+            }
+            finally
+            {
+                ZNetView.m_forceDisableInit = prevForceDisable;
+            }
+
+            if (clone == null)
+            {
+                return null;
+            }
+
+            clone.hideFlags = HideFlags.HideAndDontSave;
+
+            // Strip Ship gameplay, controls, physics, networking, and audio before activation.
+            DestroyComponentsInChildren<ShipControlls>(clone);
+            DestroyComponentsInChildren<Ship>(clone);
+            DestroyComponentsInChildren<Floating>(clone);
+            DestroyComponentsInChildren<ImpactEffect>(clone);
+            DestroyComponentsInChildren<Container>(clone);
+            DestroyComponentsInChildren<Switch>(clone);
+            DestroyComponentsInChildren<ZSFX>(clone);
+            DestroyComponentsInChildren<AudioSource>(clone);
+            StripNetworkPieceAndPhysicsComponents(clone);
+
+            Animator[] animators = clone.GetComponentsInChildren<Animator>(true);
+            for (int i = 0; i < animators.Length; i++)
+            {
+                if (animators[i] != null)
+                {
+                    animators[i].fireEvents = false;
+                }
+            }
+
+            clone.transform.SetParent(targetParent, true);
+            clone.transform.SetPositionAndRotation(pos, rot);
+            return clone;
+        }
+
+        private static IEnumerator ShipCapsizeSinkCoroutine(
+            GameObject sinkRoot,
+            Vector3 startPos,
+            Quaternion startRot,
+            float heelSign)
+        {
+            float elapsed = 0f;
+            bool midSplashEmitted = false;
+            bool lateCrackEmitted = false;
+
+            while (elapsed < ShipCapsizeDurationSec)
+            {
+                if (sinkRoot == null)
+                {
+                    yield break;
+                }
+
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / ShipCapsizeDurationSec);
+                float smoothT = Mathf.SmoothStep(0f, 1f, t);
+                float dropY = 6.2f * (t * t);
+
+                float heelDeg = heelSign * ShipCapsizeHeelDeg * smoothT;
+                float plungePitchDeg = ShipCapsizePlungePitchDeg * (t * t);
+
+                Vector3 pos = startPos;
+                pos.y = startPos.y - dropY;
+                sinkRoot.transform.position = pos;
+                sinkRoot.transform.rotation = startRot * Quaternion.Euler(plungePitchDeg, 0f, heelDeg);
+
+                if (!midSplashEmitted && elapsed >= ShipCapsizeDurationSec * 0.45f)
+                {
+                    midSplashEmitted = true;
+                    SpawnLocalEffect("vfx_water_splash", startPos, Quaternion.identity, 3.8f);
+                    SpawnFirstExistingEffect(MastSnapVfxCandidates, startPos + new Vector3(0f, 0.8f, 0f), Quaternion.identity, 3.2f);
+                }
+
+                if (!lateCrackEmitted && elapsed >= ShipCapsizeDurationSec * 0.78f)
+                {
+                    lateCrackEmitted = true;
+                    SpawnLocalEffect("sfx_wood_destroyed", startPos, Quaternion.identity, 3.5f);
+                    SpawnLocalEffect("vfx_water_splash", startPos, Quaternion.identity, 3.5f);
+                }
+
+                yield return null;
+            }
+
+            if (sinkRoot != null)
+            {
+                ActiveSinkClusters.Remove(sinkRoot);
+                UnityEngine.Object.Destroy(sinkRoot);
+            }
+        }
+
+        private static IEnumerator BallistaBoltFlightCoroutine(
+            GameObject boltGo,
+            Vector3 startPos,
+            Vector3 targetPos,
+            float durationSec)
+        {
+            float elapsed = 0f;
+            float arcLift = Mathf.Clamp(Vector3.Distance(startPos, targetPos) * 0.045f, 0.25f, 2.2f);
+            Vector3 prevPos = startPos;
+
+            while (elapsed < durationSec)
+            {
+                if (boltGo == null)
+                {
+                    yield break;
+                }
+
+                elapsed += Time.deltaTime;
+                float t = Mathf.Clamp01(elapsed / Mathf.Max(0.05f, durationSec));
+                Vector3 pos = Vector3.Lerp(startPos, targetPos, t);
+                pos.y += 4f * arcLift * t * (1f - t);
+
+                Vector3 vel = pos - prevPos;
+                if (vel.sqrMagnitude > 0.0001f)
+                {
+                    boltGo.transform.rotation = Quaternion.LookRotation(vel.normalized, Vector3.up);
+                }
+
+                boltGo.transform.position = pos;
+                prevPos = pos;
+                yield return null;
+            }
+
+            SpawnLocalEffect("vfx_HitSparks", targetPos, Quaternion.identity, 2.0f);
+            if (boltGo != null)
+            {
+                ActiveSinkClusters.Remove(boltGo);
+                UnityEngine.Object.Destroy(boltGo);
+            }
+        }
+
+        private static Mesh GetOrBuildBallistaBoltMesh()
+        {
+            if (_ballistaBoltMesh != null)
+            {
+                return _ballistaBoltMesh;
+            }
+
+            // Sleek procedural oak-and-iron ballista bolt (zero GameObject.CreatePrimitive):
+            // 4-sided tapered shaft + flared iron bolt head + fletching fin along +Z.
+            var verts = new Vector3[]
+            {
+                // Tip (+Z)
+                new Vector3(0f, 0f, 0.92f),
+                // Head shoulder ring
+                new Vector3(0.065f, 0f, 0.62f),
+                new Vector3(0f, 0.065f, 0.62f),
+                new Vector3(-0.065f, 0f, 0.62f),
+                new Vector3(0f, -0.065f, 0.62f),
+                // Tail shaft ring
+                new Vector3(0.032f, 0f, -0.68f),
+                new Vector3(0f, 0.032f, -0.68f),
+                new Vector3(-0.032f, 0f, -0.68f),
+                new Vector3(0f, -0.032f, -0.68f),
+                // Rear cap
+                new Vector3(0f, 0f, -0.78f)
+            };
+
+            var tris = new int[]
+            {
+                // Iron spearhead
+                0, 2, 1,  0, 3, 2,  0, 4, 3,  0, 1, 4,
+                // Shaft quads
+                1, 2, 6,  1, 6, 5,
+                2, 3, 7,  2, 7, 6,
+                3, 4, 8,  3, 8, 7,
+                4, 1, 5,  4, 5, 8,
+                // Rear cap
+                9, 5, 6,  9, 6, 7,  9, 7, 8,  9, 8, 5
+            };
+
+            var mesh = new Mesh
+            {
+                name = "ValheimFlood_BallistaBoltMesh",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            mesh.vertices = verts;
+            mesh.triangles = tris;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            _ballistaBoltMesh = mesh;
+            return _ballistaBoltMesh;
+        }
+
+        private static Material GetOrBuildBallistaBoltMaterial()
+        {
+            if (_ballistaBoltMaterial != null)
+            {
+                return _ballistaBoltMaterial;
+            }
+
+            Shader shader = Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Standard")
+                ?? Shader.Find("Sprites/Default");
+            if (shader == null)
+            {
+                return null;
+            }
+
+            var mat = new Material(shader)
+            {
+                name = "ValheimFlood_BallistaBoltMat",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            if (mat.HasProperty("_Color"))
+            {
+                mat.SetColor("_Color", new Color(1.0f, 0.80f, 0.34f, 1.0f));
+            }
+
+            if (mat.HasProperty("_EmissionColor"))
+            {
+                mat.SetColor("_EmissionColor", new Color(1.0f, 0.62f, 0.18f, 1.0f) * 1.4f);
+                mat.EnableKeyword("_EMISSION");
+            }
+
+            _ballistaBoltMaterial = mat;
+            return _ballistaBoltMaterial;
         }
 
         private static IEnumerator MatchOverFireworksCoroutine(Vector3 center)
