@@ -165,12 +165,33 @@ namespace ValheimFlood.Core
         }
 
         private static void EvaluateTeamCandidates(
-            List<RaftNode> teamNodes,
+            List<RaftNode> rawTeamNodes,
             float attackerX,
             float attackerZ,
             ref RaftTargetCandidate best)
         {
+            var teamNodes = new List<RaftNode>(rawTeamNodes.Count);
+            for (int i = 0; i < rawTeamNodes.Count; i++)
+            {
+                RaftNode node = rawTeamNodes[i];
+                if (node == null ||
+                    node.CurrentHp <= 0f ||
+                    float.IsNaN(node.PosX) || float.IsInfinity(node.PosX) ||
+                    float.IsNaN(node.PosY) || float.IsInfinity(node.PosY) ||
+                    float.IsNaN(node.PosZ) || float.IsInfinity(node.PosZ))
+                {
+                    continue;
+                }
+
+                teamNodes.Add(node);
+            }
+
             int n = teamNodes.Count;
+            if (n == 0)
+            {
+                return;
+            }
+
             var adj = BuildAdjacency(teamNodes);
             bool[] compVisited = new bool[n];
             var bfs = new List<int>(n);
@@ -331,10 +352,21 @@ namespace ValheimFlood.Core
                 baseScore *= 1.8f;
             }
 
-            float dx = node.PosX - attackerX;
-            float dz = node.PosZ - attackerZ;
-            float horizontalDist = (float)Math.Sqrt((dx * dx) + (dz * dz));
-            return baseScore / (1.0f + (horizontalDist * 0.015f));
+            float horizontalDist = 0f;
+            if (!float.IsNaN(attackerX) && !float.IsInfinity(attackerX) &&
+                !float.IsNaN(attackerZ) && !float.IsInfinity(attackerZ))
+            {
+                float dx = node.PosX - attackerX;
+                float dz = node.PosZ - attackerZ;
+                float dist = (float)Math.Sqrt((dx * dx) + (dz * dz));
+                if (!float.IsNaN(dist) && !float.IsInfinity(dist))
+                {
+                    horizontalDist = dist;
+                }
+            }
+
+            float finalScore = baseScore / (1.0f + (horizontalDist * 0.015f));
+            return (float.IsNaN(finalScore) || float.IsInfinity(finalScore)) ? 0f : finalScore;
         }
 
         private static List<int>[] BuildAdjacency(List<RaftNode> nodes)

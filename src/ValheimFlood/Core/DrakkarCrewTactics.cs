@@ -41,21 +41,37 @@ namespace ValheimFlood.Core
             float rightZ = -fwdX;
 
             int maxSail = mastStages >= 2 ? 2 : (mastStages == 1 ? 1 : 0);
-            float safeDriftLimit = Math.Max(30f, maxDriftRadius) * ArenaDriftGuardRatio;
+
+            if (!IsFinite(shipX) || !IsFinite(shipZ))
+            {
+                return (0f, Math.Min(maxSail, 1));
+            }
+
+            float safeRadius = IsFinite(maxDriftRadius) ? Math.Max(30f, maxDriftRadius) : 220f;
+            float safeDriftLimit = safeRadius * ArenaDriftGuardRatio;
+            float safeRudderHp = IsFinite(rudderHp) ? rudderHp : 0f;
 
             // Priority 1: Arena boundary inward turn-back if exceeding 85% of max drift radius.
-            float fromCenterX = shipX - oceanCenterX;
-            float fromCenterZ = shipZ - oceanCenterZ;
-            float centerDist = (float)Math.Sqrt((fromCenterX * fromCenterX) + (fromCenterZ * fromCenterZ));
-
-            if (centerDist > safeDriftLimit && centerDist > 0.001f)
+            if (IsFinite(oceanCenterX) && IsFinite(oceanCenterZ))
             {
-                float inwardX = -fromCenterX / centerDist;
-                float inwardZ = -fromCenterZ / centerDist;
-                float inwardSteer = ComputeSteerTowardHeading(fwdX, fwdZ, rightX, rightZ, inwardX, inwardZ);
-                float inwardAlign = (inwardX * fwdX) + (inwardZ * fwdZ);
-                int inwardSail = Math.Min(maxSail, inwardAlign > 0.35f ? 2 : 1);
-                return (inwardSteer, inwardSail);
+                float fromCenterX = shipX - oceanCenterX;
+                float fromCenterZ = shipZ - oceanCenterZ;
+                float centerDist = (float)Math.Sqrt((fromCenterX * fromCenterX) + (fromCenterZ * fromCenterZ));
+
+                if (IsFinite(centerDist) && centerDist > safeDriftLimit && centerDist > 0.001f)
+                {
+                    float inwardX = -fromCenterX / centerDist;
+                    float inwardZ = -fromCenterZ / centerDist;
+                    float inwardSteer = ComputeSteerTowardHeading(fwdX, fwdZ, rightX, rightZ, inwardX, inwardZ);
+                    float inwardAlign = (inwardX * fwdX) + (inwardZ * fwdZ);
+                    int inwardSail = Math.Min(maxSail, inwardAlign > 0.35f ? 2 : 1);
+                    return (inwardSteer, inwardSail);
+                }
+            }
+
+            if (!IsFinite(enemyX) || !IsFinite(enemyZ))
+            {
+                return (0f, Math.Min(maxSail, 1));
             }
 
             // Priority 2: Maintain 65-85m broadside orbit around enemy ship.
@@ -63,7 +79,7 @@ namespace ValheimFlood.Core
             float toEnemyZ = enemyZ - shipZ;
             float enemyDist = (float)Math.Sqrt((toEnemyX * toEnemyX) + (toEnemyZ * toEnemyZ));
 
-            if (enemyDist < 0.01f)
+            if (!IsFinite(enemyDist) || enemyDist < 0.01f)
             {
                 return (0f, Math.Min(maxSail, 1));
             }
@@ -88,12 +104,12 @@ namespace ValheimFlood.Core
             if (enemyDist > BroadsideMaxRangeMeters)
             {
                 float excess = enemyDist - BroadsideMaxRangeMeters;
-                radialWeight = ClampFloat(0.25f + (excess / 45f), 0.25f, 0.85f);
+                radialWeight = ClampFloat(0.25f + (excess / 45f), 0.25f, 0.85f, 0.25f);
             }
             else if (enemyDist < BroadsideMinRangeMeters)
             {
                 float deficit = BroadsideMinRangeMeters - enemyDist;
-                radialWeight = -ClampFloat(0.25f + (deficit / 35f), 0.25f, 0.80f);
+                radialWeight = -ClampFloat(0.25f + (deficit / 35f), 0.25f, 0.80f, 0.25f);
             }
 
             float desRawX = tanX + (ux * radialWeight);
@@ -107,7 +123,7 @@ namespace ValheimFlood.Core
             {
                 desiredSail = 2;
             }
-            else if (rudderHp <= 0.001f && Math.Abs(steer) > 0.65f)
+            else if (safeRudderHp <= 0.001f && Math.Abs(steer) > 0.65f)
             {
                 // Slow slightly while executing a hard turn on a crippled rudder.
                 desiredSail = 1;
@@ -134,15 +150,32 @@ namespace ValheimFlood.Core
             float enemyVelX = 0f,
             float enemyVelZ = 0f)
         {
+            if (!IsFinite(shipX) || !IsFinite(shipZ) || !IsFinite(enemyX) || !IsFinite(enemyZ))
+            {
+                leadAimX = 0f;
+                leadAimZ = 0f;
+                return false;
+            }
+
+            float safeVelX = IsFinite(enemyVelX) ? enemyVelX : 0f;
+            float safeVelZ = IsFinite(enemyVelZ) ? enemyVelZ : 0f;
+
             float rawDx = enemyX - shipX;
             float rawDz = enemyZ - shipZ;
             float rawDist = (float)Math.Sqrt((rawDx * rawDx) + (rawDz * rawDz));
 
-            float flightTime = ClampFloat(rawDist / CatapultProjectileSpeedMps, 0f, MaxLeadTimeSec);
-            leadAimX = enemyX + (enemyVelX * flightTime);
-            leadAimZ = enemyZ + (enemyVelZ * flightTime);
+            float flightTime = ClampFloat(rawDist / CatapultProjectileSpeedMps, 0f, MaxLeadTimeSec, 0f);
+            leadAimX = enemyX + (safeVelX * flightTime);
+            leadAimZ = enemyZ + (safeVelZ * flightTime);
 
-            if (reloadTimer > 0f)
+            if (!IsFinite(leadAimX) || !IsFinite(leadAimZ))
+            {
+                leadAimX = enemyX;
+                leadAimZ = enemyZ;
+                return false;
+            }
+
+            if (!IsFinite(reloadTimer) || reloadTimer > 0f)
             {
                 return false;
             }
@@ -151,7 +184,7 @@ namespace ValheimFlood.Core
             float aimDz = leadAimZ - shipZ;
             float aimDist = (float)Math.Sqrt((aimDx * aimDx) + (aimDz * aimDz));
 
-            if (aimDist < 1.0f || aimDist > GunnerMaxRangeMeters)
+            if (!IsFinite(aimDist) || aimDist < 1.0f || aimDist > GunnerMaxRangeMeters)
             {
                 return false;
             }
@@ -163,7 +196,7 @@ namespace ValheimFlood.Core
             float normZ = isStarboard ? -fwdX : fwdX;
 
             float cosAngle = ((aimDx * normX) + (aimDz * normZ)) / aimDist;
-            return cosAngle >= CosGunnerHalfArc;
+            return IsFinite(cosAngle) && cosAngle >= CosGunnerHalfArc;
         }
 
         public static bool ShouldBosunRepair(
@@ -172,12 +205,12 @@ namespace ValheimFlood.Core
             float repairCooldownSec,
             bool boarderWithin12m)
         {
-            if (boarderWithin12m || repairCooldownSec > 0f)
+            if (boarderWithin12m || !IsFinite(repairCooldownSec) || repairCooldownSec > 0f)
             {
                 return false;
             }
 
-            return hullRatio < BosunHullRepairThreshold || mastStage < 2;
+            return (IsFinite(hullRatio) && hullRatio < BosunHullRepairThreshold) || mastStage < 2;
         }
 
         private static float ComputeSteerTowardHeading(
@@ -191,6 +224,11 @@ namespace ValheimFlood.Core
             float rightDot = (desX * rightX) + (desZ * rightZ);
             float fwdDot = (desX * fwdX) + (desZ * fwdZ);
 
+            if (!IsFinite(rightDot) || !IsFinite(fwdDot))
+            {
+                return 0f;
+            }
+
             if (fwdDot < 0f)
             {
                 return rightDot >= 0f ? 1f : -1f;
@@ -201,7 +239,7 @@ namespace ValheimFlood.Core
                 return 0f;
             }
 
-            return ClampFloat(rightDot * 1.5f, -1f, 1f);
+            return ClampFloat(rightDot * 1.5f, -1f, 1f, 0f);
         }
 
         private static void Normalize2D(
@@ -212,29 +250,37 @@ namespace ValheimFlood.Core
             out float outX,
             out float outZ)
         {
-            float lenSq = (x * x) + (z * z);
-            if (lenSq > 0.000001f && !float.IsNaN(lenSq) && !float.IsInfinity(lenSq))
+            if (IsFinite(x) && IsFinite(z))
             {
-                float inv = 1f / (float)Math.Sqrt(lenSq);
-                outX = x * inv;
-                outZ = z * inv;
-                return;
+                float lenSq = (x * x) + (z * z);
+                if (lenSq > 0.000001f && IsFinite(lenSq))
+                {
+                    float inv = 1f / (float)Math.Sqrt(lenSq);
+                    outX = x * inv;
+                    outZ = z * inv;
+                    return;
+                }
             }
 
-            outX = fallbackX;
-            outZ = fallbackZ;
+            outX = IsFinite(fallbackX) ? fallbackX : 0f;
+            outZ = IsFinite(fallbackZ) ? fallbackZ : 1f;
         }
 
-        private static float ClampFloat(float value, float min, float max)
+        private static float ClampFloat(float value, float min, float max, float fallback = 0f)
         {
-            if (float.IsNaN(value) || float.IsInfinity(value))
+            if (!IsFinite(value))
             {
-                return min;
+                return fallback;
             }
 
             if (value < min) return min;
             if (value > max) return max;
             return value;
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
         }
     }
 }

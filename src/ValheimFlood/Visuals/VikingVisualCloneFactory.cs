@@ -249,9 +249,15 @@ namespace ValheimFlood.Visuals
                     ? Mathf.Min(dt, 0.25f)
                     : 0.016f;
 
-                if (float.IsNaN(pos.x) || float.IsNaN(pos.y) || float.IsNaN(pos.z))
+                if (float.IsNaN(pos.x) || float.IsNaN(pos.y) || float.IsNaN(pos.z) ||
+                    float.IsInfinity(pos.x) || float.IsInfinity(pos.y) || float.IsInfinity(pos.z))
                 {
                     return;
+                }
+
+                if (float.IsNaN(yawDeg) || float.IsInfinity(yawDeg))
+                {
+                    yawDeg = _smoothedYaw;
                 }
 
                 float prevYaw = _smoothedYaw;

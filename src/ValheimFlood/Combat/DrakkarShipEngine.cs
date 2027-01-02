@@ -3025,11 +3025,12 @@ namespace ValheimFlood.Combat
                 return;
             }
 
+            float safeSteer = (float.IsNaN(steerInput) || float.IsInfinity(steerInput)) ? 0f : steerInput;
             TeamAiControls[teamId] = new AiControlState
             {
                 Active = true,
-                SteerInput = Mathf.Clamp(steerInput, -1f, 1f),
-                SailStage = Mathf.Clamp(sailStage, -1, 3),
+                SteerInput = Mathf.Clamp(safeSteer, -1f, 1f),
+                SailStage = Mathf.Clamp(sailStage, -1, 2),
                 LastUpdatedTime = Time.time
             };
         }
@@ -4807,10 +4808,17 @@ namespace ValheimFlood.Combat
             }
 
             Vector3 pos = ship.transform.position;
-            Vector2 horizontalDelta = new Vector2(pos.x - _oceanCenter.x, pos.z - _oceanCenter.z);
-            if (horizontalDelta.magnitude > ArenaMaxDriftRadiusMeters)
+            if (float.IsNaN(pos.x) || float.IsInfinity(pos.x) ||
+                float.IsNaN(pos.z) || float.IsInfinity(pos.z))
             {
-                Vector3 inwardDir = new Vector3(-horizontalDelta.x, 0f, -horizontalDelta.y).normalized;
+                return;
+            }
+
+            Vector2 horizontalDelta = new Vector2(pos.x - _oceanCenter.x, pos.z - _oceanCenter.z);
+            float dist = horizontalDelta.magnitude;
+            if (dist > ArenaMaxDriftRadiusMeters && dist > 0.001f)
+            {
+                Vector3 inwardDir = new Vector3(-horizontalDelta.x / dist, 0f, -horizontalDelta.y / dist);
                 ship.m_body.AddForce(inwardDir * 45f, ForceMode.Acceleration);
             }
         }
@@ -4832,30 +4840,33 @@ namespace ValheimFlood.Combat
             int maxSpeedStage = state != null ? state.GetMaxAllowedSpeedStage() : 2;
             float rudderCap = state != null ? state.GetRudderMultiplier() : 1.0f;
 
-            float clampedSteer = Mathf.Clamp(ctrl.SteerInput, -1f, 1f) * rudderCap;
+            float rawSteer = (float.IsNaN(ctrl.SteerInput) || float.IsInfinity(ctrl.SteerInput)) ? 0f : ctrl.SteerInput;
+            float clampedSteer = Mathf.Clamp(rawSteer, -1f, 1f) * rudderCap;
             ship.m_rudder = clampedSteer;
             ship.m_rudderValue = clampedSteer;
 
+            // SailStage matches ShipZoneState.GetMaxAllowedSpeedStage():
+            // < 0 = Back, 0 = Slow (rowing when demasted so AI never deadlocks), 1 = Half, >= 2 = Full.
             Ship.Speed desiredSpeed;
             if (ctrl.SailStage < 0)
             {
                 desiredSpeed = Ship.Speed.Back;
             }
-            else if (ctrl.SailStage == 0)
-            {
-                desiredSpeed = Ship.Speed.Stop;
-            }
-            else if (ctrl.SailStage == 1 || maxSpeedStage <= 0)
-            {
-                desiredSpeed = Ship.Speed.Slow;
-            }
-            else if (ctrl.SailStage == 2 || maxSpeedStage == 1)
-            {
-                desiredSpeed = Ship.Speed.Half;
-            }
             else
             {
-                desiredSpeed = Ship.Speed.Full;
+                int effectiveStage = Math.Min(ctrl.SailStage, maxSpeedStage);
+                if (effectiveStage <= 0)
+                {
+                    desiredSpeed = Ship.Speed.Slow;
+                }
+                else if (effectiveStage == 1)
+                {
+                    desiredSpeed = Ship.Speed.Half;
+                }
+                else
+                {
+                    desiredSpeed = Ship.Speed.Full;
+                }
             }
 
             ship.m_speed = desiredSpeed;

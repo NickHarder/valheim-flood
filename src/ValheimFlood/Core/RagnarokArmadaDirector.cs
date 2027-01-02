@@ -164,6 +164,11 @@ namespace ValheimFlood.Core
 
         public void ReportSpawnedEnemyCount(int spawnedCount)
         {
+            if (Phase != ArmadaPhase.WaveActive)
+            {
+                return;
+            }
+
             int safe = Math.Max(0, spawnedCount);
             TotalEnemiesSpawnedInWave = safe;
             ActiveEnemiesRemaining = safe;
@@ -362,8 +367,9 @@ namespace ValheimFlood.Core
         public static ArmadaWaveSpec BuildWaveSpec(int waveNumber, int crewSize)
         {
             int crew = Math.Max(1, crewSize);
+            int clampedWave = waveNumber < 1 ? 1 : (waveNumber > TotalWaves ? TotalWaves : waveNumber);
 
-            switch (waveNumber)
+            switch (clampedWave)
             {
                 case 1:
                 {
@@ -640,6 +646,105 @@ namespace ValheimFlood.Core
 
             clampedX = ClampFloat(rawLocalX, -halfX, halfX, 0f);
             clampedZ = ClampFloat(rawLocalZ, -halfZ, halfZ, 0f);
+        }
+
+        /// <summary>
+        /// Identifies non-swimming RagnarokArmada deck boarders (Draugr, Skeleton, Charred) that must
+        /// be rescued back onto the flagship deck if knocked into open ocean water.
+        /// </summary>
+        public static bool IsNonSwimmingBoarderName(string prefabOrObjectName)
+        {
+            if (string.IsNullOrWhiteSpace(prefabOrObjectName))
+            {
+                return false;
+            }
+
+            return prefabOrObjectName.IndexOf("Draugr", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   prefabOrObjectName.IndexOf("Skeleton", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   prefabOrObjectName.IndexOf("Charred", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// Returns true when a non-swimming Armada boarder dropped below <paramref name="minRescueY"/> (28.5m)
+        /// or has a non-finite Y position and must be rescued back onto the flagship rail.
+        /// </summary>
+        public static bool ShouldRescueArmadaBoarder(
+            string prefabOrObjectName,
+            float worldY,
+            float minRescueY = 28.5f)
+        {
+            if (!IsNonSwimmingBoarderName(prefabOrObjectName))
+            {
+                return false;
+            }
+
+            float threshold = !float.IsNaN(minRescueY) && !float.IsInfinity(minRescueY) ? minRescueY : 28.5f;
+            return float.IsNaN(worldY) || float.IsInfinity(worldY) || worldY < threshold;
+        }
+
+        /// <summary>
+        /// Returns true when an Armada monster has drifted beyond <paramref name="maxTetherDistMeters"/> (240m)
+        /// from the flagship OR holds any NaN/Infinity coordinate (eliminating wave soft-locks).
+        /// </summary>
+        public static bool ShouldTetherArmadaEnemy(
+            float enemyX,
+            float enemyY,
+            float enemyZ,
+            float shipX,
+            float shipZ,
+            float maxTetherDistMeters = 240f)
+        {
+            if (float.IsNaN(enemyX) || float.IsInfinity(enemyX) ||
+                float.IsNaN(enemyY) || float.IsInfinity(enemyY) ||
+                float.IsNaN(enemyZ) || float.IsInfinity(enemyZ))
+            {
+                return true;
+            }
+
+            if (float.IsNaN(shipX) || float.IsInfinity(shipX) ||
+                float.IsNaN(shipZ) || float.IsInfinity(shipZ))
+            {
+                return false;
+            }
+
+            float safeMax = !float.IsNaN(maxTetherDistMeters) && !float.IsInfinity(maxTetherDistMeters) && maxTetherDistMeters > 10f
+                ? maxTetherDistMeters
+                : 240f;
+            float dx = enemyX - shipX;
+            float dz = enemyZ - shipZ;
+            return ((dx * dx) + (dz * dz)) > (safeMax * safeMax);
+        }
+
+        /// <summary>
+        /// Advances the Wave 3 <see cref="ArmadaHazardKind.AshenEmbers"/> volcanic cinder cadence timer.
+        /// Returns true on ticks where a scorching ember burst strikes the flagship deck.
+        /// </summary>
+        public static bool ComputeAshenEmberTick(
+            ref float timerSec,
+            float dt,
+            float intervalSec = 4.5f)
+        {
+            float safeInterval = !float.IsNaN(intervalSec) && !float.IsInfinity(intervalSec) && intervalSec > 0.25f
+                ? intervalSec
+                : 4.5f;
+            if (float.IsNaN(timerSec) || float.IsInfinity(timerSec))
+            {
+                timerSec = safeInterval;
+            }
+
+            if (float.IsNaN(dt) || float.IsInfinity(dt) || dt <= 0f)
+            {
+                return false;
+            }
+
+            timerSec -= dt;
+            if (timerSec <= 0f)
+            {
+                timerSec = safeInterval;
+                return true;
+            }
+
+            return false;
         }
 
         private static float ClampFloat(float value, float min, float max, float fallback)

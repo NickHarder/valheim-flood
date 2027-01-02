@@ -386,6 +386,41 @@ namespace ValheimFlood.Combat
             _leviathanCleanupTimer = 0f;
         }
 
+        /// <summary>
+        /// Advances the awakened dive countdown &amp; cleanup for externally spawned Wave 5 RagnarokArmada
+        /// Leviathans when <see cref="TickServer"/> is bypassed in Armada mode.
+        /// </summary>
+        public static void TickExternalLeviathanDiveServer(float dt)
+        {
+            if (ZNet.instance == null || !ZNet.instance.IsServer() || _activeLeviathan == null || dt <= 0f)
+            {
+                return;
+            }
+
+            if (_leviathanAwakened && !_leviathanDiving)
+            {
+                _leviathanDiveCountdown -= dt;
+                if (_leviathanDiveCountdown <= 0f)
+                {
+                    _leviathanDiving = true;
+                    _leviathanCleanupTimer = LeviathanPostDiveCleanupSec;
+                    _activeLeviathan.Leave();
+                }
+            }
+            else if (_leviathanDiving)
+            {
+                _leviathanCleanupTimer -= dt;
+                if (_leviathanCleanupTimer <= 0f)
+                {
+                    DestroyNetworkedObject(_activeLeviathan.gameObject, _activeLeviathanNetView);
+                    _activeLeviathan = null;
+                    _activeLeviathanMineRock = null;
+                    _activeLeviathanNetView = null;
+                    _leviathanDiving = false;
+                }
+            }
+        }
+
         public static void TickServer(
             float dt,
             FloodGameMode mode,
@@ -492,7 +527,7 @@ namespace ValheimFlood.Combat
             }
 
             if (FloodStateMachine.IsMatchActive &&
-                FloodStateMachine.CurrentMode == FloodGameMode.DrakkarWars &&
+                FloodStateMachine.IsOceanShipMode(FloodStateMachine.CurrentMode) &&
                 (FloodStateMachine.CurrentPhase == FloodPhase.Lobby || FloodStateMachine.CurrentPhase == FloodPhase.Fight))
             {
                 EnvMan.instance.SetDebugWind(DrakkarBaselineWindAngleDeg, DrakkarBaselineWindIntensity);
@@ -863,9 +898,20 @@ namespace ValheimFlood.Combat
             if (__state && !stillActive)
             {
                 int teamId = ResolveAttackerTeam(sender, hit);
+                if (teamId <= 0 && FloodDamageFirewall.ActiveMode == FloodGameMode.RagnarokArmada)
+                {
+                    teamId = 1;
+                }
+
+                LeviathanBarnacleMarker marker = __instance.GetComponent<LeviathanBarnacleMarker>()
+                    ?? __instance.GetComponentInParent<LeviathanBarnacleMarker>();
+                int payoutGold = marker != null && marker.GoldBonus > 0
+                    ? marker.GoldBonus
+                    : balance.LeviathanBarnacleGoldBonus;
+
                 if (teamId > 0)
                 {
-                    _awardTeamGoldAndBasaltCallback?.Invoke(teamId, balance.LeviathanBarnacleGoldBonus, 1);
+                    _awardTeamGoldAndBasaltCallback?.Invoke(teamId, payoutGold, 1);
                 }
 
                 if (!GUIManager.IsHeadless())
@@ -1162,6 +1208,11 @@ namespace ValheimFlood.Combat
             if (!string.IsNullOrEmpty(attackerPeerId) && FloodDamageFirewall.ResolvePlayerTeam != null)
             {
                 teamId = FloodDamageFirewall.ResolvePlayerTeam(attackerPeerId);
+            }
+
+            if (teamId <= 0 && FloodDamageFirewall.ActiveMode == FloodGameMode.RagnarokArmada)
+            {
+                teamId = 1;
             }
 
             if (teamId > 0)

@@ -276,6 +276,7 @@ namespace ValheimFlood.Match
 
         private static RaftStructuralGraph _trackedGraph;
         private static FloodEconomyEngine _trackedEconomy;
+        private static Dictionary<int, ZDOID> _trackedRaftZdoMap;
         private static Vector3 _trackedOceanCenter;
         private static Vector3 _prevEnemyShipPos;
         private static bool _hasPrevEnemyShipPos;
@@ -376,6 +377,7 @@ namespace ValheimFlood.Match
             ClearBotsServer();
             _trackedGraph = graph;
             _trackedEconomy = economy;
+            _trackedRaftZdoMap = raftZdoMap;
 
             int desiredBots = mode == FloodGameMode.PracticeDockyard
                 ? Mathf.Clamp(botCount > 0 ? botCount : 2, 1, 3)
@@ -1074,6 +1076,7 @@ namespace ValheimFlood.Match
             ActiveShots.Clear();
             _trackedGraph = null;
             _trackedEconomy = null;
+            _trackedRaftZdoMap = null;
             _botSyncAccum = 0f;
             _hasPrevEnemyShipPos = false;
 
@@ -1327,6 +1330,7 @@ namespace ValheimFlood.Match
                         {
                             bot.BuildHammerCycleTimer = 0f;
                             bot.RepairChannelRemaining = 0.75f;
+                            ExecuteBuildPhaseJarlActionServer(bot, hasShipwrightHull, myShipState, anchorPos, balance);
                         }
                         else if (bot.RepairChannelRemaining > 0f)
                         {
@@ -1560,6 +1564,9 @@ namespace ValheimFlood.Match
                 return;
             }
 
+            ShipZoneState enemyShipState = enemyTeamId == 1 ? DrakkarShipEngine.RedShipState : DrakkarShipEngine.BlueShipState;
+            bool enemyShipSunk = enemyShipState != null && enemyShipState.IsSunk;
+
             bool hasAiTransform = DrakkarShipEngine.TryGetShipTransform(aiTeamId, out Vector3 shipPos, out Vector3 shipFwd);
             bool hasEnemyTransform = DrakkarShipEngine.TryGetShipTransform(enemyTeamId, out Vector3 enemyShipPos, out _);
             if (!hasEnemyTransform)
@@ -1570,7 +1577,11 @@ namespace ValheimFlood.Match
             if (_hasPrevEnemyShipPos && dt > 0.001f)
             {
                 Vector3 instVel = (enemyShipPos - _prevEnemyShipPos) / dt;
-                _enemyShipVelocity = Vector3.Lerp(_enemyShipVelocity, instVel, Mathf.Clamp01(dt * 4f));
+                if (!float.IsNaN(instVel.x) && !float.IsInfinity(instVel.x) &&
+                    !float.IsNaN(instVel.z) && !float.IsInfinity(instVel.z))
+                {
+                    _enemyShipVelocity = Vector3.Lerp(_enemyShipVelocity, instVel, Mathf.Clamp01(dt * 4f));
+                }
             }
 
             _prevEnemyShipPos = enemyShipPos;
@@ -1630,7 +1641,7 @@ namespace ValheimFlood.Match
                     UpdateShipCrewNavigation(bot, worldAnchor, dt);
                 }
 
-                if (phase != FloodPhase.Fight)
+                if (phase != FloodPhase.Fight || !hasAiTransform)
                 {
                     bot.YawDeg = ComputeYawToward(bot.Pos, enemyShipPos);
                     continue;
@@ -1662,10 +1673,16 @@ namespace ValheimFlood.Match
 
                     case RoleDrakkarGunner:
                     {
+                        if (enemyShipSunk && !boarderDetected)
+                        {
+                            bot.YawDeg = shipYawRot.eulerAngles.y;
+                            break;
+                        }
+
                         bot.YawDeg = ComputeYawToward(bot.Pos, enemyShipPos);
                         bool firedBroadside = false;
 
-                        if (DrakkarCrewTactics.ShouldGunnerFireBroadside(
+                        if (!enemyShipSunk && DrakkarCrewTactics.ShouldGunnerFireBroadside(
                                 shipPos.x, shipPos.z,
                                 forwardFlat.x, forwardFlat.z,
                                 enemyShipPos.x, enemyShipPos.z,
@@ -1682,7 +1699,7 @@ namespace ValheimFlood.Match
                                 firedBroadside = true;
                             }
                         }
-                        else if (DrakkarCrewTactics.ShouldGunnerFireBroadside(
+                        else if (!enemyShipSunk && DrakkarCrewTactics.ShouldGunnerFireBroadside(
                                 shipPos.x, shipPos.z,
                                 forwardFlat.x, forwardFlat.z,
                                 enemyShipPos.x, enemyShipPos.z,
@@ -2018,8 +2035,159 @@ namespace ValheimFlood.Match
             return false;
         }
 
+        private static void ExecuteBuildPhaseJarlActionServer(
+            BotAgent bot,
+            bool hasShipwrightHull,
+            ShipZoneState shipState,
+            Vector3 anchorPos,
+            FloodBalanceData balance)
+        {
+            if (bot == null)
+            {
+                return;
+            }
+
+            if (hasShipwrightHull)
+            {
+                if (shipState != null && !shipState.IsSunk && shipState.HullHp < shipState.HullMaxHp - 0.5f)
+                {
+                    DrakkarShipEngine.TryCompletePlankRepairServer(bot.TeamId, balance);
+                }
+
+                return;
+            }
+
+            if (_trackedGraph == null)
+            {
+                return;
+            }
+
+            int maxPieces = Math.Min(
+                balance != null && balance.MaxPiecesPerTeam > 0 ? balance.MaxPiecesPerTeam : 40,
+                10 + (Mathf.Clamp(bot.Tier, 1, 4) * 4));
+
+            BotBuildActionKind action = FloodBotNavMath.PlanBuildPhaseJarlAction(
+                _trackedGraph,
+                _trackedEconomy,
+                bot.PeerId,
+                bot.TeamId,
+                bot.Tier,
+                maxPieces,
+                out int repairPieceId,
+                out string buildPrefabName,
+                out int buildCostGold);
+
+            if (action == BotBuildActionKind.RepairPlank &&
+                repairPieceId > 0 &&
+                _trackedGraph.TryGetNode(repairPieceId, out RaftNode damagedNode) &&
+                damagedNode != null &&
+                damagedNode.CurrentHp > 0f)
+            {
+                float healAmount = Mathf.Max(25f, damagedNode.MaxHp * 0.25f);
+                damagedNode.CurrentHp = Mathf.Min(damagedNode.MaxHp, damagedNode.CurrentHp + healAmount);
+
+                if (_trackedRaftZdoMap != null &&
+                    _trackedRaftZdoMap.TryGetValue(repairPieceId, out ZDOID zdoId) &&
+                    ZDOMan.instance != null)
+                {
+                    ZDO zdo = ZDOMan.instance.GetZDO(zdoId);
+                    if (zdo != null && zdo.IsValid())
+                    {
+                        if (!zdo.IsOwner())
+                        {
+                            zdo.SetOwner(ZDOMan.GetSessionID());
+                        }
+
+                        zdo.Set(ZDOVars.s_health, damagedNode.CurrentHp);
+                    }
+                }
+
+                return;
+            }
+
+            if ((action == BotBuildActionKind.BuildHull || action == BotBuildActionKind.BuildDefense) &&
+                !string.IsNullOrEmpty(buildPrefabName) &&
+                _trackedEconomy != null &&
+                _trackedEconomy.TrySpendForBuildPiece(bot.PeerId, bot.TeamId, buildCostGold, out _))
+            {
+                FloodCatalog.TryGetRaftPiece(buildPrefabName, out RaftPieceSpec spec);
+                float angle = (bot.SpawnedPieceZdos.Count * 1.15f) + (bot.Index * 0.7f);
+                float radius = action == BotBuildActionKind.BuildHull ? 1.55f : 1.75f;
+                float localY = action == BotBuildActionKind.BuildHull ? 0.0f : 0.65f;
+                Vector3 piecePos = new Vector3(
+                    anchorPos.x + (Mathf.Cos(angle) * radius),
+                    anchorPos.y - 0.35f + localY,
+                    anchorPos.z + (Mathf.Sin(angle) * radius));
+
+                int pieceId = _trackedGraph.AddPiece(bot.TeamId, buildPrefabName, piecePos.x, piecePos.y, piecePos.z, spec);
+                if (ZNetScene.instance == null)
+                {
+                    return;
+                }
+
+                GameObject prefab = ZNetScene.instance.GetPrefab(buildPrefabName);
+                if (prefab == null)
+                {
+                    return;
+                }
+
+                GameObject spawned = UnityEngine.Object.Instantiate(
+                    prefab,
+                    piecePos,
+                    Quaternion.Euler(0f, angle * Mathf.Rad2Deg, 0f));
+                if (spawned == null)
+                {
+                    return;
+                }
+
+                WearNTear wnt = spawned.GetComponent<WearNTear>();
+                if (wnt != null)
+                {
+                    wnt.m_noSupportWear = true;
+                    wnt.m_noRoofWear = true;
+                    wnt.m_support = 100f;
+                    if (spec != null && spec.MaxHp > 0f)
+                    {
+                        wnt.m_health = spec.MaxHp;
+                    }
+                }
+
+                ZNetView znv = spawned.GetComponent<ZNetView>();
+                if (znv != null && znv.IsValid())
+                {
+                    ZDO zdo = znv.GetZDO();
+                    if (zdo != null)
+                    {
+                        zdo.Persistent = false;
+                        zdo.Set(FloodZdoKeys.RoundPiece, true);
+                        zdo.Set(FloodZdoKeys.RaftPiece, true);
+                        zdo.Set(FloodZdoKeys.OwnerTeam, bot.TeamId);
+                        zdo.Set(FloodZdoKeys.PieceId, pieceId);
+                        bot.SpawnedPieceZdos.Add(zdo.m_uid);
+                        if (_trackedRaftZdoMap != null)
+                        {
+                            _trackedRaftZdoMap[pieceId] = zdo.m_uid;
+                        }
+                    }
+                }
+            }
+        }
+
         private static void UpdateShipCrewNavigation(BotAgent bot, Vector3 shipDeckAnchor, float dt)
         {
+            if (bot == null || dt <= 0f || float.IsNaN(dt) || float.IsInfinity(dt))
+            {
+                return;
+            }
+
+            if (float.IsNaN(shipDeckAnchor.x) || float.IsInfinity(shipDeckAnchor.x) ||
+                float.IsNaN(shipDeckAnchor.y) || float.IsInfinity(shipDeckAnchor.y) ||
+                float.IsNaN(shipDeckAnchor.z) || float.IsInfinity(shipDeckAnchor.z))
+            {
+                bot.Speed = 0f;
+                return;
+            }
+
             float oceanWaterY = FloodConstants.SeaLevelY;
             bool inOceanRecovery = FloodBotNavMath.ComputeWaterRecoverySteer(
                 bot.Pos.x,
@@ -2054,10 +2222,78 @@ namespace ValheimFlood.Match
             bot.IsSwimming = false;
             bot.SwimElapsed = 0f;
 
+            // Track crew & Shipwright Jarls directly in ship-local coordinates with per-hull walkable
+            // deck clamping so moving hulls NEVER induce moonwalk or step bots off the gunwale.
+            Ship liveShip = DrakkarShipEngine.TryGetLiveTeamShip(bot.TeamId);
+            if (liveShip != null)
+            {
+                FloodShipClass hullClass = DrakkarShipEngine.GetTeamShipClass(bot.TeamId);
+                Vector3 rawTargetLocal = liveShip.transform.InverseTransformPoint(shipDeckAnchor);
+                FloodBotNavMath.ClampBotShipLocalPosition(
+                    hullClass,
+                    rawTargetLocal.x,
+                    rawTargetLocal.z,
+                    out float clampedTargetX,
+                    out float clampedDeckY,
+                    out float clampedTargetZ);
+
+                float desiredLocalY = !float.IsNaN(rawTargetLocal.y) && !float.IsInfinity(rawTargetLocal.y)
+                    ? Mathf.Clamp(rawTargetLocal.y, clampedDeckY - 0.6f, clampedDeckY + 1.2f)
+                    : clampedDeckY;
+                Vector3 targetLocal = new Vector3(clampedTargetX, desiredLocalY, clampedTargetZ);
+
+                Vector3 prevLocal;
+                Vector3 currLocal;
+                if (!bot.HasPrevShipLocalPos || (targetLocal - bot.PrevShipLocalPos).sqrMagnitude > 42.25f)
+                {
+                    currLocal = targetLocal;
+                    prevLocal = targetLocal;
+                    bot.HasStuckAnchor = false;
+                    bot.StuckWindowElapsed = 0f;
+                }
+                else
+                {
+                    prevLocal = bot.PrevShipLocalPos;
+                    Vector3 localDelta = targetLocal - prevLocal;
+                    localDelta.y = 0f;
+                    float localDist = localDelta.magnitude;
+                    if (localDist <= 0.08f)
+                    {
+                        currLocal = targetLocal;
+                    }
+                    else
+                    {
+                        float maxStep = Mathf.Min(localDist, 3.6f * dt);
+                        Vector3 nextXZ = prevLocal + ((localDelta / localDist) * maxStep);
+                        FloodBotNavMath.ClampBotShipLocalPosition(
+                            hullClass,
+                            nextXZ.x,
+                            nextXZ.z,
+                            out float cx,
+                            out _,
+                            out float cz);
+                        currLocal = new Vector3(cx, desiredLocalY, cz);
+                    }
+                }
+
+                Vector3 worldPos = liveShip.transform.TransformPoint(currLocal);
+                worldPos.y = SampleDualLayerVerticalSnap(bot.Pos, worldPos.x, worldPos.z, worldPos.y, oceanWaterY, false, dt);
+                bot.Pos = worldPos;
+                bot.PrevShipLocalPos = currLocal;
+                bot.HasPrevShipLocalPos = true;
+                bot.Speed = FloodBotNavMath.ComputeShipLocalDeckSpeed(
+                    prevLocal.x,
+                    prevLocal.z,
+                    currLocal.x,
+                    currLocal.z,
+                    dt);
+                return;
+            }
+
+            bot.HasPrevShipLocalPos = false;
             Vector3 prevPos = bot.Pos;
             if (horizDistToDeck > 6.5f)
             {
-                // Keep crew synchronized with fast-sailing Drakkar deck while still snapping vertically.
                 bot.Pos = new Vector3(
                     shipDeckAnchor.x,
                     SampleDualLayerVerticalSnap(bot.Pos, shipDeckAnchor.x, shipDeckAnchor.z, shipDeckAnchor.y, oceanWaterY, false, dt),
@@ -2067,7 +2303,6 @@ namespace ValheimFlood.Match
             }
             else if (horizDistToDeck > 0.12f)
             {
-                // Navigate around masts and deck catapults via 3-ray whisker avoidance + unwedge + deck snap.
                 float deckTrackSpeed = Mathf.Max(4.5f, horizDistToDeck * 4.5f);
                 Vector3 stepped = StepWithWhiskerAndUnwedge(bot, shipDeckAnchor, deckTrackSpeed, dt);
                 stepped.y = SampleDualLayerVerticalSnap(bot.Pos, stepped.x, stepped.z, shipDeckAnchor.y, oceanWaterY, false, dt);
@@ -2081,30 +2316,8 @@ namespace ValheimFlood.Match
                     shipDeckAnchor.z);
             }
 
-            // Compute bot.Speed in ship-local space when aboard a Ship so standing Helmsmen/Gunners
-            // report 0f speed instead of moonwalking/sprinting in place at 5.0 m/s!
-            Ship liveShip = DrakkarShipEngine.TryGetLiveTeamShip(bot.TeamId);
-            if (liveShip != null)
-            {
-                Vector3 currLocal = liveShip.transform.InverseTransformPoint(bot.Pos);
-                float localSpeed = 0f;
-                if (bot.HasPrevShipLocalPos && dt > 0.0001f)
-                {
-                    Vector3 localDelta = currLocal - bot.PrevShipLocalPos;
-                    localDelta.y = 0f;
-                    localSpeed = localDelta.magnitude / dt;
-                }
-
-                bot.PrevShipLocalPos = currLocal;
-                bot.HasPrevShipLocalPos = true;
-                bot.Speed = localSpeed < 0.15f ? 0f : Mathf.Clamp(localSpeed, 0f, 5f);
-            }
-            else
-            {
-                bot.HasPrevShipLocalPos = false;
-                float moveSpeed = dt > 0.0001f ? HorizontalDistance(prevPos, bot.Pos) / dt : 0f;
-                bot.Speed = moveSpeed < 0.15f ? 0f : Mathf.Clamp(moveSpeed, 0f, 5f);
-            }
+            float moveSpeed = dt > 0.0001f ? HorizontalDistance(prevPos, bot.Pos) / dt : 0f;
+            bot.Speed = moveSpeed < 0.15f ? 0f : Mathf.Clamp(moveSpeed, 0f, 5f);
         }
 
         private static float SampleDualLayerVerticalSnap(

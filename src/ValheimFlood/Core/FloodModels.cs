@@ -2434,6 +2434,14 @@ namespace ValheimFlood.Core
         }
     }
 
+    public enum BotBuildActionKind
+    {
+        None = 0,
+        RepairPlank = 1,
+        BuildHull = 2,
+        BuildDefense = 3
+    }
+
     /// <summary>
     /// Pure-C# Grounded &amp; Naval Bot Navigation 3.0 helpers shared between
     /// <c>FloodBotController</c> and net8.0 xUnit tests (zero <c>UnityEngine</c> dependency,
@@ -2853,6 +2861,195 @@ namespace ValheimFlood.Core
             targetY = best.PosY + 0.35f;
             targetZ = best.PosZ;
             return true;
+        }
+
+        /// <summary>
+        /// Computes horizontal crew movement speed strictly in ship-local coordinates with deadzone
+        /// clamping so standing Helmsmen, Gunners, and anchored Jarls report exactly <c>0f</c> speed
+        /// (zero moving-hull moonwalk) even aboard a fast-sailing Drakkar or Longship.
+        /// </summary>
+        public static float ComputeShipLocalDeckSpeed(
+            float prevLocalX,
+            float prevLocalZ,
+            float currLocalX,
+            float currLocalZ,
+            float dt,
+            float deadzoneMps = 0.15f,
+            float maxSpeedMps = 5.0f)
+        {
+            if (!IsFinite(prevLocalX) || !IsFinite(prevLocalZ) ||
+                !IsFinite(currLocalX) || !IsFinite(currLocalZ) ||
+                !IsFinite(dt) || dt <= 0.0001f)
+            {
+                return 0f;
+            }
+
+            float safeDeadzone = IsFinite(deadzoneMps) && deadzoneMps >= 0f ? deadzoneMps : 0.15f;
+            float safeMax = IsFinite(maxSpeedMps) && maxSpeedMps > 0.1f ? maxSpeedMps : 5.0f;
+
+            float dx = currLocalX - prevLocalX;
+            float dz = currLocalZ - prevLocalZ;
+            float speed = (float)Math.Sqrt((dx * dx) + (dz * dz)) / dt;
+            if (!IsFinite(speed) || speed < safeDeadzone)
+            {
+                return 0f;
+            }
+
+            return speed > safeMax ? safeMax : speed;
+        }
+
+        /// <summary>
+        /// Clamps a sailing bot's ship-local XZ position strictly inside the hull's walkable deck
+        /// envelope so 3-ray whisker obstacle avoidance or unwedge turns never walk a bot off the rail.
+        /// </summary>
+        public static void ClampBotShipLocalPosition(
+            FloodShipClass shipClass,
+            float localX,
+            float localZ,
+            out float clampedX,
+            out float deckY,
+            out float clampedZ)
+        {
+            RagnarokArmadaDirector.ClampArmadaDeckSpawnLocalOffset(
+                shipClass,
+                localX,
+                localZ,
+                out clampedX,
+                out deckY,
+                out clampedZ);
+        }
+
+        /// <summary>
+        /// Pure-C# Build-Phase Hammer Jarl planner:
+        /// 1) Repairs the lowest-HP-ratio damaged raft piece (0g cost, never overspends).
+        /// 2) Restores buoyancy/hull foundation if sinking or missing hull (strictly within spendable gold).
+        /// 3) Reinforces with an affordable bulwark/hull piece up to <paramref name="maxPiecesForTier"/>
+        ///    while preserving an 80g safety reserve and positive net buoyancy.
+        /// </summary>
+        public static BotBuildActionKind PlanBuildPhaseJarlAction(
+            RaftStructuralGraph graph,
+            FloodEconomyEngine economy,
+            string peerId,
+            int teamId,
+            int tier,
+            int maxPiecesForTier,
+            out int repairPieceId,
+            out string buildPrefabName,
+            out int buildCostGold)
+        {
+            repairPieceId = 0;
+            buildPrefabName = string.Empty;
+            buildCostGold = 0;
+
+            if (graph == null || teamId <= 0)
+            {
+                return BotBuildActionKind.None;
+            }
+
+            List<RaftNode> teamNodes = graph.GetTeamNodes(teamId);
+
+            // Priority 1: Free Hammer repair of the most-damaged surviving plank on this team's raft.
+            RaftNode mostDamaged = null;
+            float worstRatio = 0.999f;
+            for (int i = 0; i < teamNodes.Count; i++)
+            {
+                RaftNode node = teamNodes[i];
+                if (node == null || node.MaxHp <= 0f || node.CurrentHp <= 0f)
+                {
+                    continue;
+                }
+
+                float ratio = node.CurrentHp / node.MaxHp;
+                if (ratio < worstRatio)
+                {
+                    worstRatio = ratio;
+                    mostDamaged = node;
+                }
+            }
+
+            if (mostDamaged != null)
+            {
+                repairPieceId = mostDamaged.PieceId;
+                return BotBuildActionKind.RepairPlank;
+            }
+
+            if (economy == null || string.IsNullOrWhiteSpace(peerId))
+            {
+                return BotBuildActionKind.None;
+            }
+
+            int spendable = economy.GetSpendableBuildGold(peerId, teamId);
+            if (spendable <= 0)
+            {
+                return BotBuildActionKind.None;
+            }
+
+            TeamBuoyancySummary summary = graph.GetTeamSummary(teamId);
+
+            // Priority 2: Emergency hull/buoyancy restoration if missing a hull or net buoyancy < 0.
+            if (!summary.IsAfloat || summary.HullCount <= 0 || summary.NetBuoyancy < 0f)
+            {
+                if (FloodCatalog.TryGetRaftPiece("fermenter", out RaftPieceSpec barrelSpec) &&
+                    spendable >= barrelSpec.CostGold)
+                {
+                    buildPrefabName = barrelSpec.PrefabName;
+                    buildCostGold = barrelSpec.CostGold;
+                    return BotBuildActionKind.BuildHull;
+                }
+
+                if (FloodCatalog.TryGetRaftPiece("wood_floor", out RaftPieceSpec floorSpec) &&
+                    spendable >= floorSpec.CostGold)
+                {
+                    buildPrefabName = floorSpec.PrefabName;
+                    buildCostGold = floorSpec.CostGold;
+                    return BotBuildActionKind.BuildHull;
+                }
+
+                return BotBuildActionKind.None;
+            }
+
+            int cap = Math.Max(4, maxPiecesForTier);
+            if (summary.PieceCount >= cap)
+            {
+                return BotBuildActionKind.None;
+            }
+
+            // Priority 3: Reinforce with a bulwark/hull piece while retaining an 80g safety reserve
+            // and strictly preserving positive net buoyancy.
+            const int goldReserve = 80;
+            int budget = spendable - goldReserve;
+            if (budget <= 0)
+            {
+                return BotBuildActionKind.None;
+            }
+
+            string preferredPrefab = tier >= 3 ? "darkwood_wall" : (tier >= 2 ? "wood_logwall" : "wood_wall");
+            string[] candidates = { preferredPrefab, "wood_logwall", "wood_wall", "wood_floor" };
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (!FloodCatalog.TryGetRaftPiece(candidates[i], out RaftPieceSpec spec) || spec == null)
+                {
+                    continue;
+                }
+
+                if (spec.CostGold <= 0 || spec.CostGold > budget)
+                {
+                    continue;
+                }
+
+                float projectedNet = summary.NetBuoyancy + (spec.BuoyancyScore - spec.WeightScore);
+                if (projectedNet < 1.0f)
+                {
+                    continue;
+                }
+
+                buildPrefabName = spec.PrefabName;
+                buildCostGold = spec.CostGold;
+                return spec.IsHullFoundation ? BotBuildActionKind.BuildHull : BotBuildActionKind.BuildDefense;
+            }
+
+            return BotBuildActionKind.None;
         }
 
         private static bool TryNormalizeXZ(float x, float z, out float nx, out float nz)

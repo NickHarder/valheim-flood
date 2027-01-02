@@ -98,7 +98,7 @@ namespace ValheimFlood.Core
             if (CurrentMode == FloodGameMode.TeamFlood)
             {
                 int teamGold = GetTeamGold(teamId);
-                int totalSpendable = teamGold + player.PersonalGold;
+                long totalSpendable = (long)teamGold + player.PersonalGold;
                 if (totalSpendable < costGold)
                 {
                     reason = $"Not enough Gold (need {costGold}g, available {totalSpendable}g).";
@@ -260,7 +260,7 @@ namespace ValheimFlood.Core
             int teamTreasury = CurrentMode == FloodGameMode.RagnarokArmada
                 ? GetTeamGold(player.TeamId)
                 : 0;
-            int totalSpendable = player.PersonalGold + teamTreasury;
+            long totalSpendable = (long)player.PersonalGold + teamTreasury;
             if (totalSpendable < item.CostGold)
             {
                 reason = $"Insufficient Gold for '{item.DisplayName}' (need {item.CostGold}g, have {totalSpendable}g).";
@@ -348,6 +348,127 @@ namespace ValheimFlood.Core
             return rows;
         }
 
+        /// <summary>
+        /// Credits a Naval Twist reward (Wave 1 Flotsam salvage or Wave 5 Leviathan barnacle harvest)
+        /// with exact integer-conserved Team Treasury payouts in <see cref="FloodGameMode.RagnarokArmada"/>
+        /// and <see cref="FloodGameMode.TeamFlood"/>. Returns the exact Gold added to <c>TeamTreasuries[teamId]</c>.
+        /// </summary>
+        public int AwardTwistTeamReward(int teamId, int goldBonus, int basaltBonus = 0)
+        {
+            return AwardTwistTeamReward(teamId, goldBonus, basaltBonus, out _);
+        }
+
+        public int AwardTwistTeamReward(int teamId, int goldBonus, int basaltBonus, out int personalPerMember)
+        {
+            personalPerMember = 0;
+            if (teamId <= 0)
+            {
+                return 0;
+            }
+
+            EnsureTeamTreasuryExists(teamId);
+
+            var teamMembers = new List<PlayerMatchState>();
+            foreach (PlayerMatchState p in Players.Values)
+            {
+                if (p != null && p.TeamId == teamId)
+                {
+                    teamMembers.Add(p);
+                    if (basaltBonus > 0)
+                    {
+                        p.BasaltBombCharges += basaltBonus;
+                    }
+                }
+            }
+
+            if (goldBonus <= 0)
+            {
+                return 0;
+            }
+
+            if (CurrentMode == FloodGameMode.RagnarokArmada)
+            {
+                // Co-op Armada: 100% of Wave 1 Flotsam & Wave 5 Leviathan salvage goes directly
+                // into the shared Team Treasury so the whole crew can spend it in Haldor Shop!
+                TeamTreasuries[teamId] = GetTeamGold(teamId) + goldBonus;
+                personalPerMember = 0;
+                return goldBonus;
+            }
+
+            if (CurrentMode == FloodGameMode.TeamFlood)
+            {
+                // Exact 70/30 integer conservation: any division remainder rolls into Team Treasury.
+                int teamShare = (int)(((goldBonus * 70L) + 50L) / 100L);
+                if (teamShare > goldBonus)
+                {
+                    teamShare = goldBonus;
+                }
+
+                int personalPool = goldBonus - teamShare;
+                int memberCount = teamMembers.Count;
+                int eachMember = memberCount > 0 ? (personalPool / memberCount) : 0;
+                int remainder = personalPool - (eachMember * memberCount);
+                int totalTeamCredit = teamShare + remainder;
+
+                TeamTreasuries[teamId] = GetTeamGold(teamId) + totalTeamCredit;
+                for (int i = 0; i < memberCount; i++)
+                {
+                    teamMembers[i].PersonalGold += eachMember;
+                }
+
+                personalPerMember = eachMember;
+                return totalTeamCredit;
+            }
+
+            for (int i = 0; i < teamMembers.Count; i++)
+            {
+                teamMembers[i].PersonalGold += goldBonus;
+            }
+
+            personalPerMember = goldBonus;
+            return 0;
+        }
+
+        /// <summary>
+        /// Credits RagnarokArmada enemy-kill gold split cleanly between Team Treasury and living/active humans.
+        /// </summary>
+        public void AwardArmadaKillGold(int teamId, int killCount, int goldPerKill, out int teamShare, out int perHumanPersonal)
+        {
+            teamShare = 0;
+            perHumanPersonal = 0;
+            if (teamId <= 0 || killCount <= 0 || goldPerKill <= 0)
+            {
+                return;
+            }
+
+            EnsureTeamTreasuryExists(teamId);
+            long totalGoldLong = (long)killCount * goldPerKill;
+            int totalGold = totalGoldLong > int.MaxValue ? int.MaxValue : (int)totalGoldLong;
+            teamShare = totalGold / 2;
+            int personalPool = totalGold - teamShare;
+            TeamTreasuries[teamId] = GetTeamGold(teamId) + teamShare;
+
+            int humanCount = 0;
+            foreach (PlayerMatchState p in Players.Values)
+            {
+                if (p != null && !p.IsBot && p.TeamId == teamId)
+                {
+                    humanCount++;
+                }
+            }
+
+            int denom = Math.Max(1, humanCount);
+            perHumanPersonal = Math.Max(10, personalPool / denom);
+
+            foreach (PlayerMatchState p in Players.Values)
+            {
+                if (p != null && !p.IsBot && p.TeamId == teamId)
+                {
+                    p.PersonalGold += perHumanPersonal;
+                }
+            }
+        }
+
         private void CreditRewardGold(PlayerMatchState player, int goldAmount)
         {
             if (goldAmount <= 0)
@@ -357,7 +478,7 @@ namespace ValheimFlood.Core
 
             if (CurrentMode == FloodGameMode.TeamFlood)
             {
-                int teamShare = ((goldAmount * 70) + 50) / 100;
+                int teamShare = (int)(((goldAmount * 70L) + 50L) / 100L);
                 if (teamShare > goldAmount)
                 {
                     teamShare = goldAmount;
